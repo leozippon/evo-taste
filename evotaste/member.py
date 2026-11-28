@@ -360,6 +360,14 @@ def _record(task: Task, sample: Sample, score, token_ids: bool) -> dict:
             **({"token_ids": sample.token_ids} if token_ids else {})}
 
 
+def rollout_records(tasks: list[Task], samples: list[list[Sample]]) -> tuple[list[dict], float]:
+    """The response records of a step's rollouts (prompt-major), scored by the task layer, and the seconds that took:
+    what `Member.amplify` updates on."""
+    t0 = time.perf_counter()
+    flat = response_records([(task, s) for task, group in zip(tasks, samples) for s in group])
+    return flat, time.perf_counter() - t0
+
+
 def probe_requests(model: str, tasks: list[Task], prompt, max_tokens: int, *seed_parts) -> list[Request]:
     """One sample per probe item; item i is drawn with seed stable_seed("probe", *seed_parts, i)."""
     return [Request(model, prompt(t.question), 1, max_tokens, stable_seed("probe", *seed_parts, i))
@@ -690,8 +698,10 @@ class Member:
         return [Request(self.version, self.run.prompt(t.question), self.amp.rollouts, self.amp.max_tokens,
                         stable_seed("rollout", self.lin.seed, self.lin.step, j)) for j, t in enumerate(tasks)]
 
-    def amplify(self, tasks: list[Task], samples: list[list[Sample]], generate_s: float, batch_members: int):
-        """One group update on this step's rollouts; then publish, record, and advance the step counter."""
+    def amplify(self, tasks: list[Task], samples: list[list[Sample]], scored: tuple[list[dict], float],
+                generate_s: float, batch_members: int):
+        """One group update on this step's rollouts, with their records as `rollout_records` scored them; then
+        publish, record, and advance the step counter."""
         t, policy, amp = self.lin.step, self.run.policy, self.amp
         rv, plan, first = amp.revisit, None, len(tasks)  # first: the index of the first revisit prompt
         if rv is not None:  # the revisits step_tasks drew for this step are the last prompts of the batch
@@ -700,9 +710,8 @@ class Member:
             first = len(tasks) - len(revisited)
             if [task.uid for task in tasks[first:]] != revisited:
                 raise RuntimeError(f"{self.lin.id} step {t}: the batch is not the one its revisits were drawn for")
-        t0 = time.perf_counter()
         seqs, sampler_lps, groups_records = [], [], []
-        flat = response_records([(task, s) for task, group in zip(tasks, samples) for s in group])
+        flat, score_s = scored
         for task, group in zip(tasks, samples):
             recs, flat = flat[:len(group)], flat[len(group):]
             groups_records.append(recs)
@@ -712,7 +721,6 @@ class Member:
                                                    or r["completion_tokens"] <= amp.length.free)
                 seqs.append(Sequence(prompt, s.token_ids, 0.0, imitate=eligible))  # weights follow below
                 sampler_lps.append(s.token_logprobs)
-        score_s = time.perf_counter() - t0
         t0 = time.perf_counter()
         check = retry_on_oom(policy, f"{self.lin.id} step {t} check",
                              lambda: self.consistency_check(seqs, sampler_lps, amp.rollouts))

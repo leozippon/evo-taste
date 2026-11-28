@@ -13,6 +13,7 @@ the second). `--attach URL` reuses an already running vLLM server of the same mo
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import dataclasses
 import fcntl
 import hashlib
@@ -31,7 +32,7 @@ import yaml
 
 from evotaste import config
 from evotaste.member import (Member, Run, current_lineage, first_lineage, lineage_dir, probe_requests,
-                             response_records, stream_version, summarize_probe)
+                             response_records, rollout_records, stream_version, summarize_probe)
 from evotaste.records import atomic_write, now, read_json, read_jsonl, write_json, write_jsonl_gz
 from evotaste.sampler import Sampler, Server
 from evotaste.tasks import STREAM_VERSION, check_gold
@@ -424,10 +425,61 @@ def seed_members(run: Run, members: list[Member]) -> None:
 POLL_S = 60  # a worker whose only remaining members are clones waiting for a parent in another worker polls this often
 
 
-def advance(run: Run, slots: list[str], checkpoint_every: int | None = None) -> None:
+def step_overlapped(run: Run, members: list[Member], checkpoint_every: int) -> list[Member]:
+    """Amplification steps of a two-card worker, as a two-stage pipeline with one member in each stage: one member's
+    generation and the scoring of its answers (a sampler thread, the server's card) overlap another member's check,
+    update and publication (this thread, the trainer's card), and members take turns. Each step is exactly the
+    sequential worker's: it is prepared here (prompts, and requests against the member's latest published adapter,
+    with its own seeds) only after the member's previous update is done, and `Member.amplify` then updates on it; only
+    the member's own state enters, so the order in which members take their turns does not matter. A light
+    checkpoint follows a step when due. Once a member is due for a probe, has finished its course or has reached a
+    clone point, no further step is started: the steps in flight are completed and the members due for a probe
+    returned."""
+    ready, due, stop = list(members), [], False
+    pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="sampler")
+
+    def launch(m: Member):
+        tasks = m.step_tasks()
+        requests = m.rollout_requests(tasks)
+
+        def sample():
+            t0 = time.perf_counter()
+            samples = run.sampler.generate(requests)
+            generate_s = time.perf_counter() - t0
+            return m, tasks, samples, rollout_records(tasks, samples), generate_s
+        return pool.submit(sample)
+
+    try:
+        future = None
+        while True:
+            if future is None:
+                if stop or not ready:
+                    break
+                future = launch(ready.pop(0))
+            m, tasks, samples, scored, generate_s = future.result()
+            future = launch(ready.pop(0)) if ready and not stop else None
+            t0 = time.perf_counter()
+            m.amplify(tasks, samples, scored, generate_s, 1)
+            log.info("step: %s@%d (rollouts %.0f s, then %.0f s on the trainer%s)", m.lin.id, m.lin.step, generate_s,
+                     time.perf_counter() - t0, " while the next member's were generated" if future else "")
+            if m.probe_due():
+                due.append(m)
+                stop = True
+                continue
+            if m.checkpoint_due(checkpoint_every):
+                m.light_checkpoint()
+            stop = stop or m.lin.step in m.clone_points  # its clones may start now
+            ready.append(m)
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return due
+
+
+def advance(run: Run, slots: list[str], checkpoint_every: int | None = None, overlap: bool = False) -> None:
     """Advance the slots' members to the end of their courses: seed new members, start clones once their parent has
-    committed the clone point, then step. Besides the probe-step checkpoints, a light checkpoint (no probe) is written
-    every `checkpoint_every` steps and at every clone point."""
+    committed the clone point, then step: all members' rollouts in one generation, then their updates one after the
+    other, or with `overlap` (two-card workers) through `step_overlapped`. Besides the probe-step checkpoints, a light
+    checkpoint (no probe) is written every `checkpoint_every` steps and at every clone point."""
     checkpoint_every = checkpoint_every or run.cfg.probes.every
     members: dict[str, Member] = {}
 
@@ -475,11 +527,15 @@ def advance(run: Run, slots: list[str], checkpoint_every: int | None = None) -> 
         for m in stepping:
             if m.version is None:
                 m.publish()
-        if stepping:
+        if stepping and overlap:
+            due = step_overlapped(run, stepping, checkpoint_every)
+            if due:
+                probe(run, due)
+        elif stepping:
             tasks = {m.lin.id: m.step_tasks() for m in stepping}
             per_member, seconds = generate_for(run, stepping, lambda m: m.rollout_requests(tasks[m.lin.id]))
             for m, samples in zip(stepping, per_member):
-                m.amplify(tasks[m.lin.id], samples, seconds, len(stepping))
+                m.amplify(tasks[m.lin.id], samples, rollout_records(tasks[m.lin.id], samples), seconds, len(stepping))
             log.info("step: %s (rollouts %.0f s)", ", ".join(f"{m.lin.id}@{m.lin.step}" for m in stepping), seconds)
             due = [m for m in stepping if m.probe_due()]
             if due:
@@ -514,7 +570,7 @@ WORKER_CPU_THREADS = 4
 
 
 def run_worker(run_dir: Path, slots: list[str], attach: str | None, checkpoint_every: int | None = None,
-               server: dict | None = None) -> None:
+               server: dict | None = None, sequential: bool = False) -> None:
     torch.set_num_threads(WORKER_CPU_THREADS)
     run = Run(run_dir)
     apply_server(run, server)
@@ -534,7 +590,10 @@ def run_worker(run_dir: Path, slots: list[str], attach: str | None, checkpoint_e
             server.wait_ready()
             url = server.url
         run.sampler = Sampler(url, run.cfg.profile.path, run.cfg.name)
-        advance(run, slots, checkpoint_every)
+        overlap = run.cfg.profile.cards == 2 and not sequential  # one card: server and trainer would contend
+        log.info("amplification steps %s", "overlap one member's generation with another's update" if overlap
+                 else "generate all members' rollouts, then update them in turn")
+        advance(run, slots, checkpoint_every, overlap)
         log.info("all members finished")
     except torch.OutOfMemoryError:  # before vLLM stops: co-tenants are the usual cause on this machine
         log.error("CUDA out of memory in pid %d; GPU memory now (find this pid's GPU):\n%s", os.getpid(),
@@ -567,6 +626,8 @@ def main(argv=None) -> None:
     r.add_argument("--attach", help="URL of a running vLLM server of the run's model (development)")
     r.add_argument("--checkpoint-every", type=int, help="also write a light checkpoint (no probe) every N steps "
                                                          "(default: probes.every)")
+    r.add_argument("--sequential", action="store_true", help="a two-card worker generates all members' rollouts, "
+                   "then updates them in turn, instead of overlapping one member's generation with another's update")
     server_options(r)
     args = ap.parse_args(argv)
     if args.cmd == "prepare":
@@ -582,7 +643,8 @@ def main(argv=None) -> None:
         setup_logging(args.run_dir.name, "worker-" + "-".join(slots))
         if args.checkpoint_every is not None and args.checkpoint_every < 1:
             raise SystemExit("--checkpoint-every must be at least 1")
-        logged(run_worker, args.run_dir, slots, args.attach, args.checkpoint_every, server_overrides(args))
+        logged(run_worker, args.run_dir, slots, args.attach, args.checkpoint_every, server_overrides(args),
+               args.sequential)
 
 
 if __name__ == "__main__":
