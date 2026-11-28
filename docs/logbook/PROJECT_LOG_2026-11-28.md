@@ -81,3 +81,34 @@ Decisions:
 - The 27B in 8-bit form is the model of this stage, with one worker per two cards. With four cards that is two workers, about 290 member-steps a day at 24 × 4.
 - The 4B instruct model is added to the method census as a third size, because it would run the same pilots at a quarter of the cost with no engine change if the answer to the first question does not depend on going all the way to 27B.
 - The 14B is dropped: slower than the 4B and less accurate with thinking disabled.
+
+## Method census: build, smoke run and a reader's check
+
+The method census (`docs/dev/SCALE_SPEC.md`, WP-M; operator notes in `docs/dev/SCALE_NOTES.md`) was built and run on 60 items as a smoke test, then started in full as run `method-2`: 1,800 train items (math 900, code 600, logic 300, stratified by the 1.7B's census stratum), three subject models (Qwen3-1.7B, Qwen3-4B-Instruct-2507, Qwen3.8-27B in 8-bit form), 8 attempts per item, 2 requested alternatives per item with a correct attempt, the 27B as judge without thinking. Two unattended chains run it on GPUs 7 and 2; expected to finish in the evening.
+
+Smoke run, 60 items, first version of the judge definitions (indicative only):
+
+- Spontaneous pairs of correct attempts are almost always judged the same method: judged different in 7% of pairs for the 1.7B and 3% for the 27B.
+- Asked for a different method, the 1.7B is correct but repeats its method (correct and judged different on 5% of items); the 27B is correct and judged different on 31% (67% for code).
+- Correct attempts are more typical than wrong ones for the 1.7B (standardised difference in mean token log-probability 0.63); for the 27B the difference is not distinguishable from zero on 60 items.
+- Judge with and without thinking agree on 92% of pairs (kappa 0.76); verdicts on swapped repeats are consistent in 96% without thinking and 94% with. Thinking costs 2.2 times the time. The judge runs without thinking.
+
+A reader then read all 102 alternatives the 27B produced in the smoke run (51 items), with the problem and the solution shown:
+
+| Domain | Correct alternatives | Same method | Variant | Different |
+|---|---|---|---|---|
+| Math | 53 | 31 | 15 | 7 |
+| Code | 22 | 2 | 9 | 11 |
+| Logic | 16 | 14 | 2 | 0 |
+| All | 91 | 47 | 26 | 18 |
+
+- By the reader's labels one correct alternative in five is a different method, half of them in code; 11 of 51 items have one. The different ones are other standard techniques of comparable quality (15) or cruder ones such as simulation in place of an invariant (3).
+- The judge agrees with the reader on 32 of 49 pairs (kappa 0.48), and in 16 of 17 disagreements the judge is one step further from "same". The first definitions over-called difference; they were revised before the full run (a loop against recursion for one algorithm is a variant; going through the options after deriving an answer is checking), and the full run's verdicts will be checked against readers on 160 pairs.
+- Four alternatives in five announce that they are alternatives or refer to the solution shown ("To satisfy the requirement for a genuinely different method, I will use…"); 3 of 91 are both different and readable as an ordinary answer. They are also longer than attempts (mean 1,367 against 1,099 tokens). Used as they are, they are not training targets.
+- The 1.7B's alternatives are the same solution again: 14 of 22 code alternatives repeat the shown program with only comments changed.
+- About 4% of answers scored correct do not derive their answer (a guess among the options after a failed computation). The judge now flags this per solution, and method figures are computed on pairs where both solutions derive.
+- A leniency of the verifier noticed on the way and left as it is: against an exact decimal reference, a decimal answer needs six significant digits, so 306,956.02 is credited for 306,956.63.
+
+Two measurements were added to the full run after the smoke: per-solution derive flags in the judge, and a rescue stage (`evotaste/rescues.py`): on problems where a model's own attempt failed, the model is shown that attempt and asked either for a different method or simply to try again, and both are compared with a plain fresh attempt. The first census asks whether other methods exist; this one asks whether they solve what the default method does not.
+
+If the full run confirms the smoke, the single method per problem is not a property of the small model: a model sixteen times larger also reuses one method spontaneously, and what size adds is a limited ability to produce another when asked, mostly in code.
