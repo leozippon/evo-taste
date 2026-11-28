@@ -1,0 +1,23 @@
+# Rescue census (evotaste/rescues.py; docs/dev/SCALE_NOTES.md, "Rescues"): on problems where a model's own attempt
+# failed, does asking for a different method solve more than asking it to try again, and than a fresh plain attempt?
+# Reads the method census run of `method` (its items, attempts, models and servers); writes
+# results/method/<run>/rescues/<label>/. The `different` request is the alternatives stage's own, read from `method`.
+method: configs/method.yaml   # method-2
+seed: 20261128
+cap: 600                      # qualifying items per model, at most (a seeded draw)
+samples: 2                    # per item and condition
+max_tokens: 4096
+chunk_items: 128              # jobs (item x condition) per chunk
+again: Solve the problem again, carefully and in full.
+prompt: |-
+  {problem}
+
+  Here is an attempted solution to this problem, which may or may not be correct:
+
+  <solution>
+  {attempt}
+  </solution>
+
+  {request}
+
+  {instruction}
