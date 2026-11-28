@@ -108,3 +108,34 @@ About half of the 27B's update time is the linear-attention recurrence running i
 ### Acceptance
 
 On two cards: a run of two unseeded members for 3 steps at 24 × 4, then a clone of one of them into the taste-shaped reward for 2 steps, one kill and resume in between; the consistency check passing with the new thresholds and failing when the base model is sampled in place of the adapter; an evaluation of the two members on 40 selection items; deviation on 20 items. Report time per stage of a step (sampling, scoring, update, publishing), peak memory on each card, and deviation from the base model after each step, so the learning rate can be judged. Notes go to `docs/dev/SCALE_NOTES.md` and `docs/dev/ENGINE_NOTES.md` (the schema).
+
+## WP-G: pilot G, the first training pilot on the 27B
+
+Questions 3 and 4 of the design at the smallest size that can answer them: what plain training does to 27B members, and whether the taste-shaped reward toward a member's own direction behaves as it did on the 1.7B (deviation up fivefold, accuracy down 5 to 14 points, manner changed and method not).
+
+### Training pool
+
+The 27B's own strata come from the method census: the 8 attempts per item of run `method-2` on its 1,800 train items. Export them as a strata table in the census format (uid, passes, samples) under `results/census/method-2-27b/`, with the rules version recorded, and pin its SHA-256 in the run config. From the first third of the data: about 19% of the items are sweet for the 27B (1 to 6 of 8), 15% frontier, 66% mastered; by domain the sweet share is about 15% in math, 24% in code and 19% in logic. So the pool holds roughly 135 sweet math items, 140 code and 57 logic, and the stream must be cut to fit: 24 steps of 24 problems, half of them sweet, a quarter frontier and a quarter mastered, with domains math 45 / code 35 / logic 20. If the stream cannot be drawn without reusing a sweet item, reuse is acceptable for this pilot and must be reported; it must not fail silently or change the mix silently.
+
+### Members
+
+- Four lineages `g1`–`g4`, unseeded (adapter initialised at zero, no distillation), different seeds, the centred rule, 24 problems × 4 attempts, 4,096 tokens, the usual length deduction (free to 2,048, slope 0.25), the learning rate chosen from the acceptance run. They share the prompt stream.
+- Step 12 is clonable. At step 12 each lineage is cloned into `gN-pln` (the same rule) and `gN-own` (the taste-shaped reward toward its own direction, strength and clip as in pilot E), each for 12 further steps, to step 24. The four parents stop at 12.
+- Probes at steps 0, 12 and 24 only (a probe pass costs about 11 minutes per member). Culling disabled. Per-update deviation recorded as the engine now does.
+
+### Running it
+
+Phase 1 (four parents, 12 steps) on one card pair as soon as the acceptance run has passed; phase 2 (eight clones, 12 steps) on two pairs when the second pair is free, four clones per pair with the two arms of a lineage on the same pair. Under the supervisor, with restarts. Operator notes and every incident go to `docs/dev/SCALE_NOTES.md`.
+
+### Evaluation and analysis
+
+- Evaluation tag `g24`: the eight clones at step 24 and the base model on the selection suite, one item per procedural family and 40 per real-data source, one sample, sharded over the free cards. Tag `g12`: the four parents at step 12 on the same items if cards are free while phase 2 runs; otherwise skip it.
+- Deviation of the eight clones on the pilot's deviation items.
+- `analysis.paired` for `own` against `pln` over the four lineages, as for pilots E and F, plus answer length and truncation per arm, and the per-update deviation curves.
+- Method: handled separately by the method census tooling, which will judge each clone's correct answers against the base model's and against its sibling's on the evaluation items.
+
+### What would count as what
+
+- Deviation of `own` above `pln` with accuracy below it, and no change of method: the 1.7B result holds at sixteen times the size.
+- Accuracy of `own` equal to or above `pln` at higher deviation: on the larger model a lineage's own direction is not a cost, and the reader and the judge then decide whether it is manner or method.
+- Members under plain training whose correct answers differ in method from the base model's more often than the base model's differ from each other: plain training itself moves method on the larger model.
