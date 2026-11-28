@@ -107,7 +107,7 @@ class Request:
     max_tokens: int
     seed: int  # sampling seed; vLLM gives the k-th of the n samples seed + k and draws by (seed, position)
     temperature: float = 1.0  # 0 is greedy decoding
-    json_schema: dict | None = None  # constrain the completion to one compact JSON object of this schema
+    json_schema: dict | None = None  # constrain the completion to one JSON object of this schema
 
 
 @dataclass
@@ -205,7 +205,7 @@ class Sampler:
         body = {"model": req.model, "prompt": req.prompt, "n": req.n, "max_tokens": req.max_tokens, "seed": req.seed,
                 "temperature": req.temperature, "top_p": 1.0, "logprobs": 0, "return_token_ids": True}
         if req.json_schema is not None:  # vLLM structured outputs; with a reasoning parser, only after the reasoning
-            body["structured_outputs"] = {"json": req.json_schema, "disable_any_whitespace": True}
+            body["structured_outputs"] = {"json": req.json_schema}
         async with slots:
             for attempt in range(RETRIES + 1):
                 try:
