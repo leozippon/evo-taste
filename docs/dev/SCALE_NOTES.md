@@ -1,6 +1,6 @@
 # Scale notes
 
-Internal current-state notes for the code of the larger-model stage. The design is `docs/design/scale.md`, the build specification `docs/dev/SCALE_SPEC.md`; the feasibility scout's measurements (forms of the 27B, memory, throughput) are in `docs/dev/SCALE_SCOUT.md`. So far this covers WP-M, the method census.
+Internal current-state notes for the code of the larger-model stage. The design is `docs/design/scale.md`, the build specification `docs/dev/SCALE_SPEC.md`; the feasibility scout's measurements (forms of the 27B, memory, throughput) are in `docs/dev/SCALE_SCOUT.md`. It covers WP-M, the method census, and WP-S, the training engine on the 27B (last section).
 
 ## Method census: code and commands
 
@@ -142,3 +142,63 @@ Projected from the smoke's per-item lengths and rates on one L20: 27B attempts a
 - Some KodCode problems prescribe the method ("reverse a list using recursion"), which bounds the variation that code can show; MMLU-Pro and ARC questions are often recall, where a line of argument is thin.
 - Cut-off attempts count as wrong in the typicality statistics; a repetition loop is highly probable per token, which works against the hypothesis that correct answers are the typical ones; the length adjustment removes only a linear trend in log length.
 - The construct profile is coarse and lexical (an import counts as use; a nested function's returns count for its parent).
+
+## The engine on the 27B (WP-S)
+
+The training engine runs Qwen3.8-27B in its official FP8 form through the model profile `Qwen3.8-27B-FP8` in `configs/models.yaml`. What a profile holds, how a prepared run keeps it, the 8-bit trainer and the consistency limits are described in `docs/dev/ENGINE_NOTES.md` ("Model profiles"); this section is about operating the 27B. Every mechanism (seeding, the update rules, the taste-shaped reward, revisits, clones, probes, evaluation, deviation) is the 1.7B's code; a run config names `model: Qwen3.8-27B-FP8` and leaves `trainer.shared_prefix` unset.
+
+### Commands
+
+| Step | Command |
+|---|---|
+| Prepare (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.worker prepare configs/run/<name>.yaml` |
+| Worker (two cards: server, trainer) | `CUDA_VISIBLE_DEVICES=<a>,<b> python -m evotaste.worker run runs/<name> --members m1,m2 --checkpoint-every 1` |
+| Supervised workers | `logs/<name>/gpus` holding pairs such as `0,6`, `need-free-mib` 42000, then `scripts/supervise_run.sh runs/<name>` |
+| Evaluation (one card per shard) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.evaluate run runs/<name> --suite selection --adapters … --per-family N [--shard i/n]`, or `SERVER_ARGS= NEED_FREE_MIB=42000 scripts/run_eval.sh …` |
+| Deviation (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.evaluate deviation runs/<name> --items 20` |
+| Census (one card) | a census config with `model: Qwen3.8-27B-FP8`, `need_free_mib: 42000` and `server: {max_loras: 1}` (the profile's other settings) |
+
+`prepare` answers the probe set once plainly and once per context of the run's contexts file, about 11 minutes each: 37 minutes with two contexts, about 2.5 hours with the full file of twelve. A census smoke test (18 items × 8 samples, `--limit 2`) generated 147k tokens in 260 s through the profile's server.
+
+### Cards, memory and costs
+
+The server card holds the FP8 weights, two adapter slots, 9 GiB of cache shared by attention tokens and the recurrent states, and CUDA graphs: about 44 GB of the 46, with 40 to 80 sequences running. The trainer card peaks at 37.6 GiB allocated and 40 GiB reserved during an update (31.9 GiB while only scoring). Costs measured on one card with sampler and trainer in turn, 24 prompts × 4 at 4,096 tokens, answers of 990 to 1,560 tokens on average:
+
+| Stage | Time |
+|---|---|
+| server start | 85 s with warm compile caches |
+| one member's generation (96 rollouts) | 259 s (122k tokens, 470 tokens/s) |
+| two members' generation together (192 rollouts) | 532 s (247k tokens, 465 tokens/s) |
+| three members' generation together (288 rollouts, two adapter slots) | 653 s (369k tokens, 565 tokens/s) |
+| consistency check (8 rollouts, about 10k tokens, by the member and the base model) | about 20 s |
+| forward-only scoring (the taste-shaped reward's two passes over the correct rollouts) | about 1,100 tokens/s per pass |
+| update | 140–265 s (44–91k tokens in the loss) |
+| saving and loading an adapter (234M parameters in bf16) | about 3 s and 1 s |
+| probe (357 items, one member) | about 11 minutes |
+
+The update runs at 285–330 completion tokens per second with flash-linear-attention's kernels for the DeltaNet layers, 1.4 times the pure-torch fallback (`docs/dev/INFRA_NOTES.md`).
+
+### Drift per step and the learning rate
+
+The same unseeded member (lineage seed 31) was trained on the same prompts by each model: the shared stream of run seed 2026, 24 prompts × 4 at 4,096 tokens, the centred rule, learning rate 1e-4. Deviation is the mean over the member's own 96 rollouts of log p_member − log p_base per token, the measure of `evaluate deviation` on training answers; accuracy is the batch's training reward, with the base model's on the same prompts in brackets where it was measured.
+
+| Updates | 1.7B deviation | 1.7B accuracy | 4B deviation | 4B accuracy | 27B deviation | 27B accuracy |
+|---|---|---|---|---|---|---|
+| 0 | 0 | 0.38 (0.41) | 0 | 0.81 (0.83) | 0 | 0.84 |
+| 1 | 0.0015 | 0.51 (0.49) | 0.0008 | 0.73 (0.74) | 0.0005 | 0.72 |
+| 2 | 0.0094 | 0.40 (0.44) | 0.0023 | 0.75 (0.79) | 0.0012 | 0.84 |
+| 3 | 0.0214 | 0.35 (0.37) | 0.0050 | 0.70 (0.70) | 0.0032 | 0.73 |
+| 4 | 0.0284 | 0.48 (0.47) | 0.0095 | 0.89 (0.89) | 0.0036 | 0.92 (0.86) |
+| 5 | 0.0309 | 0.42 (0.35) | 0.0084 | 0.71 (0.79) | 0.0044 | 0.78 (0.72) |
+
+At this learning rate the 27B moves about seven times less per update than the 1.7B and half as much as the 4B, and no model's batch accuracy leaves the base model's by more than the noise of 96 rollouts. For scale, pilot C's unseeded 1.7B members (48 prompts × 4) had moved 0.14–0.16 nats per token on probe answers by step 15 and 0.25–0.26 by step 30. The 27B at learning rate 3e-4 is measured in the acceptance run (member `u3`; every update's `check.deviation` in its history).
+
+### How many members a worker carries
+
+Generation time grows with the number of members almost in proportion: one member's step (96 rollouts) already fills the 40 to 80 sequences the recurrent-state cache can run, so two members together take 2.05 times one member's time and three 2.5 times, the third gaining only from the shared tail of long answers (with three adapters and two slots, vLLM takes the third in turn). The trainer then updates the members one after the other, about 4 to 5 minutes each with the check, and the two cards wait on each other: the trainer card while the sampler generates, the sampler card while the trainer updates. A member's step thus costs about 8 to 9 minutes of a two-card worker at 24 × 4 (about twice that at 48 × 4), whatever the number of members, and the number per worker sets how long a step of the run takes, not how many member-steps a pair delivers. Two members per worker match the server's two adapter slots at a 9 GiB cache; more fit only by queueing adapters or by a smaller cache (fewer running sequences). Overlapping one member's generation with another's update would use both cards at once and nearly double a pair's rate; the worker does not do that.
+
+### Known limitations
+
+- A probe costs about 11 minutes of sampler time per member on the 27B, and every member probes at its start and its end.
+- The consistency check catches a swapped adapter only after about three updates at learning rate 1e-4 (`docs/dev/ENGINE_NOTES.md`).
+- `scripts/queue_workers.sh` starts one-card workers only; the supervisor takes pairs.
