@@ -29,7 +29,7 @@ busy_gpus() {  # cards hosting one of our workers or evaluation shards
 }
 
 pick_gpu() {
-  local busy; busy=" $(busy_gpus | tr '\n' ' ') "
+  local busy; busy=" $(busy_gpus | tr ',\n' '  ') "  # a two-card worker holds both its cards
   nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits | while IFS=', ' read -r g free; do
     case "$busy" in *" $g "*) continue ;; esac
     if [ "$free" -ge "$need_free_mib" ]; then echo "$g"; return; fi

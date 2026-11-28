@@ -5,7 +5,8 @@
 #
 # Reads three small files under logs/<name>/ on every pass, so they can be edited while it runs:
 #   lists          one comma-separated member list per line; each list is one worker
-#   gpus           GPU indices this run may use, space-separated
+#   gpus           GPU indices this run may use, space-separated; a worker whose model profile needs two cards takes
+#                  pairs written as one entry, e.g. `2,7 0,6` (server on the first card, trainer on the second)
 #   worker-args    extra arguments for `worker run` (optional), e.g. --checkpoint-every 5
 #   need-free-mib  optional; free memory a card must have before a worker is started on it (default 40000)
 #   upgrade-after  optional; workers started before this file was last touched are stopped right after their
@@ -63,19 +64,25 @@ print(min(steps))
 EOF
 }
 
-my_gpus() {  # cards that already host one of our workers
+my_gpus() {  # the CUDA_VISIBLE_DEVICES of our workers (a card, or a pair)
   for pid in $(pgrep -u "$USER" -f "^python -m evotaste.worker run "); do
     tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^CUDA_VISIBLE_DEVICES=//p'
   done
 }
 
 pick_gpu() {
-  local busy; busy=" $(my_gpus | tr '\n' ' ') "
+  local busy taken; busy=" $(my_gpus | tr ',\n' '  ') "  # the cards our workers hold
   for g in $(cat "$dir/gpus"); do
-    case "$busy" in *" $g "*) continue ;; esac
+    taken=0
+    for c in ${g//,/ }; do case "$busy" in *" $c "*) taken=1 ;; esac; done
+    [ "$taken" = 1 ] && continue
     need_free_mib=$(cat "$dir/need-free-mib" 2>/dev/null || echo 40000)
-    free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i "$g" 2>/dev/null | tr -d ' ')
-    if [ -n "$free" ] && [ "$free" -ge "$need_free_mib" ]; then echo "$g"; return; fi
+    ok=1  # every card of the entry needs the free memory
+    for c in ${g//,/ }; do
+      free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i "$c" 2>/dev/null | tr -d ' ')
+      if [ -z "$free" ] || [ "$free" -lt "$need_free_mib" ]; then ok=0; fi
+    done
+    if [ "$ok" = 1 ]; then echo "$g"; return; fi
   done
 }
 
