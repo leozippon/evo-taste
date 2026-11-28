@@ -55,12 +55,15 @@ THINK_OFF = "<think>\n\n</think>\n\n"  # the end of a prompt whose template hono
 THINK_ON = "<think>\n"  # the end of a Qwen3.5-family prompt with thinking enabled
 EFFORTS = ("low", "medium", "xhigh")  # the reasoning efforts of the Qwen3.5-family template
 RELATIONS = ("same", "variant", "different")
-VERDICT = ("approach_a", "approach_b", "relation")  # the judge's keys, in the order it must give them
+# The judge's keys, in the order it must give them: each solution's approach and whether it derives its answer by it
+# (rather than guessing, asserting it, or reaching it after an abandoned or contradicted computation), then the
+# relation.
+VERDICT = ("approach_a", "derives_a", "approach_b", "derives_b", "relation")
 APPROACH_CHARS = 160  # hard cap on one approach (the prompt asks for at most 15 words)
+_APPROACH = {"type": "string", "minLength": 1, "maxLength": APPROACH_CHARS}
 SCHEMA = {"type": "object",
-          "properties": {"approach_a": {"type": "string", "minLength": 1, "maxLength": APPROACH_CHARS},
-                         "approach_b": {"type": "string", "minLength": 1, "maxLength": APPROACH_CHARS},
-                         "relation": {"enum": list(RELATIONS)}},
+          "properties": {"approach_a": _APPROACH, "derives_a": {"type": "boolean"}, "approach_b": _APPROACH,
+                         "derives_b": {"type": "boolean"}, "relation": {"enum": list(RELATIONS)}},
           "required": list(VERDICT), "additionalProperties": False}
 HEAD = 2 / 3  # share of a truncated solution's token budget kept from its start (the rest from its end)
 
@@ -96,7 +99,7 @@ def load_config(path: str | Path) -> dict:
     if set(j["method"]) != set(DOMAINS):
         raise ValueError(f"{path}: judge.method must define the method for each of {DOMAINS}")
     _fields(cfg["alternatives"]["prompt"], {"problem", "solution", "instruction"}, f"{path}: alternatives.prompt")
-    _fields(j["prompt"], {"method", "relations", "problem", "a", "b"}, f"{path}: judge.prompt")
+    _fields(j["prompt"], {"method", "relations", "derives", "problem", "a", "b"}, f"{path}: judge.prompt")
     return cfg
 
 
@@ -328,8 +331,8 @@ def truncate(tok, text: str, budget: int) -> tuple[str, bool]:
 
 
 def judge_text(j: dict, problem: str, a: str, b: str, domain: str) -> str:
-    return j["prompt"].format(method=j["method"][domain].strip(), relations=j["relations"].strip(), problem=problem,
-                              a=a, b=b)
+    return j["prompt"].format(method=j["method"][domain].strip(), relations=j["relations"].strip(),
+                              derives=j["derives"].strip(), problem=problem, a=a, b=b)
 
 
 def judge_ids(tok, j: dict, user: str) -> list[int]:
@@ -347,8 +350,9 @@ def judge_ids(tok, j: dict, user: str) -> list[int]:
 
 def parse_verdict(text: str, thinking: bool) -> tuple[dict | None, bool]:
     """(verdict, thought) of a judge reply. The verdict is the reply's JSON object with exactly the keys of VERDICT in
-    that order, non-empty approaches and a known relation, else None: nothing is repaired or guessed. A thinking judge's
-    reply is its reasoning, one `</think>`, then the object; `thought` says whether the reasoning was non-empty."""
+    that order, non-empty approaches, boolean derive flags and a known relation, else None: nothing is repaired or
+    guessed. A thinking judge's reply is its reasoning, one `</think>`, then the object; `thought` says whether the
+    reasoning was non-empty."""
     thought = False
     if thinking:
         if text.count("</think>") != 1:
@@ -360,7 +364,8 @@ def parse_verdict(text: str, thinking: bool) -> tuple[dict | None, bool]:
     except ValueError:
         return None, thought
     if not (isinstance(obj, dict) and list(obj) == list(VERDICT) and obj["relation"] in RELATIONS
-            and all(isinstance(obj[k], str) and obj[k].strip() for k in VERDICT[:2])):
+            and all(isinstance(obj[k], str) and obj[k].strip() for k in ("approach_a", "approach_b"))
+            and all(isinstance(obj[k], bool) for k in ("derives_a", "derives_b"))):
         return None, thought
     return obj, thought
 
@@ -622,10 +627,14 @@ def reader_sample(records: list[dict], size: int, seed: int) -> list[dict]:
 def reader_instructions(j: dict) -> str:
     """What independent readers are told: the judge's own definitions, and how to label."""
     methods = "\n\n".join(f"{d}: {j['method'][d].strip()}" for d in DOMAINS)
-    return (f"Each line of reader-sample.jsonl gives a problem and two correct solutions to it. Decide whether the two "
-            f"solve it by the same method.\n\nWhat counts as the method, by domain:\n\n{methods}\n\nThe relation is "
-            f"one of:\n{j['relations'].strip()}\n\nWrite one JSON line per pair to a labels file: "
-            '{"reader_id": "r001", "relation": "same" | "variant" | "different", "reader": "<your name>"}\n')
+    return (f"Each line of reader-sample.jsonl gives a problem and two solutions to it that end with the correct "
+            f"answer. "
+            f"For each solution, say whether it derives its answer: {j['derives'].strip()} Then decide whether the two "
+            f"solve the problem by the same method (for a solution that does not derive its answer, the method it "
+            f"attempted).\n\nWhat counts as the method, by domain:\n\n{methods}\n\nThe relation is one of:\n"
+            f"{j['relations'].strip()}\n\nWrite one JSON line per pair to a labels file: "
+            '{"reader_id": "r001", "derives_a": true | false, "derives_b": true | false, '
+            '"relation": "same" | "variant" | "different", "reader": "<your name>"}\n')
 
 
 def write_reader_sample(base: Path, cfg: dict, records: list[dict], tasks: dict[str, Task], texts: dict) -> None:
@@ -638,7 +647,8 @@ def write_reader_sample(base: Path, cfg: dict, records: list[dict], tasks: dict[
                        "solution_a": texts[_text_key(r["a"], r["uid"])],
                        "solution_b": texts[_text_key(r["b"], r["uid"])]})
         key.append({"reader_id": rid, "pair": r["id"], "kind": r["kind"], "model_a": r["a"]["model"],
-                    "model_b": r["b"]["model"], "relation": r["relation"]})
+                    "model_b": r["b"]["model"], "derives_a": r["derives_a"], "derives_b": r["derives_b"],
+                    "relation": r["relation"]})
     atomic_write(base / "reader-key.jsonl", "".join(json.dumps(k) + "\n" for k in key).encode())
     atomic_write(base / "reader-instructions.txt", reader_instructions(j).encode())
     atomic_write(base / "reader-sample.jsonl", "".join(json.dumps(s) + "\n" for s in sample).encode())

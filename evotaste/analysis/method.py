@@ -21,7 +21,7 @@ import collections
 import itertools
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -240,12 +240,21 @@ def load(base: str | Path) -> Census:
              "model_a": r["a"]["model"], "stage_a": r["a"]["stage"], "sample_a": r["a"]["sample"],
              "model_b": r["b"]["model"], "stage_b": r["b"]["stage"], "sample_b": r["b"]["sample"],
              "parsed": r["parsed"], "relation": r["relation"], "thought": r["thought"],
+             "derives_a": r.get("derives_a"), "derives_b": r.get("derives_b"),  # absent before the flags existed
              "truncated_a": r["truncated_a"], "truncated_b": r["truncated_b"], "prompt_tokens": r["prompt_tokens"],
              "reply_tokens": r["completion_tokens"], "attempts": len(r["replies"])} for r in judged]
     judged = pd.DataFrame(rows)
     judged["item"] = [index[u] for u in judged["uid"]]
     return Census(base, items, subjects, attempts, alternatives, sides, judged,
                   manifests["judge"]["config"]["judge"]["thinking"])
+
+
+def deriving(c: Census) -> Census:
+    """The same census with only the pairs whose two solutions both derive their answers counted as judged: every
+    other pair is treated like an unparsed one, so method figures are computed on deriving pairs alone."""
+    j = c.judged.copy()
+    j["parsed"] = j["parsed"] & (j["derives_a"] == True) & (j["derives_b"] == True)  # noqa: E712 (None is not True)
+    return replace(c, judged=j)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -338,30 +347,29 @@ def variation(c: Census, boot: Boot) -> tuple[dict, dict]:
     n = len(c.items)
     sp = c.judged[c.judged["kind"] == "spontaneous"]
     counts = {lbl: _verdict_counts(sp[sp["model_a"] == lbl], n) for lbl in c.subjects}
-    matched = np.logical_and.reduce([counts[lbl]["pairs"] > 0 for lbl in c.subjects])
+
+    def shares(v, m):
+        return {"different": fig(boot.ratio(v["different"] * m, v["pairs"] * m), v["pairs"][m].sum()),
+                "variant_or_different": fig(boot.ratio(v["variant_or_different"] * m, v["pairs"] * m)),
+                "items_any_different": fig(boot.ratio((v["different"] > 0) * m, m), m.sum())}
+
     out = {}
     for lbl in c.subjects:
         v = counts[lbl]
-        scopes = {"all": v["pairs"] > 0, "matched": matched,
-                  "own sweet": (own_stratum(c, lbl) == "sweet") & (v["pairs"] > 0)}
-        res = {}
-        for scope, smask in scopes.items():
-            for dom, dmask in _domains(c.items):
-                m = smask & dmask
-                res[f"{scope}/{dom}"] = {
-                    "different": fig(boot.ratio(v["different"] * m, v["pairs"] * m), v["pairs"][m].sum()),
-                    "variant_or_different": fig(boot.ratio(v["variant_or_different"] * m, v["pairs"] * m)),
-                    "items_any_different": fig(boot.ratio((v["different"] > 0) * m, m), m.sum())}
-        res["unparsed"] = int(((sp["model_a"] == lbl) & ~sp["parsed"]).sum())
+        scopes = {"all": v["pairs"] > 0, "own sweet": (own_stratum(c, lbl) == "sweet") & (v["pairs"] > 0)}
+        res = {f"{scope}/{dom}": shares(v, smask & dmask) for scope, smask in scopes.items()
+               for dom, dmask in _domains(c.items)}
+        res["excluded"] = int(((sp["model_a"] == lbl) & ~sp["parsed"]).sum())
         out[lbl] = res
-    for l1, l2 in itertools.combinations(c.subjects, 2):
+    for l1, l2 in itertools.combinations(c.subjects, 2):  # matched: items where both models have a pair
+        matched = (counts[l1]["pairs"] > 0) & (counts[l2]["pairs"] > 0)
         res = {}
         for dom, dmask in _domains(c.items):
             m = matched & dmask
             r1 = boot.ratio(counts[l1]["different"] * m, counts[l1]["pairs"] * m)
             r2 = boot.ratio(counts[l2]["different"] * m, counts[l2]["pairs"] * m)
-            res[dom] = fig(r2 - r1, m.sum())
-        out[f"{l2} - {l1} (matched, different)"] = res
+            res[dom] = {l1: shares(counts[l1], m), l2: shares(counts[l2], m), "difference": fig(r2 - r1, m.sum())}
+        out[f"{l1} x {l2} matched"] = res
     return out, counts
 
 
@@ -386,7 +394,7 @@ def requested(c: Census, boot: Boot) -> dict:
                         "correct_and_variant_or_different": fig(boot.ratio(vd * mk, mk)),
                         "alternative_accuracy_per_sample": fig(boot.ratio(np.nan_to_num(alt).mean(1) * m, m)),
                         "attempt_accuracy_same_items": fig(boot.ratio(c.attempts[lbl]["reward"].mean(1) * m, m)),
-                        "unparsed": int((correct & ~parsed & dmask).sum())}
+                        "left_out": int((correct & ~parsed & dmask).sum())}
         out[lbl] = res
     return out
 
@@ -443,16 +451,20 @@ def judge_quality(c: Census, boot: Boot, distance: pd.Series, labels: list[Path]
                                 "retried": int((df["attempts"] > 1).sum()),
                                 "relations": {r: int((ok["relation"] == r).sum()) for r in RELATIONS},
                                 "thought": int(ok["thought"].sum()),
+                                "solutions_not_deriving": int((ok["derives_a"] == False).sum()  # noqa: E712
+                                                              + (ok["derives_b"] == False).sum()),  # noqa: E712
                                 "solution_truncated": int((df["truncated_a"] | df["truncated_b"]).sum()),
                                 "prompt_tokens_mean": round(float(df["prompt_tokens"].mean()), 1),
                                 "reply_tokens_mean": round(float(df["reply_tokens"].mean()), 1)}
-    rep = j[j["kind"] == "repeat"].merge(j[["id", "parsed", "relation"]], left_on="of", right_on="id",
-                                         suffixes=("", "_orig"))
+    rep = j[j["kind"] == "repeat"].merge(j[["id", "parsed", "relation", "derives_a", "derives_b"]], left_on="of",
+                                         right_on="id", suffixes=("", "_orig"))
     rep = rep[rep["parsed"] & rep["parsed_orig"]]
     agree = (rep["relation"] == rep["relation_orig"]).to_numpy()
+    flags = ((rep["derives_a"] == rep["derives_b_orig"]) & (rep["derives_b"] == rep["derives_a_orig"])).to_numpy()
     out["repeat"] = {"pairs": len(rep), "agreement": fig(boot.ratio(_item_counts(rep, n, agree),
                                                                     _item_counts(rep, n))),
-                     "kappa": round(kappa(rep["relation"], rep["relation_orig"]), 4) if len(rep) else None}
+                     "kappa": round(kappa(rep["relation"], rep["relation_orig"]), 4) if len(rep) else None,
+                     "derive_flags_agree": fig(boot.ratio(_item_counts(rep, n, flags), _item_counts(rep, n)))}
     code = j[j["id"].isin(distance.index) & j["parsed"] & (j["kind"] != "repeat")]
     dist = distance[code["id"]].to_numpy()
     ordinal = code["relation"].map(ORDINAL).to_numpy(float)
@@ -467,31 +479,64 @@ def judge_quality(c: Census, boot: Boot, distance: pd.Series, labels: list[Path]
     return out
 
 
+def _agreement(a: list, b: list) -> dict:
+    return {"agreement": round(float(np.mean(np.array(a) == np.array(b))), 4) if a else None,
+            "kappa": round(kappa(a, b), 4) if a else None}
+
+
 def readers(base: Path, files: list[Path]) -> dict:
-    """Agreement and Cohen's kappa of each reader with the judge, and between readers, on the reader sample."""
+    """Agreement and Cohen's kappa of each reader with the judge, and between readers, on the reader sample: on the
+    relation, and on the derive flags (both sides pooled)."""
     key = {k["reader_id"]: k for k in map(json.loads, (base / "reader-key.jsonl").read_text().splitlines())}
-    labels: dict[str, dict[str, str]] = collections.defaultdict(dict)
+    labels: dict[str, dict[str, dict]] = collections.defaultdict(dict)
     for f in files:
         for line in Path(f).read_text().splitlines():
             if not line.strip():
                 continue
             obj = json.loads(line)
-            if obj["reader_id"] not in key or obj["relation"] not in RELATIONS:
-                raise SystemExit(f"{f}: unknown reader id or relation in {line!r}")
-            labels[obj.get("reader", Path(f).stem)][obj["reader_id"]] = obj["relation"]
+            if (obj["reader_id"] not in key or obj["relation"] not in RELATIONS
+                    or not all(isinstance(obj.get(k), bool) for k in ("derives_a", "derives_b"))):
+                raise SystemExit(f"{f}: unknown reader id, relation or derive flags in {line!r}")
+            labels[obj.get("reader", Path(f).stem)][obj["reader_id"]] = obj
+
+    def flags(rows):
+        return [r[k] for r in rows for k in ("derives_a", "derives_b")]
+
     out = {}
     for who, got in labels.items():
         ids = sorted(got)
-        judge, mine = [key[i]["relation"] for i in ids], [got[i] for i in ids]
-        out[who] = {"pairs": len(ids), "agreement": round(float(np.mean(np.array(judge) == np.array(mine))), 4),
-                    "kappa": round(kappa(judge, mine), 4),
+        judge, mine = [key[i]["relation"] for i in ids], [got[i]["relation"] for i in ids]
+        out[who] = {"pairs": len(ids), "relation": _agreement(judge, mine),
+                    "derive_flags": _agreement(flags([key[i] for i in ids]), flags([got[i] for i in ids])),
                     "by_judge_verdict": {r: round(float(np.mean([m == r for j_, m in zip(judge, mine) if j_ == r])), 4)
                                          if r in judge else None for r in RELATIONS}}
     for r1, r2 in itertools.combinations(sorted(labels), 2):
         ids = sorted(set(labels[r1]) & set(labels[r2]))
-        a, b = [labels[r1][i] for i in ids], [labels[r2][i] for i in ids]
-        out[f"{r1} x {r2}"] = {"pairs": len(ids), "agreement": round(float(np.mean(np.array(a) == np.array(b))), 4)
-                               if ids else None, "kappa": round(kappa(a, b), 4) if ids else None}
+        out[f"{r1} x {r2}"] = {"pairs": len(ids),
+                               "relation": _agreement([labels[r1][i]["relation"] for i in ids],
+                                                      [labels[r2][i]["relation"] for i in ids]),
+                               "derive_flags": _agreement(flags([labels[r1][i] for i in ids]),
+                                                          flags([labels[r2][i] for i in ids]))}
+    return out
+
+
+def derive_shares(c: Census, boot: Boot) -> dict:
+    """Share of judged solutions (each side of a parsed non-repeat pair) that the judge found not to derive their
+    answer, by model, stage and domain."""
+    n = len(c.items)
+    ok = c.judged[c.judged["parsed"] & (c.judged["kind"] != "repeat")]
+    sides = pd.concat([pd.DataFrame({"item": ok["item"], "model": ok[f"model_{s}"], "stage": ok[f"stage_{s}"],
+                                     "derives": ok[f"derives_{s}"]}) for s in "ab"])
+    out = {}
+    for lbl in c.subjects:
+        res = {}
+        for stage in ("all", "attempts", "alternatives"):
+            sd = sides[(sides["model"] == lbl) & ((sides["stage"] == stage) if stage != "all" else True)]
+            for dom, dmask in _domains(c.items):
+                den = _item_counts(sd, n) * dmask
+                lacking = _item_counts(sd, n, sd["derives"] == False) * dmask  # noqa: E712 (None is unknown)
+                res[f"{stage}/{dom}"] = fig(boot.ratio(lacking, den), den.sum())
+        out[lbl] = res
     return out
 
 
@@ -558,6 +603,14 @@ def _fmt(f: dict | None) -> str:
         f" n={f['n']}" if "n" in f else "")
 
 
+VIEWS = ("all pairs", "both sides derive")
+
+
+def _shares(v: dict) -> str:
+    return (f"different {_fmt(v['different'])}; variant or different {_fmt(v['variant_or_different'])}; items with "
+            f"any different {_fmt(v['items_any_different'])}")
+
+
 def report(figures: dict, c: Census) -> str:
     lines = [f"Method census {c.base}: {len(c.items)} items, subjects {', '.join(c.subjects)}, judge thinking "
              f"{c.thinking}. Intervals: 95% item bootstrap within domain x census stratum.", ""]
@@ -574,36 +627,40 @@ def report(figures: dict, c: Census) -> str:
     for key, table in acc.items():
         if " x " in key:
             lines.append(f"  {key}: " + ", ".join(f"{k} {v}" for k, v in table.items()))
-    lines += ["", "2. Spontaneous method variation (share of judged pairs of distinct correct attempts)"]
-    for lbl in c.subjects:
-        lines.append(f"  {lbl} (unparsed pairs: {figures['2_spontaneous'][lbl]['unparsed']})")
-        for key, v in figures["2_spontaneous"][lbl].items():
-            if key != "unparsed":
-                lines.append(f"    {key:<16} different {_fmt(v['different'])}; variant or different "
-                             f"{_fmt(v['variant_or_different'])}; items with any different "
-                             f"{_fmt(v['items_any_different'])}")
-    for key, v in figures["2_spontaneous"].items():
-        if key not in c.subjects:
-            lines.append(f"  {key}: " + "; ".join(f"{d} {_fmt(f)}" for d, f in v.items()))
-    lines += ["", "3. Method on request (items with a correct attempt shown as reference)"]
-    for lbl in c.subjects:
-        for dom, v in figures["3_requested"][lbl].items():
-            lines.append(f"  {lbl} {dom:<6} items {v['items']}: alternative correct {_fmt(v['alternative_correct'])}; "
-                         f"correct and different {_fmt(v['correct_and_different'])}; correct and variant or different "
-                         f"{_fmt(v['correct_and_variant_or_different'])}; per-sample accuracy "
-                         f"{_fmt(v['alternative_accuracy_per_sample'])} (attempts "
-                         f"{_fmt(v['attempt_accuracy_same_items'])}); unparsed {v['unparsed']}")
-    lines += ["", "4. Cross-model pairs against within-model pairs (items with both)"]
-    for key, block in figures["4_cross"].items():
-        for dom, v in block.items():
-            lines.append(f"  {key} {dom:<6} items {v['items']}: " + "; ".join(
-                f"{k} {_fmt(f)}" for k, f in v.items() if k != "items"))
+    for view in VIEWS:
+        lines += ["", f"2. Spontaneous method variation (share of judged pairs of distinct correct attempts; {view})"]
+        sp = figures["2_spontaneous"][view]
+        for lbl in c.subjects:
+            lines.append(f"  {lbl} (pairs left out: {sp[lbl]['excluded']})")
+            for key, v in sp[lbl].items():
+                if key != "excluded":
+                    lines.append(f"    {key:<16} {_shares(v)}")
+        for key, block in sp.items():
+            if key not in c.subjects:
+                for dom, v in block.items():
+                    lines.append(f"  {key} {dom:<6} " + "; ".join(
+                        f"{lbl}: {_shares(s)}" for lbl, s in v.items() if lbl != "difference")
+                                 + f"; difference in different {_fmt(v['difference'])}")
+        lines += ["", f"3. Method on request (items with a correct attempt shown as reference; {view})"]
+        for lbl in c.subjects:
+            for dom, v in figures["3_requested"][view][lbl].items():
+                lines.append(f"  {lbl} {dom:<6} items {v['items']}: alternative correct "
+                             f"{_fmt(v['alternative_correct'])}; correct and different "
+                             f"{_fmt(v['correct_and_different'])}; correct and variant or different "
+                             f"{_fmt(v['correct_and_variant_or_different'])}; per-sample accuracy "
+                             f"{_fmt(v['alternative_accuracy_per_sample'])} (attempts "
+                             f"{_fmt(v['attempt_accuracy_same_items'])}); left out {v['left_out']}")
+        lines += ["", f"4. Cross-model pairs against within-model pairs (items with both; {view})"]
+        for key, block in figures["4_cross"][view].items():
+            for dom, v in block.items():
+                lines.append(f"  {key} {dom:<6} items {v['items']}: " + "; ".join(
+                    f"{k} {_fmt(f)}" for k, f in v.items() if k != "items"))
     q = figures["5_judge"]
     lines += ["", "5. Judge"]
     for kind, v in q["by_kind"].items():
         lines.append(f"  {kind:<12} {v}")
     lines.append(f"  swapped repeats: {q['repeat']['pairs']} pairs, agreement {_fmt(q['repeat']['agreement'])}, "
-                 f"kappa {q['repeat']['kappa']}")
+                 f"kappa {q['repeat']['kappa']}, derive flags agree {_fmt(q['repeat']['derive_flags_agree'])}")
     cm = q["code_mechanical"]
     lines.append(f"  code: {cm['pairs']} pairs with parsable programs; Spearman(construct distance, verdict) "
                  f"{_fmt(cm['spearman'])}; mean distance "
@@ -621,10 +678,15 @@ def report(figures: dict, c: Census) -> str:
                              + " / ".join(_fmt(f) for f in v["accuracy_by_tercile"])
                              + f"; correct answers in the least typical tercile "
                              f"{_fmt(v['correct_in_least_typical_tercile'])} (chance {v['chance']})")
-    lines += ["", "7. Typicality gap of spontaneous pairs by verdict (|difference of mean log-probability|)"]
+    for view in VIEWS:
+        lines += ["", "7. Typicality gap of spontaneous pairs by verdict (|difference of mean log-probability|; "
+                  f"{view})"]
+        for lbl in c.subjects:
+            lines.append(f"  {lbl}: " + "; ".join(f"{k} {_fmt(f)}"
+                                                   for k, f in figures["7_typicality_and_method"][view][lbl].items()))
+    lines += ["", "8. Solutions the judge found not to derive their answer (share of judged sides, non-repeat pairs)"]
     for lbl in c.subjects:
-        lines.append(f"  {lbl}: " + "; ".join(f"{k} {_fmt(f)}"
-                                               for k, f in figures["7_typicality_and_method"][lbl].items()))
+        lines.append(f"  {lbl}: " + "; ".join(f"{k} {_fmt(f)}" for k, f in figures["8_not_deriving"][lbl].items()))
     return "\n".join(lines) + "\n"
 
 
@@ -632,10 +694,14 @@ def run(base: Path, out: Path | None, labels: list[Path], b: int) -> None:
     c = load(base)
     boot = Boot((c.items["domain"] + "/" + c.items["stratum"]).to_numpy(), b)
     distance = code_distances(c)
-    spontaneous, counts = variation(c, boot)
-    figures = {"1_accuracy": accuracy(c, boot), "2_spontaneous": spontaneous, "3_requested": requested(c, boot),
-               "4_cross": cross(c, boot, counts), "5_judge": judge_quality(c, boot, distance, labels),
-               "6_typicality": typicality_figures(c, boot), "7_typicality_and_method": typicality_and_method(c, boot)}
+    figures = {"1_accuracy": accuracy(c, boot), "2_spontaneous": {}, "3_requested": {}, "4_cross": {},
+               "5_judge": judge_quality(c, boot, distance, labels), "6_typicality": typicality_figures(c, boot),
+               "7_typicality_and_method": {}, "8_not_deriving": derive_shares(c, boot)}
+    for view, v in zip(VIEWS, (c, deriving(c))):  # every method figure on all pairs and on deriving pairs
+        figures["2_spontaneous"][view], counts = variation(v, boot)
+        figures["3_requested"][view] = requested(v, boot)
+        figures["4_cross"][view] = cross(v, boot, counts)
+        figures["7_typicality_and_method"][view] = typicality_and_method(v, boot)
     out = out or base / "analysis"
     out.mkdir(parents=True, exist_ok=True)
     (out / "figures.json").write_text(json.dumps(figures, indent=1))

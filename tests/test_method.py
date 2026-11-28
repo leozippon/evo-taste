@@ -146,16 +146,25 @@ def test_pair_sides_are_shuffled():
 
 # -- judge replies -------------------------------------------------------------------------------------------------
 
-GOOD = '{"approach_a": "solve the linear system", "approach_b": "test each option", "relation": "different"}'
+GOOD = ('{"approach_a": "solve the linear system", "derives_a": true, "approach_b": "test each option", '
+        '"derives_b": false, "relation": "different"}')
+
+
+def _reply(**fields):
+    obj = json.loads(GOOD) | fields
+    return json.dumps({k: v for k, v in obj.items() if v is not None})
 
 
 @pytest.mark.parametrize("reply", [
-    GOOD.replace('"relation": "different"', '"relation": "similar"'),
-    '{"approach_b": "x", "approach_a": "y", "relation": "same"}',
-    '{"approach_a": "x", "approach_b": "y", "relation": "same", "note": "z"}',
-    '{"approach_a": "x", "approach_b": "y"}',
-    '{"approach_a": "  ", "approach_b": "y", "relation": "same"}',
-    '{"approach_a": 3, "approach_b": "y", "relation": "same"}',
+    _reply(relation="similar"),
+    '{"approach_b": "x", "derives_b": true, "approach_a": "y", "derives_a": true, "relation": "same"}',
+    '{"approach_a": "x", "approach_b": "y", "derives_a": true, "derives_b": true, "relation": "same"}',
+    _reply(note="z"),
+    _reply(derives_b=None),
+    _reply(approach_a="  "),
+    _reply(approach_a=3),
+    _reply(derives_a="true"),
+    _reply(derives_a=1),
     "```json\n" + GOOD + "\n```",
     "The verdict: " + GOOD,
     GOOD[:-10],

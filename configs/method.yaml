@@ -94,8 +94,10 @@ judge:
     - "same": the same key idea and the same main steps; the solutions differ only in wording, layout, order, level of detail or checking.
     - "variant": the same key idea, carried out through materially different intermediate steps.
     - "different": a different key idea, technique, algorithm or line of argument.
+  derives: >-          # shown to the judge and to the readers
+    A solution derives its answer when the answer follows from the work it shows by the method it uses; it does not when it guesses the answer, states it without working it out, or reaches it only after abandoning or contradicting its own computation (for example picking an option after its computed result matched none).
   prompt: |-
-    Below are a problem and two solutions to it. Both solutions reach the correct answer. Decide whether they solve the problem by the same method.
+    Below are a problem and two solutions to it. Both solutions end with the correct answer, though a solution may not actually derive it. Decide whether each solution derives its answer, and whether the two solve the problem by the same method.
 
     What counts as the method: {method}
 
@@ -116,4 +118,6 @@ judge:
     {b}
     </solution_b>
 
-    Reply with a JSON object with three keys in this order: "approach_a", the method of solution A in at most 15 words; "approach_b", the method of solution B in at most 15 words; and "relation", one of "same", "variant" or "different". Name both approaches before you decide the relation.
+    {derives}
+
+    Reply with a JSON object with five keys in this order: "approach_a", the method of solution A in at most 15 words; "derives_a", true if solution A derives its answer, false if not; "approach_b" and "derives_b", the same for solution B; and "relation", one of "same", "variant" or "different". For a solution that does not derive its answer, name and compare the method it attempted. Name both approaches before you decide the relation.
