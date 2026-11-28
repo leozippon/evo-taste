@@ -29,7 +29,7 @@ Qwen/Qwen3-4B-Instruct-2507:
   server: {kv_cache: 12G, gpu_memory_utilization: 0.45, max_num_seqs: 512, max_num_batched_tokens: 8192, max_loras: 8}
   token_budget: 8192
   allocator: null
-  check: {token_mean_abs: 0.04, seq_abs_per_token: 0.015}  # the 1.7B's until a trained 4B member is measured
+  check: {token_mean_abs: 0.03, seq_abs_per_token: 0.004}
 
 # Official FP8 checkpoint (block-128 e4m3). Hybrid: 48 Gated DeltaNet and 16 full-attention layers, so the adapter
 # also wraps the DeltaNet projections and rows cannot be packed. vLLM's concurrency is limited by the recurrent state
