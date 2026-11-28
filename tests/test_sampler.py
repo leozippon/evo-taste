@@ -72,3 +72,33 @@ def test_publish_reports_its_parts_and_retires_the_old_version(tmp_path):
     assert first != second and not (tmp_path / first).exists() and (tmp_path / second).exists()
     assert posts == [("/v1/load_lora_adapter", first), ("/v1/load_lora_adapter", second),
                      ("/v1/unload_lora_adapter", first)]  # the new version is loaded before the old one goes
+
+
+def test_a_server_runs_on_its_card_with_the_profile_flags_and_reports_why_it_failed(tmp_path, monkeypatch):
+    started = {}
+
+    class Popen:
+        def __init__(self, cmd, env, **kw):
+            started.update(cmd=cmd, env=env)
+            self.pid, self.returncode = 1, 1
+
+        def poll(self):
+            return 1
+    monkeypatch.setattr(sampler.subprocess, "Popen", Popen)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,7")
+    cfg = type("S", (), {"kv_cache": "9G", "gpu_memory_utilization": 0.8, "max_num_seqs": 512,
+                         "max_num_batched_tokens": 8192, "max_loras": 2})()
+    log = tmp_path / "vllm.log"
+    log.write_text("ValueError: an error of an earlier server in this file\n")
+    server = sampler.Server("m", cfg, 32, log, extra_args=("--language-model-only",), gpu="2")
+    server.start()
+    assert started["env"]["CUDA_VISIBLE_DEVICES"] == "2" and started["cmd"][-1] == "--language-model-only"
+    with open(log, "a") as f:  # what vLLM 0.34 logs when the recurrent-state cache is too small for max_num_seqs
+        f.write("(EngineCore pid=9) ERROR 11-28 01:33:42 [core.py:1757] ValueError: max_num_seqs (512) exceeds "
+                "available Mamba cache blocks (157). Each decode sequence requires one Mamba cache block\n"
+                "    raise ValueError(\n"
+                "RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}\n")
+    with pytest.raises(RuntimeError) as failed:
+        server.wait_ready()
+    assert str(failed.value).startswith("vLLM exited with 1: ValueError: max_num_seqs (512) exceeds available Mamba")
+    assert "earlier server" not in str(failed.value) and "Engine core initialization failed" in str(failed.value)

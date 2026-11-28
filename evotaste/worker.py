@@ -128,13 +128,14 @@ def revision() -> str:
     return head + ("-dirty" if dirty else "")
 
 
-def start_server(run: Run, attach: str | None, label: str) -> tuple[Server | None, str]:
-    """The run's vLLM server with the profile's flags, on the first visible GPU, or the one at `attach`."""
+def start_server(run: Run, attach: str | None, label: str, gpu: str | None = None) -> tuple[Server | None, str]:
+    """The run's vLLM server with the profile's flags, on `gpu` alone (default: the visible GPUs), or the one at
+    `attach`."""
     if attach:
         return None, attach
     server = Server(run.cfg.profile.path, run.cfg.server, run.cfg.lora.rank,
                     Path("logs") / run.cfg.name / f"vllm-{label}-{os.getpid()}.log",
-                    extra_args=run.cfg.profile.server_args)
+                    extra_args=run.cfg.profile.server_args, gpu=gpu)
     server.start()
     return server, ""
 
@@ -526,7 +527,7 @@ def run_worker(run_dir: Path, slots: list[str], attach: str | None, checkpoint_e
              os.getpid(), os.environ.get("CUDA_VISIBLE_DEVICES"), gpu, device, slots, revision(),
              stream_version(run.dir))
     log_uncommitted_changes(run.cfg.name)
-    server, url = start_server(run, attach, "worker-" + "-".join(slots))
+    server, url = start_server(run, attach, "worker-" + "-".join(slots), gpu)
     try:
         run.policy = Policy(run.cfg.profile, run.cfg.lora, run.cfg.trainer, device)  # loads while vLLM starts
         if server:
