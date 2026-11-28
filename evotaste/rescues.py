@@ -145,9 +145,7 @@ def run(config: Path, label: str, shard: str, attach: str | None, overrides: dic
                                      for i in chunked[c]])
 
         def score(c: int, results) -> list[dict]:
-            thinking = sum("<think>" in s.text or "</think>" in s.text for group in results for s in group)
-            if thinking:
-                raise RuntimeError(f"chunk {c}: {thinking} samples contain a thinking block; not writing it")
+            method.check_think_tags(c, results)
             flat = [(jobs[i][0], s.text, s.finish_reason) for i, group in zip(chunked[c], results) for s in group]
             scores = iter(score_many(flat))
             out = []
@@ -157,7 +155,7 @@ def run(config: Path, label: str, shard: str, attach: str | None, overrides: dic
                                          [next(scores) for _ in group])
                 for rec, s in zip(records, group):
                     rec |= {"model": label, "condition": condition, "shown": r["sample"], "logprob_sum": s.logprob,
-                            "logprob_mean": s.logprob / len(s.token_ids)}
+                            "logprob_mean": s.logprob / len(s.token_ids), "think_tag": method.think_tag(s.text)}
                 out += records
             return out
 

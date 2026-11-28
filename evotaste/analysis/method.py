@@ -182,6 +182,7 @@ class Census:
     sides: dict[tuple, dict]  # (label, stage, uid, sample) -> logprob_mean, program (code)
     judged: pd.DataFrame  # one row per pair with its verdict
     thinking: object  # the judge's thinking setting
+    think_tags: dict  # label -> stage -> samples with a literal think tag (kept and scored as written)
 
 
 FIELDS = ("reward", "tokens", "logprob", "complied", "truncated")
@@ -215,7 +216,7 @@ def load(base: str | Path) -> Census:
         for up, sha in m["upstream"].items():
             if manifests[up]["sha256"] != sha:
                 raise SystemExit(f"{base}: stage {key} was made from another {up} than the one on disk")
-    attempts, alternatives, sides = {}, {}, {}
+    attempts, alternatives, sides, think_tags = {}, {}, {}, {}
     for lbl in subjects:
         k = manifests[f"attempts/{lbl}"]["config"]["attempts"]["samples"]
         recs = method.read_stage(base, "attempts", lbl)
@@ -228,6 +229,8 @@ def load(base: str | Path) -> Census:
         if (seen.any(1) & ~seen.all(1)).any():
             raise SystemExit(f"alternatives of {lbl}: items with some samples missing")
         alternatives[lbl] = grid["reward"]
+        think_tags[lbl] = {s: sum(bool(r.get("think_tag")) for r in rs) for s, rs in (("attempts", recs),
+                                                                                (("alternatives", alts)))}
         for stage, rs in (("attempts", recs), ("alternatives", alts)):
             for r in rs:
                 sides[(lbl, stage, r["uid"], r["sample"])] = {
@@ -246,7 +249,7 @@ def load(base: str | Path) -> Census:
     judged = pd.DataFrame(rows)
     judged["item"] = [index[u] for u in judged["uid"]]
     return Census(base, items, subjects, attempts, alternatives, sides, judged,
-                  manifests["judge"]["config"]["judge"]["thinking"])
+                  manifests["judge"]["config"]["judge"]["thinking"], think_tags)
 
 
 def deriving(c: Census) -> Census:
@@ -622,6 +625,7 @@ def report(figures: dict, c: Census) -> str:
             lines.append(f"    {key:<20} {_fmt(f)}")
         for f in ("complied", "truncated", "tokens"):
             lines.append(f"    {f:<10} " + "; ".join(f"{d} {_fmt(v)}" for d, v in acc[lbl][f].items()))
+        lines.append(f"    samples with a think tag (kept): {c.think_tags[lbl]}")
         lines.append("    own stratum x census stratum: "
                      + ", ".join(f"{k} {v}" for k, v in acc[lbl]["own_strata"].items()))
     for key, table in acc.items():

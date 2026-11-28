@@ -56,6 +56,7 @@ def model_table(attempts: list[dict], records: list[dict]) -> dict[str, np.ndarr
                                        for u in uids])
     out["own_passes"] = np.array([sum(r["reward"] == 1 for r in by_item[u]) for u in uids])
     out["own_samples"] = np.array([len(by_item[u]) for u in uids])
+    out["think_tags"] = np.array(sum(bool(r.get("think_tag")) for r in records))
     return out
 
 
@@ -87,6 +88,7 @@ def figures_of(t: dict, items: dict, boot_draws: int) -> dict:
         "difference": fig(mean(t["different_any"], none) - mean(t["again_any"], none))}
     res["tokens"] = {c: fig(mean(t[f"{c}_tokens"], np.ones(len(domain), bool)))
                      for c in (*rescues.CONDITIONS, "resample")}
+    res["think tags (kept)"] = {"samples": int(t["think_tags"])}
     return res
 
 

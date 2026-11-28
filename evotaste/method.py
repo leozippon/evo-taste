@@ -298,10 +298,30 @@ def _tasks_of(cfg: dict, items: list[dict]) -> list[Task]:
 # Prompts
 
 
+THINK_TAG_SHARE = 0.01  # more of a chunk's samples with a think tag means the setup does not disable thinking
+
+
+def think_tag(text: str) -> bool:
+    return "<think>" in text or "</think>" in text
+
+
+def check_think_tags(c: int, results) -> None:
+    """A model may now and then write a literal think tag in a visible answer: such a sample is kept, flagged
+    (`think_tag`) and scored as written. A chunk in which more than THINK_TAG_SHARE of the samples carry one shows that
+    thinking is not disabled, and is refused."""
+    samples = [s for group in results for s in group]
+    tagged = sum(think_tag(s.text) for s in samples)
+    if tagged > THINK_TAG_SHARE * len(samples):
+        raise RuntimeError(f"chunk {c}: {tagged} of {len(samples)} samples contain a think tag although the prompt "
+                           "disabled thinking; not writing it")
+    if tagged:
+        log.warning("chunk %d: %d of %d samples contain a think tag; kept and flagged", c, tagged, len(samples))
+
+
 def check_thinking_off(tok, model: str) -> None:
     """The subject prompt (tasks.prompt_ids) disables thinking: the template must close an empty think block, or be
     one without thinking (it ignores the flag and opens no think block either way). A model that thinks anyway is
-    caught on its output, which may contain no think tag."""
+    caught on its output (check_think_tags)."""
     def render(flag):
         return tok.apply_chat_template([{"role": "system", "content": "s"}, {"role": "user", "content": "q"}],
                                        tokenize=False, add_generation_prompt=True, enable_thinking=flag)
@@ -480,10 +500,7 @@ def run_generation(config: Path, stage: str, label: str, shard: str, limit: int 
                                              stable_seed("method", stage, label, jobs[i][0].uid)) for i in chunked[c]])
 
         def score(c: int, results) -> list[dict]:
-            thinking = sum("<think>" in s.text or "</think>" in s.text for group in results for s in group)
-            if thinking:
-                raise RuntimeError(f"chunk {c}: {thinking} samples contain a thinking block although the prompt "
-                                   "disabled thinking; not writing it")
+            check_think_tags(c, results)
             flat = [(jobs[i][0], s.text, s.finish_reason) for i, group in zip(chunked[c], results) for s in group]
             scores = iter(score_many(flat))
             out = []
@@ -492,7 +509,8 @@ def run_generation(config: Path, stage: str, label: str, shard: str, limit: int 
                 records = sample_records(stage, CensusJob(task, len(group), None, variant), group,
                                          [next(scores) for _ in group])
                 for r, s in zip(records, group):
-                    r |= {"model": label, "logprob_sum": s.logprob, "logprob_mean": s.logprob / len(s.token_ids)}
+                    r |= {"model": label, "logprob_sum": s.logprob, "logprob_mean": s.logprob / len(s.token_ids),
+                          "think_tag": think_tag(s.text)}
                     if ref is not None:
                         r["reference"] = ref["sample"]
                 out += records

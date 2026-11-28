@@ -235,3 +235,15 @@ def test_typicality_statistics_on_a_synthetic_table():
     assert am.terciles(np.arange(8.0)[None]).tolist() == [[0, 0, 0, 1, 1, 1, 2, 2]]
     assert am.kappa(["same", "same", "different"], ["same", "same", "different"]) == 1.0
     assert am.kappa(["same", "different"], ["different", "same"]) == pytest.approx(-1.0)
+
+
+def test_an_occasional_think_tag_is_kept_and_many_refuse_the_chunk():
+    from evotaste.sampler import Sample
+
+    def chunk(tagged, n=200):
+        return [[Sample("<think>x</think> 5" if k < tagged else "5", [1], "stop", [-0.1])] for k in range(n)]
+
+    method.check_think_tags(0, chunk(2))  # 1% of the samples: kept
+    with pytest.raises(RuntimeError, match="3 of 200 samples contain a think tag"):
+        method.check_think_tags(0, chunk(3))
+    assert method.think_tag("a </think> b") and not method.think_tag("think about it")
