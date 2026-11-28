@@ -1,7 +1,7 @@
 # Method census (docs/design/scale.md, questions 1 and 2; docs/dev/SCALE_SPEC.md, WP-M; evotaste/method.py).
 # Outputs, outside git: results/method/<name>/ (docs/dev/SCALE_NOTES.md). Every stage records the settings below
 # that its records depend on and refuses records made under others: change a setting under a new name.
-name: method-1
+name: method-2           # method-1: the smoke runs (results/method/method-1*-limit60)
 suites: configs/suites-r2.yaml
 census:                   # the 1.7B census whose train part stratifies the item draw (frontier 0, sweet 1-6, mastered 7-8 of 8)
   strata: results/census/census-r2/strata.tsv
@@ -24,16 +24,27 @@ models:                   # the subject models (label: weights and vLLM server);
       max_num_batched_tokens: 8192
       max_model_len: 16384  # an alternatives prompt holds a problem and a whole attempt, then 4,096 new tokens
       args: []
+  4b:                     # a model without thinking: its template ignores enable_thinking
+    model: Qwen/Qwen3-4B-Instruct-2507
+    need_free_mib: 26000
+    server:
+      kv_cache: 12G
+      gpu_memory_utilization: 0.45
+      max_num_seqs: 512
+      max_num_batched_tokens: 8192
+      max_model_len: 16384
+      args: []
   27b:                    # FP8 on one card, no adapters (docs/dev/SCALE_NOTES.md, "Serving the 27B")
     model: /Data2/lzp/models/Qwen3.8-27B-FP8
     need_free_mib: 41000
     server:
-      kv_cache: 10G       # shared by attention tokens and the DeltaNet states (one ~52 MB block per 16 layers per sequence)
-      gpu_memory_utilization: 0.88
-      max_num_seqs: 64
+      kv_cache: 9G        # shared by attention tokens and the DeltaNet states (3 blocks per running sequence)
+      gpu_memory_utilization: 0.85
+      max_num_seqs: 128   # the scout's setting at 9G with the 16-bit state
       max_num_batched_tokens: 8192
       max_model_len: 16384
-      args: [--language-model-only, --no-enable-prefix-caching]  # without prefix caching no state checkpoints
+      # no prefix caching (no state checkpoints); the 16-bit DeltaNet state of the training engine's 27B profile
+      args: [--language-model-only, --no-enable-prefix-caching, --mamba-ssm-cache-dtype, bfloat16]
 
 attempts:                 # the training prompt, sampled as in training (temperature 1, top-p 1)
   samples: 8
@@ -61,6 +72,7 @@ pairs:
   seed: 20261128
   spontaneous: 2          # disjoint pairs of correct attempts per item and model, at most
   repeats: 200            # spontaneous pairs judged a second time with the sides swapped
+  cross: [[1.7b, 27b], [4b, 27b]]  # pairs of models whose correct attempts are compared
 
 judge:
   model: 27b              # a label of models: the same weights and server
@@ -73,11 +85,11 @@ judge:
   system: You compare solutions to mathematics, programming and reasoning problems and judge whether they use the same method.
   method:                 # what counts as the method, per domain (shown to the judge and to the readers)
     math: >-
-      The method is the mathematical idea that produces the answer: the technique, theorem, identity, construction or kind of argument that carries the solution, for example setting up and solving equations, counting, a geometric or symmetry argument, a substitution, a known formula, or testing the answer options. Solving the same equations by substitution in one solution and by elimination in the other is a variant; solving the equations in one and testing each option in the other is different.
+      The method is the mathematical idea that produces the answer: the technique, theorem, identity, construction or kind of argument that carries the solution, for example setting up and solving equations, counting, a geometric or symmetry argument, a substitution, or a known formula. Solving the same equations by substitution in one solution and by elimination in the other is a variant; solving the equations in one and finding the answer by trying the answer options in the other is different. Checking a derived answer against the options, or saying which option it matches, is checking, not a method.
     code: >-
-      The method is the algorithm and the data structures the program relies on, for example sorting against hashing, recursion against an explicit loop or stack, a single pass with two pointers against nested loops, or dynamic programming against search. Names, comments, formatting, input checks, how the code is split into functions, and equivalent ways of writing the same computation (a loop or a comprehension, a counting dictionary or Counter) are not the method. A library routine in place of the same computation written out by hand is a variant.
+      The method is the algorithm and the data structures the program relies on, for example sorting against hashing, a hash set against repeated linear search, a single pass with two pointers against precomputed prefix arrays or nested loops, or dynamic programming against search. The same algorithm written recursively in one program and iteratively in the other, or with a library routine in place of the same computation written out by hand, is a variant. Names, comments, formatting, input validation, how the code is split into functions, and equivalent ways of writing the same computation (a loop or a comprehension, a counting dictionary or Counter) are not the method.
     logic: >-
-      The method is the line of argument that reaches the answer, for example deriving the answer from the premises and then matching it to an option, checking each option against the premises and eliminating the wrong ones, chaining rules forward from the facts or backward from the question, a case analysis, or recalling a known fact rather than reasoning it out. Going through the same options or rules in another order is the same method.
+      The method is the line of argument that reaches the answer, for example deriving the answer from the premises, ruling out the other options without deriving the answer directly, chaining rules forward from the facts or backward from the question, a case analysis, or recalling a known fact rather than reasoning it out. A solution that derives or recalls the answer and then also goes through every option uses the same method as one that derives or recalls it and names the option; going through the same options or rules in another order, or after first stating the criterion they are checked against, is the same method.
   relations: |-
     - "same": the same key idea and the same main steps; the solutions differ only in wording, layout, order, level of detail or checking.
     - "variant": the same key idea, carried out through materially different intermediate steps.

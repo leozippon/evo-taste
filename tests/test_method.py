@@ -106,7 +106,7 @@ ALTERNATIVES = {"s": {"u1": (0, 1), "u2": (3, None), "u3": (1, 0)}, "l": {"u1": 
 
 
 def test_pairs_follow_the_rules():
-    pairs = method.build_pairs(["s", "l"], ITEMS, CORRECT, ALTERNATIVES, 5, 2, 4)
+    pairs = method.build_pairs(["s", "l"], ITEMS, CORRECT, ALTERNATIVES, 5, 2, 4, [("s", "l")])
     kinds = collections.Counter(p["kind"] for p in pairs)
     assert kinds == {"spontaneous": 6, "requested": 4, "cross": 2, "repeat": 4}
     assert len({p["id"] for p in pairs}) == len(pairs)
@@ -131,13 +131,15 @@ def test_pairs_follow_the_rules():
         else:
             orig = by_id[p["of"]]
             assert orig["kind"] == "spontaneous" and (p["a"], p["b"]) == (orig["b"], orig["a"])
-    assert method.build_pairs(["s", "l"], ITEMS, CORRECT, ALTERNATIVES, 5, 2, 4) == pairs
+    assert method.build_pairs(["s", "l"], ITEMS, CORRECT, ALTERNATIVES, 5, 2, 4, [("s", "l")]) == pairs
+    assert not [p for p in method.build_pairs(["s", "l"], ITEMS, CORRECT, ALTERNATIVES, 5, 2, 4, [])
+                if p["kind"] == "cross"]  # only the listed model pairs are crossed
 
 
 def test_pair_sides_are_shuffled():
     items = [(f"u{i}", "math") for i in range(40)]
     correct = {"s": {u: [0] for u, _ in items}, "l": {u: [1] for u, _ in items}}
-    pairs = method.build_pairs(["s", "l"], items, correct, {"s": {}, "l": {}}, 5, 2, 0)
+    pairs = method.build_pairs(["s", "l"], items, correct, {"s": {}, "l": {}}, 5, 2, 0, [("s", "l")])
     first = collections.Counter(p["a"]["model"] for p in pairs)
     assert len(pairs) == 40 and min(first.values()) >= 10
 

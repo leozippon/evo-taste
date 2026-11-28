@@ -29,7 +29,6 @@ import argparse
 import collections
 import contextlib
 import hashlib
-import itertools
 import json
 import logging
 import os
@@ -91,6 +90,9 @@ def load_config(path: str | Path) -> dict:
     if j["thinking"] and "--reasoning-parser" not in j["args"]:
         raise ValueError(f"{path}: a thinking judge needs '--reasoning-parser qwen3' in judge.args, so that the JSON "
                          "constraint starts after the reasoning")
+    cross = cfg["pairs"]["cross"]
+    if any(len(c) != 2 or c[0] == c[1] or not set(c) <= set(cfg["models"]) for c in cross):
+        raise ValueError(f"{path}: pairs.cross must list pairs of two different labels of models")
     if set(j["method"]) != set(DOMAINS):
         raise ValueError(f"{path}: judge.method must define the method for each of {DOMAINS}")
     _fields(cfg["alternatives"]["prompt"], {"problem", "solution", "instruction"}, f"{path}: alternatives.prompt")
@@ -294,10 +296,15 @@ def _tasks_of(cfg: dict, items: list[dict]) -> list[Task]:
 
 
 def check_thinking_off(tok, model: str) -> None:
-    """The subject prompt (tasks.prompt_ids) disables thinking; refuse a template that ignores the flag."""
-    text = tok.apply_chat_template([{"role": "system", "content": "s"}, {"role": "user", "content": "q"}],
-                                   tokenize=False, add_generation_prompt=True, enable_thinking=False)
-    if not text.endswith(THINK_OFF):
+    """The subject prompt (tasks.prompt_ids) disables thinking: the template must close an empty think block, or be
+    one without thinking (it ignores the flag and opens no think block either way). A model that thinks anyway is
+    caught on its output, which may contain no think tag."""
+    def render(flag):
+        return tok.apply_chat_template([{"role": "system", "content": "s"}, {"role": "user", "content": "q"}],
+                                       tokenize=False, add_generation_prompt=True, enable_thinking=flag)
+
+    text = render(False)
+    if not (text.endswith(THINK_OFF) or (text == render(True) and "<think>" not in text)):
         raise SystemExit(f"{model}: the chat template does not honour enable_thinking=False (prompt ends "
                          f"{text[-40:]!r})")
 
@@ -499,14 +506,14 @@ def _side(model: str, stage: str, sample: int) -> dict:
 
 
 def build_pairs(subjects: list[str], items: list[tuple[str, str]], correct: dict, alternatives: dict, seed: int,
-                per_item: int, repeats: int) -> list[dict]:
+                per_item: int, repeats: int, cross: list) -> list[dict]:
     """The pairs to judge. items: (uid, domain) in order; correct[label][uid]: sorted sample indices of the label's
     correct attempts; alternatives[label][uid]: (reference sample, first correct alternative sample) for items whose
     alternatives were asked for, the second None when none was correct.
 
       spontaneous  per item and model, up to `per_item` disjoint pairs of correct attempts, drawn seeded
       requested    per item and model with a correct alternative, the reference attempt and that alternative
-      cross        per item and pair of models with correct attempts, the first correct attempt of each
+      cross        per item and pair of models in `cross` with correct attempts, the first correct attempt of each
       repeat       `repeats` spontaneous pairs drawn seeded, repeated with the two sides swapped
 
     The side shown first (a) is a seeded coin flip per pair; a repeat shows the other order of its pair."""
@@ -528,7 +535,7 @@ def build_pairs(subjects: list[str], items: list[tuple[str, str]], correct: dict
             if alt is not None:
                 add("requested", f"requested:{label}:{uid}", uid, domain, _side(label, "attempts", ref),
                     _side(label, "alternatives", alt))
-    for l1, l2 in itertools.combinations(subjects, 2):
+    for l1, l2 in cross:
         for uid, domain in items:
             if correct[l1].get(uid) and correct[l2].get(uid):
                 add("cross", f"cross:{l1}+{l2}:{uid}", uid, domain, _side(l1, "attempts", correct[l1][uid][0]),
@@ -569,7 +576,7 @@ def run_pairs(config: Path, limit: int | None) -> None:
             good = sorted(r["sample"] for r in rs if r["reward"] == 1.0)
             alternatives[label][uid] = (rs[0]["reference"], good[0] if good else None)
     pairs = build_pairs(subjects, items, correct, alternatives, cfg["pairs"]["seed"], cfg["pairs"]["spontaneous"],
-                        cfg["pairs"]["repeats"])
+                        cfg["pairs"]["repeats"], cfg["pairs"]["cross"])
     open_stage(base, expected, len(pairs), 1)
     write_jsonl_gz(path, pairs)
     log.info("wrote %d pairs: %s", len(pairs), dict(collections.Counter(p["kind"] for p in pairs)))

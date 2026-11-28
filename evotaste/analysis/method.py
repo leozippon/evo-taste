@@ -397,6 +397,8 @@ def cross(c: Census, boot: Boot, counts: dict) -> dict:
     for l1, l2 in itertools.combinations(c.subjects, 2):
         cr = c.judged[(c.judged["kind"] == "cross") & (c.judged["model_a"].isin([l1, l2]))
                       & (c.judged["model_b"].isin([l1, l2]))]
+        if cr.empty:  # a pair of models not crossed (pairs.cross)
+            continue
         v = _verdict_counts(cr, n)
         both = (v["pairs"] > 0) & (counts[l1]["pairs"] > 0) & (counts[l2]["pairs"] > 0)
         res = {}
