@@ -27,6 +27,9 @@ class StubPolicy:
             out.append(torch.tensor(self.sampler_lps[i], dtype=torch.float32) + self.planted[i])
         return out
 
+    def base_logprobs(self, seqs):  # the base model agrees with the sampler: a member's deviation is what is planted
+        return [torch.tensor(self.sampler_lps[s.prompt[0]], dtype=torch.float32) for s in seqs]
+
 
 def check(planted_fn, tmp_path):
     rng = random.Random(0)

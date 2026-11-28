@@ -864,16 +864,20 @@ class Member:
         return stats
 
     def _check_stats(self, seqs: list[Sequence], sampler_lps: list[list[float]], idx: list[int]) -> dict:
-        ours = self.run.policy.logprobs(self.weights, [seqs[i] for i in idx])
-        token_abs, seq_abs, tokens = 0.0, [], 0
-        for i, lp in zip(idx, ours):
+        """The check's measures on the rollouts `idx`, and the member's deviation on them: the mean over their
+        tokens of log p_member - log p_base, the weights that sampled them against the adapter-free model."""
+        chosen = [seqs[i] for i in idx]
+        ours, base = self.run.policy.logprobs(self.weights, chosen), self.run.policy.base_logprobs(chosen)
+        token_abs, seq_abs, tokens, deviation = 0.0, [], 0, 0.0
+        for i, lp, b in zip(idx, ours, base):
             theirs = torch.tensor(sampler_lps[i], dtype=torch.float32)
             token_abs += float((lp - theirs).abs().sum())
             seq_abs.append(abs(float(lp.sum() - theirs.sum())))
             tokens += len(lp)
+            deviation += float((lp - b).sum())
         return {"rollouts": len(idx), "tokens": tokens, "token_mean_abs": round(token_abs / tokens, 5),
                 "seq_mean_abs": round(sum(seq_abs) / len(seq_abs), 4),
-                "seq_abs_per_token": round(sum(seq_abs) / tokens, 5)}
+                "seq_abs_per_token": round(sum(seq_abs) / tokens, 5), "deviation": round(deviation / tokens, 5)}
 
     # -- probes, culling, checkpoints ------------------------------------------------------------------------------
     def probe_due(self) -> bool:

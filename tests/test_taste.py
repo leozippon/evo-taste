@@ -58,6 +58,14 @@ def finished(tmp_path_factory, base_model):
         starts[self.lin.id] = (ckpt, {k: v.clone() for k, v in self.weights.lora.items()},
                                copy.deepcopy(self.weights.optimizer))
     mp.setattr(member_module.Member, "start_clone", recorded_start)
+    check_stats = member_module.Member._check_stats
+
+    def recorded_check(self, *args):  # the consistency check's own scoring (the member and, for its deviation, base)
+        n = len(calls)
+        out = check_stats(self, *args)
+        calls[n:] = [("check-" + kind, seqs) for kind, seqs in calls[n:]]
+        return out
+    mp.setattr(member_module.Member, "_check_stats", recorded_check)
     worker.advance(run, [m["id"] for m in MEMBERS])
     run.starts = starts
     yield run, list(calls)

@@ -123,6 +123,9 @@ def test_rollout_records_and_updates(finished):
             assert line["si_sequences"] == sum(r["reward"] == 1.0 for r in records)
             assert line["return"] == pytest.approx(sum(r["return"] for r in records) / len(records))
     assert sum(line.get("si_sequences", 0) for line in history(finished, "a")) > 0
+    # the member's deviation on its own re-scored rollouts: none at the unseeded start (B = 0), then some
+    unseeded = [line["check"]["deviation"] for line in history(finished, "c") if line["phase"] == "amp"]
+    assert unseeded[0] == 0.0 and all(d != 0.0 for d in unseeded[1:])
 
 
 def test_probe_records_keep_the_sampled_ids(finished):
