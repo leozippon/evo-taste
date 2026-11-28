@@ -7,7 +7,8 @@
 # with another job. Shards are placed one per card on cards with enough free memory that do not already host
 # one of our workers or shards; shards that find no card wait. A shard that dies is started again (records are
 # written at the end of a shard, so it simply redoes its part). Exits 0 when every shard has finished cleanly.
-# Run from the repository root after `source scripts/env.sh`.
+# SERVER_ARGS replaces the shards' server overrides (default the 1.7B's sizes below; empty: the model profile's own
+# settings, as the 27B needs, with NEED_FREE_MIB=42000). Run from the repository root after `source scripts/env.sh`.
 set -uo pipefail
 
 run=$1 suite=$2 tag=$3 adapters=$4 per_family=$5 samples=$6 per_source=$7 shards=$8
@@ -15,6 +16,7 @@ name=$(basename "$run")
 dir="logs/$name"
 log="$dir/eval-$suite-$tag.log"
 need_free_mib=${NEED_FREE_MIB:-21000}
+server_args=${SERVER_ARGS---kv-cache 12G --gpu-memory-utilization 0.42}
 mkdir -p "$dir"
 declare -A pid_of gpu_of done_ok tries
 
@@ -38,7 +40,7 @@ launch() {
   local i=$1 gpu=$2
   CUDA_VISIBLE_DEVICES=$gpu nohup python -m evotaste.evaluate run "$run" --suite "$suite" --adapters "$adapters" \
     --per-family "$per_family" --samples "$samples" --per-source "$per_source" --shard "$i/$shards" --tag "$tag" \
-    --kv-cache 12G --gpu-memory-utilization 0.42 > /dev/null 2>> "$dir/eval-stderr-gpu$gpu.log" &
+    $server_args > /dev/null 2>> "$dir/eval-stderr-gpu$gpu.log" &
   pid_of[$i]=$!; gpu_of[$i]=$gpu; tries[$i]=$(( ${tries[$i]:-0} + 1 ))
   say "shard $i/$shards on gpu $gpu pid ${pid_of[$i]} (attempt ${tries[$i]})"
 }

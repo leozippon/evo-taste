@@ -9,6 +9,7 @@ from evotaste import config
 from evotaste.evaluate import expand_adapters, population_at, step_harvest
 from evotaste.records import write_json
 from evotaste.trainer import adapter_sha256
+from tests.conftest import TINY_PROFILE
 
 MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}, {"id": "c", "seed": 3},
            {"id": "bl", "seed": 9, "role": "baseline"}]
@@ -29,7 +30,7 @@ def lineage(run_dir, lid, slot, status="active", step=30, replaced_by=None, chec
 
 @pytest.fixture
 def run(tmp_path):
-    cfg = config.parse({"name": "r", "model": "m", "seed": 0, "members": MEMBERS, **UNSEEDED}, set())
+    cfg = config.parse({"name": "r", "model": "m", "seed": 0, "profile": TINY_PROFILE, "members": MEMBERS, **UNSEEDED}, set())
     lineage(tmp_path, "a", "a", status="done")
     lineage(tmp_path, "b", "b")
     lineage(tmp_path, "c", "c", status="culled", step=30, replaced_by="c~1")  # culled after step 15
@@ -93,7 +94,7 @@ def test_baseline_only_harvest_and_guard(tmp_path, monkeypatch):
 
     from evotaste import evaluate
 
-    cfg = config.parse({"name": "rep", "model": "m", "seed": 0, **UNSEEDED, "members": [
+    cfg = config.parse({"name": "rep", "model": "m", "seed": 0, "profile": TINY_PROFILE, **UNSEEDED, "members": [
         {"id": "lb", "seed": 1, "role": "baseline"}, {"id": "lc", "seed": 2, "role": "baseline"}]}, set())
     run_dir = tmp_path / "runs" / "rep"
     lineage(run_dir, "lb", "lb", step=240, checkpoints=(120, 240))

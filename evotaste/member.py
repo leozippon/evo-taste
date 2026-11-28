@@ -25,22 +25,18 @@ from evotaste import config
 from evotaste.records import (append_jsonl, filter_jsonl, now, read_json, read_jsonl, read_jsonl_gz, write_json,
                               write_jsonl_gz)
 from evotaste.sampler import Request, Sample
-from evotaste.tasks import (Streams, Suites, Task, load_pass_rates, load_strata, probe_set, prompt_ids, rewrap,
-                            score_many, stable_seed, train_cell)
+from evotaste.tasks import (Streams, Suites, Task, check_template, load_pass_rates, load_strata, probe_set, prompt_ids,
+                            rewrap, score_many, stable_seed, train_cell)
 from evotaste.trainer import (MemberWeights, Sequence, advantages, gpu_processes, length_residuals, length_returns,
                               load_optimizer, taste_factors)
 
 log = logging.getLogger(__name__)
 
-# Policy-consistency check (docs/dev/ENGINE_NOTES.md): with the right adapter the per-token mean |trainer - sampler|
-# log-probability is about 0.006 and the summed |difference| about 0.002 per token; serving the base model instead of
-# a random adapter, or the reverse, gave 0.12 and 0.073. The limits sit between the two.
-# A CUDA out-of-memory error in the trainer (a co-tenant took memory on the shared card) is retried from clean
-# state: OOM_ATTEMPTS tries, OOM_WAIT_S apart (about 15 minutes in all), then the error propagates.
+# The limits of the policy-consistency check are the model profile's (`check`; what they separate:
+# docs/dev/ENGINE_NOTES.md). A CUDA out-of-memory error in the trainer (a co-tenant took memory on the shared card) is
+# retried from clean state: OOM_ATTEMPTS tries, OOM_WAIT_S apart (about 15 minutes in all), then the error propagates.
 OOM_ATTEMPTS = 10
 OOM_WAIT_S = 100
-CHECK_TOKEN_MEAN_ABS_MAX = 0.04
-CHECK_SEQ_ABS_PER_TOKEN_MAX = 0.015
 # Self-chosen practice: every source's moving average before the member's first reward on it. Near the base model's
 # expected training reward per source (0.40-0.49 by the census), so that a source's average does not depend on how
 # often it has been observed; relative to the base model (reference `base`) the expected gain at the start, 0.
@@ -242,8 +238,9 @@ def check_sample(lengths: list[int], rollouts: int, min_tokens: int, min_rollout
     return sample
 
 
-def _check_passes(stats: dict) -> bool:
-    return stats["token_mean_abs"] <= CHECK_TOKEN_MEAN_ABS_MAX and stats["seq_abs_per_token"] <= CHECK_SEQ_ABS_PER_TOKEN_MAX
+def _check_passes(stats: dict, limits: config.Check) -> bool:
+    return (stats["token_mean_abs"] <= limits.token_mean_abs
+            and stats["seq_abs_per_token"] <= limits.seq_abs_per_token)
 
 
 def retry_on_oom(policy, what: str, fn):
@@ -286,7 +283,8 @@ class Run:
         self.suites = Suites(self.cfg.suites)
         from transformers import AutoTokenizer
 
-        self.tokenizer = AutoTokenizer.from_pretrained(self.cfg.model)
+        self.tokenizer = AutoTokenizer.from_pretrained(self.cfg.profile.path)
+        check_template(self.tokenizer, self.cfg.profile.thinking_switch, self.cfg.model)
         self.policy = None
         self.sampler = None
         self.prompt = lru_cache(maxsize=8192)(self._prompt)
@@ -580,7 +578,7 @@ class Member:
         if s.method == "opcd":
             return [Request(self.version, self.run.prompt(t.question), 1, s.max_tokens,
                             stable_seed("opcd", lin.seed, i, j)) for j, t in enumerate(tasks)]
-        return [Request(self.run.cfg.model, self.run.prompt(t.question, lin.context), s.samples, s.max_tokens,
+        return [Request(self.run.cfg.profile.path, self.run.prompt(t.question, lin.context), s.samples, s.max_tokens,
                         stable_seed("imitation", lin.seed, i, j)) for j, t in enumerate(tasks)]
 
     def seed_update(self, i: int, tasks: list[Task], samples: list[list[Sample]], generate_s: float,
@@ -845,21 +843,22 @@ class Member:
             "taste_s": round(time.perf_counter() - t0, 3)}
 
     def consistency_check(self, seqs: list[Sequence], sampler_lps: list[list[float]], rollouts: int) -> dict:
-        """Re-score part of the batch with the trainer; fail loudly unless it matches the sampler within the noise.
+        """Re-score part of the batch with the trainer; fail loudly unless it matches the sampler within the model
+        profile's limits.
 
-        A wrong, stale or swapped adapter shifts every token (0.12 per token against a noise of 0.006), so it fails
-        on any sample and again on the whole batch; a failure caused by a few near-tie tokens is diluted when the
-        check is repeated on all rollouts of the step, which happens once before raising."""
-        cfg = self.run.cfg.trainer
+        A wrong, stale or swapped adapter shifts every token, so it fails on any sample and again on the whole batch;
+        a failure caused by a few near-tie tokens is diluted when the check is repeated on all rollouts of the step,
+        which happens once before raising."""
+        cfg, limits = self.run.cfg.trainer, self.run.cfg.profile.check
         sample = check_sample([len(s.completion) for s in seqs], rollouts, cfg.check_tokens, cfg.check_rollouts)
         stats = self._check_stats(seqs, sampler_lps, sample)
-        if not _check_passes(stats) and len(sample) < len(seqs):
+        if not _check_passes(stats, limits) and len(sample) < len(seqs):
             log.warning("%s step %d: consistency check failed on a sample %s; repeating on all %d rollouts",
                         self.lin.id, self.lin.step, stats, len(seqs))
             stats = {**self._check_stats(seqs, sampler_lps, list(range(len(seqs)))), "first_attempt": stats}
             log.warning("%s step %d: consistency check on all rollouts %s", self.lin.id, self.lin.step,
                         {k: v for k, v in stats.items() if k != "first_attempt"})
-        if not _check_passes(stats):
+        if not _check_passes(stats, limits):
             raise ConsistencyError(f"{self.lin.id} step {self.lin.step} ({self.version}): trainer and sampler "
                                    f"log-probabilities disagree beyond the noise: {stats}")
         return stats

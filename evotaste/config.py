@@ -1,6 +1,8 @@
-"""Run configuration schema (configs/run/*.yaml). Unknown keys and invalid values are errors, never ignored.
+"""Run configuration schema (configs/run/*.yaml) and model profiles (configs/models.yaml). Unknown keys and invalid
+values are errors, never ignored.
 
-`worker prepare` freezes the file into runs/<name>/config.yaml; every later command reads only that copy.
+`worker prepare` freezes the file into runs/<name>/config.yaml, with the profile of its model written into it; every
+later command reads only that copy, so a later change of configs/models.yaml cannot alter a prepared run.
 """
 
 from __future__ import annotations
@@ -19,18 +21,48 @@ SEEDING_METHODS = ("opcd", "imitation", "none")
 ADVANTAGES = ("centered", "standardized")
 PRACTICE_REFERENCES = (None, "base")
 REVISIT_SOURCES = ("own", "matched", "yoked")
+LOADERS = ("standard", "fp8")
+MODELS_FILE = Path("configs/models.yaml")  # relative to the repository root, where every command runs
 _ID = re.compile(r"^[A-Za-z0-9_-]+$")  # '~' and '@' are reserved for lineage and adapter-version names
 
 
 @dataclass(frozen=True)
 class Server:
-    kv_cache: str = "20G"  # --kv-cache-memory-bytes
+    """vLLM settings that change only memory and speed. In a run config every key is optional and replaces the
+    model profile's value; launch-time options replace both for one process."""
+    kv_cache: str | None = None  # --kv-cache-memory-bytes
     # With a fixed KV budget vLLM uses this only for a startup check (free memory >= fraction x card); its default
-    # 0.92 fails as soon as the trainer or anyone else holds memory. KV 20G needs about 0.61 of an L20.
-    gpu_memory_utilization: float = 0.65
-    max_num_seqs: int = 512
-    max_num_batched_tokens: int = 8192
-    max_loras: int = 8  # adapters that can share one batch; raise it with more members per worker
+    # 0.92 fails as soon as the trainer or anyone else holds memory.
+    gpu_memory_utilization: float | None = None
+    max_num_seqs: int | None = None
+    max_num_batched_tokens: int | None = None
+    max_loras: int | None = None  # adapters that can share one batch; raise it with more members per worker
+
+
+@dataclass(frozen=True)
+class Check:
+    """Limits of the policy-consistency check (member.Member.consistency_check): the per-token mean |trainer -
+    sampler| log-probability and the summed |difference| per sequence over all tokens."""
+    token_mean_abs: float
+    seq_abs_per_token: float
+
+
+@dataclass(frozen=True)
+class Profile:
+    """Everything that depends on the base model, one entry of configs/models.yaml selected by the run's `model`.
+    A run config may replace the server settings and the token budget, nothing else of it."""
+    path: str  # weights: a hub id or a directory; the server's model name and the tokenizer
+    lora_targets: tuple[str, ...]  # module names the adapter wraps
+    packed_rows: bool  # whether completions can share a row behind one prompt (needs a 4D attention mask)
+    adapter_prefix: str  # the server's name of the decoder layers in adapter keys (PEFT's is "model.layers.")
+    loader: str  # the trainer's frozen weights: standard (bf16) | fp8 (8-bit storage, expanded per layer)
+    thinking_switch: bool  # the chat template honours enable_thinking=False (else it has no thinking at all)
+    cards: int  # 1: sampler and trainer share a card; 2: the server on the first visible card, the trainer on the second
+    server_args: tuple[str, ...]  # `vllm serve` flags beyond the engine's own
+    server: Server  # every key given
+    token_budget: int  # the trainer's default token budget
+    allocator: str | None  # the trainer's CUDA allocator settings (PYTORCH_CUDA_ALLOC_CONF syntax), or none
+    check: Check
 
 
 @dataclass(frozen=True)
@@ -41,8 +73,10 @@ class Lora:
 
 @dataclass(frozen=True)
 class Trainer:
-    token_budget: int = 8192  # padded tokens per micro-batch (rows x longest row), and the length of a packed row
-    shared_prefix: bool = True  # pack a prompt's completions behind one copy of the prompt, up to token_budget
+    # padded tokens per micro-batch (rows x longest row), and the length of a packed row; null: the profile's
+    token_budget: int | None = None
+    # pack a prompt's completions behind one copy of the prompt, up to token_budget; null: if the model can
+    shared_prefix: bool | None = None
     grad_checkpointing: bool = True
     max_grad_norm: float = 1.0
     weight_decay: float = 0.0
@@ -193,9 +227,12 @@ class MemberSpec:
 @dataclass(frozen=True)
 class RunConfig:
     name: str
-    model: str
+    model: str  # the name of its profile in configs/models.yaml
     seed: int  # training stream and seeding prompts
     members: tuple[MemberSpec, ...]
+    # The model's profile. A run config as written has none (`load` takes it from configs/models.yaml); the frozen
+    # copy of a prepared run carries the one it was prepared with.
+    profile: Profile
     suites: str = "configs/suites-r2.yaml"
     contexts: str = "configs/contexts.yaml"
     strata: Strata | None = None  # required as soon as any member has amplification steps
@@ -329,8 +366,54 @@ def _check_settings(where: str, seeding: Seeding, amp: Amplification, culling: C
         raise ValueError(f"{where}: amplification.revisit.donor is required for, and only for, source yoked")
 
 
+def check_profile(where: str, p: Profile) -> None:
+    if p.loader not in LOADERS or p.cards not in (1, 2):
+        raise ValueError(f"{where}: loader must be one of {LOADERS} and cards 1 or 2")
+    if not p.lora_targets or not p.adapter_prefix.endswith("."):
+        raise ValueError(f"{where}: lora_targets must be given and adapter_prefix end with '.'")
+    unset = [k for k, v in dataclasses.asdict(p.server).items() if v is None]
+    if unset:
+        raise ValueError(f"{where}: server must give every setting; missing {unset}")
+    if p.token_budget < 1 or min(p.check.token_mean_abs, p.check.seq_abs_per_token) <= 0:
+        raise ValueError(f"{where}: token_budget must be >= 1 and the check limits > 0")
+
+
+def profile_entry(model: str, path: str | Path = MODELS_FILE) -> dict:
+    """The profile of `model` as written in the models file; the engine refuses a model without one."""
+    profiles = yaml.safe_load(Path(path).read_text())
+    if model not in profiles:
+        raise ValueError(f"no profile for model {model!r} in {path} (profiles: {sorted(profiles)}); the engine "
+                         "runs only models with a profile")
+    return profiles[model]
+
+
+def parse_profile(entry: dict, where: str) -> Profile:
+    profile = _build(Profile, entry, where)
+    check_profile(where, profile)
+    return profile
+
+
+def load_profile(model: str, path: str | Path = MODELS_FILE) -> Profile:
+    return parse_profile(profile_entry(model, path), f"{path}: {model}")
+
+
+def _with_profile(cfg: RunConfig) -> RunConfig:
+    """The run's server and trainer settings with the profile's in place of those the run config leaves unset."""
+    p = cfg.profile
+    check_profile(f"config.profile ({cfg.model})", p)
+    if cfg.trainer.shared_prefix and not p.packed_rows:
+        raise ValueError(f"config.trainer.shared_prefix: {cfg.model} cannot pack completions behind a shared prompt")
+    server = dataclasses.replace(p.server, **{k: v for k, v in dataclasses.asdict(cfg.server).items() if v is not None})
+    t = cfg.trainer
+    trainer = dataclasses.replace(t, token_budget=p.token_budget if t.token_budget is None else t.token_budget,
+                                  shared_prefix=p.packed_rows if t.shared_prefix is None else t.shared_prefix)
+    if trainer.token_budget < 1:
+        raise ValueError("config.trainer.token_budget must be >= 1")
+    return dataclasses.replace(cfg, server=server, trainer=trainer)
+
+
 def parse(data: dict, context_names) -> RunConfig:
-    cfg = _build(RunConfig, data, "config")
+    cfg = _with_profile(_build(RunConfig, data, "config"))
     ids = [m.id for m in cfg.members]
     if not ids or len(set(ids)) != len(ids):
         raise ValueError("config.members: member ids must be present and unique")
@@ -412,5 +495,8 @@ def load_contexts(path: str | Path) -> dict[str, str]:
 
 
 def load(path: str | Path) -> RunConfig:
+    """A run config; one without a profile (as written, not yet prepared) gets its model's from configs/models.yaml."""
     data = yaml.safe_load(Path(path).read_text())
+    if "profile" not in data and "model" in data:
+        data["profile"] = profile_entry(data["model"])
     return parse(data, load_contexts(data.get("contexts", RunConfig.contexts)))

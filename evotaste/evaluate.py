@@ -198,8 +198,8 @@ def evaluate(run_dir: Path, suite: str, adapter_specs: list[str], per_family: in
         if server:
             server.wait_ready()
             url = server.url
-        sampler = Sampler(url, run.cfg.model, run.cfg.name)
-        names = {label: run.cfg.model if path is None else sampler.load_existing(label, path)
+        sampler = Sampler(url, run.cfg.profile.path, run.cfg.name)
+        names = {label: run.cfg.profile.path if path is None else sampler.load_existing(label, path)
                  for label, path in adapters.items()}
         hashes = {label: None if path is None else adapter_sha256(path) for label, path in adapters.items()}
         # the seed is a function of the adapter's content and the item: the same in every shard and under any label
@@ -484,7 +484,7 @@ def context_score(run_dir: Path, items: int | None = None, contexts: list[str] |
             continue
         picked = _picked(path, selection["positions"], selection["uids"])
         if policy is None:
-            policy = Policy(run.cfg.model, run.cfg.lora, run.cfg.trainer)
+            policy = Policy(run.cfg.profile, run.cfg.lora, run.cfg.trainer)
         t0 = time.perf_counter()
         deltas = context_deltas(run, policy, picked, selection["contexts"], budget)
         subject_rows = score_rows(subject, lineage, step, deltas)
@@ -555,7 +555,7 @@ def scaled(run_dir: Path, specs: list[str], factors: list[float], attach: str | 
         if server:
             server.wait_ready()
             url = server.url
-        sampler = Sampler(url, run.cfg.model, run.cfg.name)
+        sampler = Sampler(url, run.cfg.profile.path, run.cfg.name)
         requests, spans = [], []
         for label, lin, step, _, _, out in jobs:
             reqs = probe_requests(sampler.load_existing(label, out / "adapter"), run.probe_tasks, run.prompt,
@@ -655,7 +655,7 @@ def deviation(run_dir: Path, items: int | None = None, names: list[str] | None =
     def scores(adapter: Path | None, seqs: list[Sequence]) -> list:
         nonlocal policy
         if policy is None:
-            policy = Policy(run.cfg.model, run.cfg.lora, run.cfg.trainer)
+            policy = Policy(run.cfg.profile, run.cfg.lora, run.cfg.trainer)
         if adapter is None:
             return policy.base_logprobs(seqs, budget)
         return policy.logprobs(MemberWeights(policy.load_adapter(adapter)), seqs, budget)

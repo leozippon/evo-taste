@@ -12,6 +12,7 @@ from evotaste import config, worker
 from evotaste.member import stream_version
 from evotaste.records import append_jsonl, read_json, read_jsonl, write_json, write_jsonl_gz
 from evotaste.tasks import STREAM_VERSION
+from tests.conftest import TINY_PROFILE
 
 ROOT = Path(__file__).resolve().parents[1]
 STRATA_TEXT = b"uid\tpasses\tsamples\nmath_train/1\t3\t8\n"
@@ -27,6 +28,13 @@ def base_config(name, members=MEMBERS, **sections):
 
 def write_config(path: Path, data: dict) -> Path:
     path.write_text(yaml.safe_dump(data, sort_keys=False))
+    return path
+
+
+def write_models(tmp_path: Path, **profiles) -> Path:
+    """configs/models.yaml with profiles m and other (the tiny model's), replaced by `profiles`."""
+    path = tmp_path / "configs" / "models.yaml"
+    path.write_text(yaml.safe_dump({"m": TINY_PROFILE, "other": {**TINY_PROFILE, "path": "other"}, **profiles}))
     return path
 
 
@@ -48,6 +56,7 @@ def source(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(worker, "Run", StubRun)
     (tmp_path / "configs").mkdir()
+    write_models(tmp_path)
     (tmp_path / "configs" / "suites-r2.yaml").write_text("suites: {train: [math_train]}\n")
     shutil.copyfile(ROOT / "configs" / "contexts.yaml", tmp_path / "configs" / "contexts.yaml")
     (tmp_path / "strata.tsv").write_bytes(STRATA_TEXT)
@@ -132,6 +141,7 @@ def test_fork_refuses_differing_artefact_settings(source, tmp_path, changes):
 def test_freeze_refuses_a_strata_table_without_the_pinned_hash(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "configs").mkdir()
+    write_models(tmp_path)
     (tmp_path / "configs" / "suites-r2.yaml").write_text("suites: {}\n")
     shutil.copyfile(ROOT / "configs" / "contexts.yaml", tmp_path / "configs" / "contexts.yaml")
     (tmp_path / "strata.tsv").write_bytes(STRATA_TEXT + b"math_train/2\t1\t8\n")
@@ -167,6 +177,23 @@ def test_prepare_extends_a_run_by_appended_clones_only(source, tmp_path):
     assert extension["members"] == ["a-si"] and read_json(source / "prepared.json")["revision"] == "abc123"
     assert stream_version(source) == 1  # clones added later stay on the stream the run was prepared with
     assert {p: p.read_bytes() for p in sorted((source / "members").rglob("*")) if p.is_file()} == files
+
+
+def test_a_prepared_run_keeps_the_profile_it_was_made_with(source, tmp_path):
+    frozen = config.load(source / "config.yaml")
+    assert frozen.profile == config.load_profile("m") and frozen.trainer.token_budget == TINY_PROFILE["token_budget"]
+    assert frozen.server.kv_cache == TINY_PROFILE["server"]["kv_cache"] and frozen.trainer.shared_prefix
+    write_models(tmp_path, m={**TINY_PROFILE, "token_budget": 4096, "check": {"token_mean_abs": 0.01,
+                                                                                "seq_abs_per_token": 0.001}})
+    assert config.load(source / "config.yaml") == frozen  # the frozen copy is read, not configs/models.yaml
+    with pytest.raises(SystemExit, match="another profile of m"):  # extending it under the edited profile
+        worker.freeze(write_config(tmp_path / "x.yaml", base_config("src")))
+    with pytest.raises(SystemExit, match="cannot fork .*: profile"):
+        worker.fork(source, new_config(tmp_path), dry_run=True)
+    with pytest.raises(SystemExit, match="the profile comes from"):  # a run config cannot bring its own
+        worker.freeze(write_config(tmp_path / "x.yaml", {**base_config("y"), "profile": TINY_PROFILE}))
+    with pytest.raises(ValueError, match="no profile for model 'unknown'"):
+        worker.freeze(write_config(tmp_path / "x.yaml", {**base_config("y"), "model": "unknown"}))
 
 
 def test_prepare_records_the_current_stream_version(source, tmp_path, monkeypatch):

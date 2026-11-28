@@ -4,7 +4,7 @@ Internal operating notes for the EvoTaste engine (`evotaste/` minus the task lay
 
 ## Commands
 
-All commands run from the repository root after `source scripts/env.sh`, with exactly one GPU visible (`CUDA_VISIBLE_DEVICES`). The script also sets `PYTHONHASHSEED=0`, which child processes inherit and `evotaste.tasks` requires. Each command that generates text starts its own vLLM server (1–4 minutes with warm compile caches) and stops it on exit; the server also dies if its parent is killed with SIGKILL. `--attach http://127.0.0.1:<port>` uses an already running server of the same model instead (development only; see `scripts/dev/serve_vllm.sh`).
+All commands run from the repository root after `source scripts/env.sh`, with exactly one GPU visible (`CUDA_VISIBLE_DEVICES`), except a worker of a model whose profile puts sampler and trainer on separate cards (the 27B), which needs two (see Model profiles). The script also sets `PYTHONHASHSEED=0`, which child processes inherit and `evotaste.tasks` requires. Each command that generates text starts its own vLLM server (1–4 minutes with warm compile caches) and stops it on exit; the server also dies if its parent is killed with SIGKILL. `--attach http://127.0.0.1:<port>` uses an already running server of the same model instead (development only; see `scripts/dev/serve_vllm.sh`).
 
 | Step | Command |
 |---|---|
@@ -34,22 +34,22 @@ Every command writes whatever ends it to its own log before it exits: the traceb
 
 ## Run configuration
 
-A run config is YAML; unknown keys, missing required keys and wrongly typed values are errors. `prepare` freezes it into `runs/<name>/config.yaml`, with `suites`, `contexts` and `strata.path` pointing at copies placed next to it, and every later command reads only that copy. It also records in `prepared.json` the version of the training stream's batch arithmetic (`stream_version`, described in `docs/dev/ENV_NOTES.md`), which the run keeps for good, clones added later included: version 2 for runs prepared or forked since 26 November, version 1 for those prepared before, whose `prepared.json` has no such key (pilots B, C and D). `configs/run/pilot-template.yaml` writes out the pilot defaults and shows every way a member can start; `configs/run/pilot-d.yaml` sets the undirected amplification mechanisms per member; pilot E, clones at the end of `configs/run/pilot-c.yaml`, the taste-shaped reward; pilot F, further clones at the end of `configs/run/pilot-c.yaml`, revisits; `configs/run/toy.yaml` is a small end-to-end run.
+A run config is YAML; unknown keys, missing required keys and wrongly typed values are errors. `prepare` freezes it into `runs/<name>/config.yaml`, with `suites`, `contexts` and `strata.path` pointing at copies placed next to it and the model's profile written into it as `profile`, and every later command reads only that copy. It also records in `prepared.json` the version of the training stream's batch arithmetic (`stream_version`, described in `docs/dev/ENV_NOTES.md`), which the run keeps for good, clones added later included: version 2 for runs prepared or forked since 26 November, version 1 for those prepared before, whose `prepared.json` has no such key (pilots B, C and D). `configs/run/pilot-template.yaml` writes out the pilot defaults and shows every way a member can start; `configs/run/pilot-d.yaml` sets the undirected amplification mechanisms per member; pilot E, clones at the end of `configs/run/pilot-c.yaml`, the taste-shaped reward; pilot F, further clones at the end of `configs/run/pilot-c.yaml`, revisits; `configs/run/toy.yaml` is a small end-to-end run.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | required | run directory `runs/<name>/` and log directory `logs/<name>/` |
-| `model` | required | Hugging Face id, e.g. `Qwen/Qwen3-1.7B` |
+| `model` | required | the name of a model profile in `configs/models.yaml`, e.g. `Qwen/Qwen3-1.7B` or `Qwen3.8-27B-FP8` |
 | `seed` | required | seed of the training stream and the seeding prompts (probe and evaluation sets do not depend on it) |
 | `suites`, `contexts` | `configs/suites-r2.yaml`, `configs/contexts.yaml` | copied at prepare time |
 | `strata.path`, `strata.sha256` | none | the census strata table and its pinned SHA-256; required once any member has amplification steps; checked and copied at prepare time |
-| `server.kv_cache` | `20G` | vLLM `--kv-cache-memory-bytes` |
-| `server.gpu_memory_utilization` | 0.65 | with a fixed KV budget only vLLM's startup check (free memory ≥ fraction × card) |
-| `server.max_num_seqs`, `server.max_num_batched_tokens` | 512, 8192 | vLLM scheduler limits |
-| `server.max_loras` | 8 | adapters that can share a batch; set it to the number of members of a worker |
-| `lora.rank`, `lora.alpha` | 32, 64 | LoRA on all seven projection types |
-| `trainer.token_budget` | 8192 | padded tokens per micro-batch (rows × longest row), and the most a packed row holds |
-| `trainer.shared_prefix` | true | a prompt once, followed by as many of its completions as fit in the token budget |
+| `server.kv_cache` | profile's (1.7B: `20G`) | vLLM `--kv-cache-memory-bytes` |
+| `server.gpu_memory_utilization` | profile's (1.7B: 0.65) | with a fixed KV budget only vLLM's startup check (free memory ≥ fraction × card) |
+| `server.max_num_seqs`, `server.max_num_batched_tokens` | profile's (1.7B: 512, 8192) | vLLM scheduler limits |
+| `server.max_loras` | profile's (1.7B: 8) | adapters that can share a batch; set it to the number of members of a worker |
+| `lora.rank`, `lora.alpha` | 32, 64 | LoRA on every module the profile's `lora_targets` names |
+| `trainer.token_budget` | profile's (1.7B: 8192) | padded tokens per micro-batch (rows × longest row), and the most a packed row holds |
+| `trainer.shared_prefix` | the profile's `packed_rows` | a prompt once, followed by as many of its completions as fit in the token budget; refused for a model that cannot pack rows |
 | `trainer.grad_checkpointing` | true | needed to fit next to vLLM |
 | `trainer.max_grad_norm`, `trainer.weight_decay` | 1.0, 0.0 | AdamW (betas 0.9/0.999, eps 1e-8) |
 | `trainer.check_tokens`, `trainer.check_rollouts` | 3000, 8 | minimum completion tokens and rollouts re-scored by the trainer before every update |
@@ -80,6 +80,34 @@ A member id uses letters, digits, `_` and `-`. `seed` is the lineage seed (LoRA 
 Clones can be added to a run after it has started, or after their parents have finished: append them to the member list and run `prepare` on the extended config. `prepare` accepts a config that differs from the frozen one only by clones appended at the end, provided each clone's parent keeps that checkpoint with its optimizer state by the frozen config (one of its clone points, a `clonable_steps` entry, or step 0 of a seeded member) or is appended with it; it records the extension in `prepared.json`, and `worker run` on the new clones starts them without touching any other member. So a run whose clone points are chosen later lists those steps in `clonable_steps` from the start (pilot C: `[45]`).
 
 Launch-time settings do not alter the frozen run and never change results. `--kv-cache`, `--max-loras` and `--gpu-memory-utilization` replace the `server` keys for one process (`worker run`, `worker prepare`, `evaluate run`; logged at start); `--checkpoint-every` is described under Resilience. Measured vLLM footprints for Qwen3-1.7B at rank 32 are about the KV budget plus 6.8 GiB (26.8 GiB at 20G, 18.9 GiB at 12G, about 14.9 GiB at 8G; two more LoRA slots add about 0.15 GiB); the trainer's peak is in Measured costs. Lower `--gpu-memory-utilization` with the KV budget (about 0.45 at 12G, 0.35 at 8G), or vLLM's startup check fails beside a co-tenant. Nothing else sizes itself from the KV budget: the client keeps up to 512 requests in flight and the trainer's token budget is independent; a small cache only makes vLLM pause and recompute sequences when answers are long, which at 4,096 tokens happens often (a 12G cache holds about 112k tokens, some 25 full-length sequences).
+
+## Model profiles
+
+Everything that depends on the base model is one entry of `configs/models.yaml`, selected by the run's `model`; the engine refuses a model without one. `prepare` writes the entry into the frozen `config.yaml` and every later command reads it from there, so editing `configs/models.yaml` never alters a prepared run: `prepare` on an extended config refuses if the model's entry now differs from the frozen one, and `fork` requires the same profile. To change a prepared run's profile on purpose, edit its frozen `config.yaml`. A run config may replace the profile's server settings and token budget (table above), nothing else of it. The census (`configs/census.yaml`: `model` and `server`) uses the same profiles.
+
+| Key | Meaning |
+|---|---|
+| `path` | hub id or directory of the weights; also the server's model name and the tokenizer |
+| `lora_targets` | module names the adapter wraps |
+| `packed_rows` | whether completions can share a row behind one prompt; needs a 4D attention mask, which linear-attention layers do not take |
+| `adapter_prefix` | the server's name of the decoder layers in adapter keys |
+| `loader` | the trainer's frozen weights: `standard` (bf16) or `fp8` (8-bit storage, below) |
+| `thinking_switch` | whether the chat template honours `enable_thinking=False` (else it is a non-thinking model without think tags) |
+| `cards` | 1: sampler and trainer share a card; 2: the server on the first visible card, the trainer on the second |
+| `server_args` | `vllm serve` flags beyond the engine's own |
+| `server` | the default server settings (all five keys of the run config's `server`) |
+| `token_budget`, `allocator` | the trainer's default token budget, and its CUDA allocator settings (`PYTORCH_CUDA_ALLOC_CONF` syntax) or null |
+| `check` | `token_mean_abs`, `seq_abs_per_token`: the limits of the consistency check (Returns, advantages and the update) |
+
+There are three profiles. `Qwen/Qwen3-1.7B` holds exactly the settings every run had before profiles existed. `Qwen/Qwen3-4B-Instruct-2507` is a standard bf16 model on one card whose template has no thinking at all. `Qwen3.8-27B-FP8` (the official FP8 checkpoint in `/Data2/lzp/models`) is a hybrid of 48 Gated DeltaNet and 16 full-attention layers: its adapter also wraps the five DeltaNet projections (twelve names, 234M parameters at rank 32), its rows cannot be packed, its trainer keeps the weights in 8-bit storage on a second card with a token budget of 4,096 and expandable allocator segments, and its server runs with `--language-model-only --no-enable-prefix-caching --mamba-ssm-cache-dtype bfloat16`. Operating the 27B, its costs and the measurements behind these choices are in `docs/dev/SCALE_NOTES.md`.
+
+**Prompts.** Prompts are built with thinking disabled (`tasks.prompt_ids`). `Run` and the census refuse a chat template that does not do what `thinking_switch` says: with a switch, the prompt must end with the empty think block that `enable_thinking=False` writes; without one, it must hold no think tag.
+
+**Adapter files.** PEFT names a LoRA tensor `base_model.model.model.layers.<i>.…`; the trainer writes and reads adapter files with the profile's `adapter_prefix` in place of `model.layers.`. The 27B's vLLM model is the multimodal `Qwen3_5ForConditionalGeneration`, whose text layers are `model.language_model.layers.`, while the trainer's transformers model is the text-only `Qwen3_5ForCausalLM`. Checkpoints are written in the server's naming, so vLLM serves them as they are; for the 1.7B and the 4B the names are PEFT's.
+
+**FP8 storage.** With `loader: fp8` (`evotaste/fp8.py`) the trainer builds transformers' causal LM on the meta device and replaces every Linear whose weight the checkpoint stores in block-128 e4m3 by an `FP8Linear`, which keeps the e4m3 weight and its bf16 block scales on the card and expands them to bf16 at every use, in the forward pass and again in the backward pass (the weights are frozen, so only the input gradient is formed, through the expanded weight). Both factors and their product are exact in bf16, so the expanded weight is the checkpoint's weight rounded once. Every other text tensor is copied as stored; the vision tower and the multi-token-prediction layer are skipped. Loading refuses a checkpoint that is not block-128 e4m3, a checkpoint tensor without a place in the model, a shape or dtype mismatch, a quantised weight without a Linear to hold it, and any model parameter or buffer left unset; the rotary frequencies, which the checkpoint does not hold, are kept as the model computed them. PEFT wraps an `FP8Linear` like any Linear; the LoRA tensors stay fp32 master weights computed in bf16, as for every model.
+
+**Two cards.** With `cards: 2` the worker needs exactly two visible GPUs: vLLM runs on the first, and the trainer uses the second (`cuda:1` in the worker's own numbering); with any other number of visible GPUs it refuses, and so does a one-card profile with other than one. `prepare`, `evaluate run`, `scaled` and the census need only the sampler's card, `deviation` and `context-score` only the trainer's (one visible GPU each). vLLM refuses at start a `max_num_seqs` above the number of recurrent-state blocks its cache holds (one per running sequence on the 27B; its log says so).
 
 ## Members
 
@@ -112,7 +140,15 @@ The first is the advantage term. The second is self-imitation (β = `self_imitat
 
 The trainer scores exactly the sampled token ids behind exactly the prompt ids sent to vLLM; on GPU its LoRA matmuls run in bf16 like vLLM's, over fp32 master weights. Rows hold a prompt once followed by as many of its completions as fit in `token_budget`, with a mask that lets each completion see only the prompt and itself; a completion that does not fit starts a new row, so at 4,096 tokens most rows hold one completion and memory is bounded by the budget, not by the group. Output projections run only at completion positions, in chunks recomputed in the backward pass: 1,024 positions for sampled-token log-probabilities, 256 for the two full-vocabulary KL terms (distillation and exaggeration), whose chunk holds a few fp32 [256, 151,936] tensors. In the distillation update the teacher's hidden states for a micro-batch are computed first (adapter disabled, no gradient) and only they are kept; the exaggeration term does the same with the base model on the very rows of the member's pass (same ids, positions and mask), keeping only the hidden states that predict eligible tokens, so its target needs one extra forward pass without gradient over the micro-batches that hold an eligible rollout. Each adapter version is saved in bf16 to a new directory under `/dev/shm/evotaste/<run>/<pid>/` and loaded under a new name `<lineage>@<pid>-<counter>`; the previous version is then unloaded and its directory removed, so no request can be served by a stale version.
 
-Before every amplification update and every `opcd` update the worker re-scores part of the samples with the trainer and compares with vLLM's log-probabilities: the first rollout of each prompt, then the second of each, and so on, until at least `check_tokens` completion tokens and `check_rollouts` rollouts are covered (all of them if the batch is smaller). The sample fails if the per-token mean |Δ| exceeds 0.04 or Σ|ΔΣ| / Σ tokens exceeds 0.015; a failed sample is repeated once on all samples of the step (both results logged), and only a failure there stops the worker with `ConsistencyError`. A wrong, stale or swapped adapter shifts every token and fails both, while an isolated bf16 near-tie token (2–3 nats) cannot. Measured in Round 1 with the engine's own code (random adapter, 128 rollouts of up to 640 tokens): 0.0057 and 0.0022 with the right adapter; 0.12 and 0.073 when the base model is served instead of the adapter or the reverse.
+Before every amplification update and every `opcd` update the worker re-scores part of the samples with the trainer and compares with vLLM's log-probabilities: the first rollout of each prompt, then the second of each, and so on, until at least `check_tokens` completion tokens and `check_rollouts` rollouts are covered (all of them if the batch is smaller). The sample fails if the per-token mean |Δ| exceeds the profile's `check.token_mean_abs` or Σ|ΔΣ| / Σ tokens exceeds its `check.seq_abs_per_token`; a failed sample is repeated once on all samples of the step (both results logged), and only a failure there stops the worker with `ConsistencyError`. A wrong, stale or swapped adapter shifts every token, while an isolated bf16 near-tie token (2–3 nats) cannot fail the check. What the limits separate:
+
+| Model | Limits | Right adapter | Base model sampled in place of the adapter |
+|---|---|---|---|
+| Qwen3-1.7B | 0.04, 0.015 | 0.0057, 0.0022 (Round 1, answers up to 640 tokens); 0.007–0.016 per token in the pilots | 0.12, 0.073 with a random adapter (B ~ N(0, 0.01)), and the same for the reverse |
+| Qwen3.8-27B-FP8 | 0.03, 0.003 | 0.009–0.013, 0.0007–0.0012 on the check's samples, at most 0.019, 0.0018 in 4,000 resampled samples; whole batches at most 0.012, 0.0010 | after 1, 2 and 3 updates (deviation 0.0005, 0.0012 and 0.0031 nats per token): 0.014, 0.0013; 0.020, 0.0027; 0.028, 0.0049 on whole batches; 0.042, 0.0085 with a random adapter |
+| Qwen3-4B-Instruct-2507 | 0.04, 0.015 (the 1.7B's) | 0.014, 0.0012 (random adapter) | 0.080, 0.025 with a random adapter; trained members not yet measured |
+
+The 1.7B's figures come from Round 1 with the engine's own code; the 27B's from its first updates on the training stream (24 prompts × 4, learning rate 1e-4, `docs/dev/SCALE_NOTES.md`). On the 27B the summed measure does the separating: the per-token measure's bf16 noise over long answers is as large as the shift a few updates make, while summing over a sequence cancels the noise and keeps the shift. Its check therefore catches a swapped or wrong adapter only once the member has moved about 0.003 nats per token from the base model, after about three updates at that learning rate; the per-token limit guards against gross mismatches (a wrong prompt or model, a random adapter).
 
 ## Taste-shaped reward
 
@@ -180,7 +216,8 @@ Each selection of items and contexts has its own directory `runs/<name>/context_
 
 ```
 runs/<name>/
-  config.yaml, suites.yaml, contexts.yaml, strata.tsv   frozen at prepare time (strata only when configured)
+  config.yaml, suites.yaml, contexts.yaml, strata.tsv   frozen at prepare time (config.yaml with the model profile;
+                                             strata only when configured)
   prepared.json                              {time, revision, contexts, stream_version (absent: 1),
                                              fork?: {source, source_revision, members}, extensions?: [{time, revision, members}]}
   base/probe_responses.jsonl.gz, probe_summary.json     the base model's plain probe answers
@@ -265,7 +302,7 @@ Pilot F's first steps were measured on 2026-11-26 (48 prompts × 4 at 4,096 toke
 
 - The update is the plain on-policy policy gradient, with no importance correction for the remaining sampler–trainer mismatch (about 0.006 nats per token with the bf16 LoRA path).
 - The distillation loss ignores how the member's own sampling depends on its weights (the gradient flows through the per-position distributions only), as is usual for on-policy distillation.
-- The consistency check detects a wrong member, a base/adapter swap, or a prompt or scaling mismatch once the adapter differs from the base model by more than the noise; it cannot tell two consecutive versions apart, and at seeding update 0 the member is the base model. Stale weights are excluded by the version naming, not by the check.
+- The consistency check detects a wrong member, a base/adapter swap, or a prompt or scaling mismatch once the adapter differs from the base model by more than the noise (on the 27B about 0.003 nats per token, three updates at learning rate 1e-4); it cannot tell two consecutive versions apart, and at seeding update 0 the member is the base model. Stale weights are excluded by the version naming, not by the check.
 - Sampling is seeded, but vLLM's numerics depend on batch composition, so a resumed step or a rerun reproduces samples only approximately; two clones in different batches are not bit-identical in the parts of their samples their seeds share.
 - Seeding has no checkpoints; an interrupted seeding restarts from scratch.
 - A clone needs its parent's first lineage to reach the clone point; with culling enabled a parent culled earlier stops the clone's worker. A clone point chosen after the parent has passed it is possible only for steps listed in `clonable_steps`.

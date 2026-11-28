@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from evotaste import config
+from tests.conftest import TINY_PROFILE
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTEXTS = config.load_contexts(ROOT / "configs" / "contexts.yaml")
@@ -15,8 +16,8 @@ STRATA = {"path": "strata.tsv", "sha256": "0" * 64}
 
 
 def parse(members, **sections):
-    return config.parse({"name": "t", "model": "m", "seed": 0, "strata": STRATA, "members": members, **sections},
-                        CONTEXTS)
+    return config.parse({"name": "t", "model": "m", "seed": 0, "profile": TINY_PROFILE, "strata": STRATA,
+                         "members": members, **sections}, CONTEXTS)
 
 
 def test_contexts_file():
@@ -289,7 +290,8 @@ def test_pilot_c_and_d_configs():
 
 
 def test_training_needs_the_pinned_strata_table():
-    data = {"name": "t", "model": "m", "seed": 0, "members": [{"id": "a", "seed": 1, "context": "refute"}]}
+    data = {"name": "t", "model": "m", "seed": 0, "profile": TINY_PROFILE,
+            "members": [{"id": "a", "seed": 1, "context": "refute"}]}
     with pytest.raises(ValueError, match="strata"):
         config.parse(data, CONTEXTS)
     seeding_only = config.parse({**data, "amplification": {"steps": 0}}, CONTEXTS)  # seeding pilots need none
@@ -324,3 +326,32 @@ def test_template_and_pilot_b_parse():
     assert sorted(math_only) == sorted(set(CONTEXTS) - {"placebo"})
     assert sorted(m.context for m, (s, _, _) in zip(b.members, settings) if s.method == "imitation") == [
         "refute", "verify"]
+
+
+def test_model_profiles():
+    """Every profile of configs/models.yaml parses; the run's server and trainer settings default to its model's."""
+    small, large, instruct = (config.load_profile(m, ROOT / "configs" / "models.yaml") for m in (
+        "Qwen/Qwen3-1.7B", "Qwen3.8-27B-FP8", "Qwen/Qwen3-4B-Instruct-2507"))
+    assert (small.loader, small.cards, small.packed_rows, small.thinking_switch) == ("standard", 1, True, True)
+    assert (large.loader, large.cards, large.packed_rows, len(large.lora_targets)) == ("fp8", 2, False, 12)
+    assert not instruct.thinking_switch and instruct.cards == 1
+    # the 1.7B's are the settings every run had before profiles existed
+    assert (small.server, small.token_budget, small.check) == (
+        config.Server("20G", 0.65, 512, 8192, 8), 8192, config.Check(0.04, 0.015))
+    cfg = parse([{"id": "a", "seed": 1, "context": "refute"}], server={"kv_cache": "12G"})
+    assert cfg.server == config.Server("12G", 0.65, 512, 8192, 8) and cfg.trainer.token_budget == 8192
+    hybrid = {**TINY_PROFILE, "packed_rows": False, "token_budget": 4096}
+    data = {"name": "t", "model": "m", "seed": 0, "profile": hybrid, "strata": STRATA,
+            "members": [{"id": "a", "seed": 1, "context": "refute"}]}
+    cfg = config.parse(data, CONTEXTS)
+    assert (cfg.trainer.shared_prefix, cfg.trainer.token_budget) == (False, 4096)
+    assert config.parse({**data, "trainer": {"token_budget": 2048}}, CONTEXTS).trainer.token_budget == 2048
+    with pytest.raises(ValueError, match="cannot pack completions"):
+        config.parse({**data, "trainer": {"shared_prefix": True}}, CONTEXTS)
+    for bad, match in (({"loader": "int4"}, "loader"), ({"server": {"kv_cache": "9G"}}, "missing"),
+                       ({"check": {"token_mean_abs": 0.0, "seq_abs_per_token": 0.01}}, "check limits"),
+                       ({"cards": 3}, "cards"), ({"adapter_prefix": "model.layers"}, "adapter_prefix")):
+        with pytest.raises(ValueError, match=match):
+            config.parse({**data, "profile": {**TINY_PROFILE, **bad}}, CONTEXTS)
+    with pytest.raises(ValueError, match="missing required keys"):
+        config.parse({k: v for k, v in data.items() if k != "profile"}, CONTEXTS)

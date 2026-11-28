@@ -1,4 +1,6 @@
-"""PyTorch/PEFT policy: a frozen bf16 base model with one LoRA structure whose tensors are swapped per member.
+"""PyTorch/PEFT policy: a frozen base model with one LoRA structure whose tensors are swapped per member. The model
+profile (configs/models.yaml) gives the weights, how they are loaded (bf16, or FP8 storage expanded per layer:
+evotaste/fp8.py), the modules the adapter wraps, and the key names the server expects in an adapter file.
 
 Scoring, the group update and the distillation update share one forward path. Sequences are packed into rows: by
 default a row holds a prompt once followed by as many of its completions as fit in the token budget, with an attention
@@ -30,7 +32,9 @@ from safetensors.torch import load_file, save_file
 from torch.utils.checkpoint import checkpoint
 from transformers import AutoModelForCausalLM
 
-LORA_TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+from evotaste import fp8
+
+PEFT_LAYERS = "base_model.model.model.layers."  # PEFT's prefix of every LoRA tensor of a causal LM's decoder
 HEAD_CHUNK = 1024  # completion positions per chunk of sampled-token log-probabilities
 # Completion positions per chunk of the reverse KL: each chunk holds a few fp32 [chunk, vocabulary] tensors (about
 # 155 MB each for Qwen3's 151,936 tokens), recomputed in the backward pass, whatever the completions' length.
@@ -252,17 +256,27 @@ def _to_cpu(obj):
 
 
 class Policy:
-    def __init__(self, model_id: str, lora, trainer, device: str = "cuda", base_model=None):
-        """`base_model` (tests) replaces loading `model_id`."""
+    def __init__(self, profile, lora, trainer, device: str = "cuda", base_model=None):
+        """The base model of `profile` (config.Profile) on `device`; `base_model` (tests) replaces loading it."""
         self.cfg = trainer
         self.device = torch.device(device)
-        base = base_model if base_model is not None else AutoModelForCausalLM.from_pretrained(
-            model_id, dtype=torch.bfloat16)
+        if self.device.type == "cuda":
+            if profile.allocator:  # this process only (torch reads PYTORCH_CUDA_ALLOC_CONF at import; no public setter)
+                torch._C._accelerator_setAllocatorSettings(profile.allocator)
+            if self.device.index is not None:  # the trainer's card of a two-card worker: no context on the other
+                torch.cuda.set_device(self.device)
+        if base_model is not None:
+            base = base_model
+        elif profile.loader == "fp8":
+            base = fp8.load_causal_lm(profile.path, self.device)
+        else:
+            base = AutoModelForCausalLM.from_pretrained(profile.path, dtype=torch.bfloat16)
         base.to(self.device)
         if trainer.grad_checkpointing:
             base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-        self.lora_config = LoraConfig(r=lora.rank, lora_alpha=lora.alpha, target_modules=LORA_TARGETS,
+        self.lora_config = LoraConfig(r=lora.rank, lora_alpha=lora.alpha, target_modules=list(profile.lora_targets),
                                       lora_dropout=0.0, bias="none")
+        self.server_layers = "base_model.model." + profile.adapter_prefix  # adapter keys as the server expects them
         self.model = get_peft_model(base, self.lora_config)
         self.model.train()
         inner = self.model.get_base_model()
@@ -303,18 +317,26 @@ class Policy:
         for name, p in self.params.items():
             p.copy_(member.lora[name], non_blocking=True)
 
+    def _served(self, name: str) -> str:
+        """The key of a LoRA tensor in an adapter file: PEFT's name without the adapter name, the decoder layers
+        under the name the server gives them (the profile's adapter_prefix)."""
+        name = name.replace(".default.", ".")
+        if not name.startswith(PEFT_LAYERS):
+            raise ValueError(f"LoRA tensor {name} is not in the decoder layers")
+        return self.server_layers + name[len(PEFT_LAYERS):]
+
     def save_adapter(self, member: MemberWeights, path: str | Path, dtype=torch.float32) -> None:
         """Write a PEFT adapter directory (adapter_config.json, adapter_model.safetensors) vLLM can load."""
         path = Path(path)
         path.mkdir(parents=True, exist_ok=False)
-        tensors = {n.replace(".default.", "."): t.to(dtype).contiguous() for n, t in member.lora.items()}
+        tensors = {self._served(n): t.to(dtype).contiguous() for n, t in member.lora.items()}
         save_file(tensors, path / "adapter_model.safetensors")
         self.lora_config.save_pretrained(path)
 
     def load_adapter(self, path: str | Path) -> dict[str, torch.Tensor]:
         """Inverse of save_adapter (fp32 checkpoints); the key set must match this policy's LoRA structure."""
         tensors = load_file(Path(path) / "adapter_model.safetensors")
-        lora = {n: tensors[n.replace(".default.", ".")].float() for n in self.params}
+        lora = {n: tensors[self._served(n)].float() for n in self.params}
         if len(tensors) != len(lora):
             raise ValueError(f"{path}: adapter has {len(tensors)} tensors, expected {len(lora)}")
         return lora

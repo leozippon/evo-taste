@@ -9,6 +9,7 @@ import torch
 from evotaste import config
 from evotaste.member import ConsistencyError, Lineage, Member, check_sample
 from evotaste.trainer import Sequence
+from tests.conftest import TINY_PROFILE
 
 PROMPTS, K, LENGTH = 128, 4, 15  # terse answers: 15 tokens per rollout
 
@@ -34,7 +35,7 @@ def check(planted_fn, tmp_path):
     sampler = [[-rng.random() for _ in range(LENGTH)] for _ in range(n)]
     noise = [torch.tensor([rng.gauss(0, 0.006) for _ in range(LENGTH)]) for _ in range(n)]
     planted = [noise[i] + planted_fn(i) for i in range(n)]
-    cfg = config.parse({"name": "t", "model": "m", "seed": 0, "amplification": {"rollouts": K},
+    cfg = config.parse({"name": "t", "model": "m", "seed": 0, "profile": TINY_PROFILE, "amplification": {"rollouts": K},
                         "seeding": {"method": "none"}, "strata": {"path": "strata.tsv", "sha256": "0" * 64},
                         "members": [{"id": "m0", "seed": 1}]}, set())
     run = SimpleNamespace(dir=tmp_path, cfg=cfg, policy=StubPolicy(sampler, planted))

@@ -12,7 +12,9 @@ Parts, each a fixed list of jobs (task, samples, context) cut into chunks of `ch
 Generation is at temperature 1 with `max_tokens`, each request seeded by (part, uid, variant). A chunk's records are
 written atomically once all of its jobs are scored, so a restart skips finished chunks; shard i of n takes the chunks
 whose index is i mod n, so shards run on several GPUs at once and may be re-sharded between runs. Each process uses
-the one GPU in CUDA_VISIBLE_DEVICES and refuses to start unless it has `need_free_mib` free. The verifier's
+the one GPU in CUDA_VISIBLE_DEVICES and refuses to start unless it has `need_free_mib` free. `model` names a model
+profile (configs/models.yaml), which gives the weights, the server flags and default server settings; the config's
+`server` replaces any of those settings. The verifier's
 RULES_VERSION is recorded in the output directory (`verifier_rules`) before its first record, and `run` refuses a
 directory scored under other rules, or under unknown ones (records but no recorded version, as in censuses made before
 it was recorded): such records can still be summarized and their strata table read, but never continued or mixed.
@@ -28,6 +30,7 @@ from __future__ import annotations
 import argparse
 import collections
 import concurrent.futures
+import dataclasses
 import hashlib
 import json
 import logging
@@ -41,8 +44,10 @@ from types import SimpleNamespace
 import numpy as np
 import yaml
 
+from evotaste.config import load_profile
 from evotaste.records import now, read_jsonl_gz, write_jsonl_gz
-from evotaste.tasks import Suites, Task, probe_set, procedural_tasks, prompt_ids, score_many, stable_seed
+from evotaste.tasks import (Suites, Task, check_template, probe_set, procedural_tasks, prompt_ids, score_many,
+                            stable_seed)
 
 log = logging.getLogger("evotaste.census")
 PARTS = ("train", "selection", "contexts")
@@ -258,23 +263,26 @@ def run_part(config: Path, part: str, shard: str, limit: int | None, attach: str
         from evotaste.config import load_contexts
 
         contexts = load_contexts(cfg["contexts"])
-    tok = AutoTokenizer.from_pretrained(cfg["model"])
+    profile = load_profile(cfg["model"])
+    tok = AutoTokenizer.from_pretrained(profile.path)
+    check_template(tok, profile.thinking_switch, cfg["model"])
     srv = None
     if not attach:
         if free_mib() < cfg["need_free_mib"]:
             raise SystemExit(f"GPU {os.environ['CUDA_VISIBLE_DEVICES']} has {free_mib()} MiB free, fewer than "
                              f"need_free_mib {cfg['need_free_mib']}")
-        settings = SimpleNamespace(**{**cfg["server"], **server})
-        srv = Server(cfg["model"], settings, 32, base / "logs" / f"vllm-{part}-{os.getpid()}.log")
+        settings = SimpleNamespace(**{**dataclasses.asdict(profile.server), **cfg["server"], **server})
+        srv = Server(profile.path, settings, 32, base / "logs" / f"vllm-{part}-{os.getpid()}.log",
+                     extra_args=profile.server_args)
         srv.start()
     sampler = None
     try:
         if srv:
             srv.wait_ready()
-        sampler = Sampler(srv.url if srv else attach, cfg["model"], f"census-{cfg['name']}")
+        sampler = Sampler(srv.url if srv else attach, profile.path, f"census-{cfg['name']}")
 
         def generate(c: int):
-            return sampler.generate([Request(cfg["model"], prompt_ids(tok, j.task.question,
+            return sampler.generate([Request(profile.path, prompt_ids(tok, j.task.question,
                                                                       context=contexts.get(j.context)),
                                              j.samples, cfg["max_tokens"],
                                              stable_seed("census", part, j.task.uid, j.variant))

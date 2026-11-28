@@ -1,11 +1,13 @@
-"""Worker CLI: prepare a run's shared artefacts, or advance a list of member slots on one GPU (resumable).
+"""Worker CLI: prepare a run's shared artefacts, or advance a list of member slots on one or two GPUs (resumable).
 
   python -m evotaste.worker prepare configs/run/<name>.yaml     # once per run, before any worker
-  python -m evotaste.worker run runs/<name> --members m00,m01   # one process per GPU; rerun to resume
+  python -m evotaste.worker run runs/<name> --members m00,m01   # one process per GPU (pair); rerun to resume
   python -m evotaste.worker fork runs/<source> configs/run/<name>.yaml [--dry-run]   # reuse the source's seeded members
 
-Run from the repository root with exactly one GPU visible (CUDA_VISIBLE_DEVICES). `--attach URL` reuses an
-already running vLLM server of the same model instead of starting one (development only).
+Run from the repository root with the GPUs pinned by CUDA_VISIBLE_DEVICES: `prepare` needs one; `run` needs as many
+as the model profile's `cards` (one shared by server and trainer, or two: the server on the first, the trainer on
+the second). `--attach URL` reuses an already running vLLM server of the same model instead of starting one
+(development only).
 """
 
 from __future__ import annotations
@@ -127,12 +129,25 @@ def revision() -> str:
 
 
 def start_server(run: Run, attach: str | None, label: str) -> tuple[Server | None, str]:
+    """The run's vLLM server with the profile's flags, on the first visible GPU, or the one at `attach`."""
     if attach:
         return None, attach
-    server = Server(run.cfg.model, run.cfg.server, run.cfg.lora.rank,
-                    Path("logs") / run.cfg.name / f"vllm-{label}-{os.getpid()}.log")
+    server = Server(run.cfg.profile.path, run.cfg.server, run.cfg.lora.rank,
+                    Path("logs") / run.cfg.name / f"vllm-{label}-{os.getpid()}.log",
+                    extra_args=run.cfg.profile.server_args)
     server.start()
     return server, ""
+
+
+def placement(profile, model: str) -> tuple[str, str]:
+    """(the server's GPU, the trainer's torch device) of a worker: one visible card for both, or two visible cards
+    with the server on the first and the trainer on the second, as the profile's `cards` says."""
+    gpus = [g for g in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if g]
+    if len(gpus) != profile.cards:
+        layout = "one card for the server and the trainer" if profile.cards == 1 else "two cards, server and trainer"
+        raise SystemExit(f"{model} needs {layout}: pin exactly {profile.cards} GPU(s) with CUDA_VISIBLE_DEVICES "
+                         f"(now {os.environ.get('CUDA_VISIBLE_DEVICES')!r})")
+    return gpus[0], "cuda" if profile.cards == 1 else "cuda:1"
 
 
 # -- prepare -------------------------------------------------------------------------------------------------------
@@ -141,11 +156,14 @@ FROZEN = ("suites", "contexts")  # files copied next to the frozen config
 
 
 def freeze(config_path: Path) -> Path:
-    """Copy the config, suites, contexts and the strata table into runs/<name>/ once; later calls must find them
-    unchanged, except that clones may be appended to the member list (see check_extension). The strata table must
-    have its pinned SHA-256."""
-    cfg = config.load(config_path)  # validate before writing anything
+    """Copy the config, with its model's profile written into it, the suites, contexts and the strata table into
+    runs/<name>/ once; later calls must find them unchanged, except that clones may be appended to the member list (see
+    check_extension). The strata table must have its pinned SHA-256."""
     data = yaml.safe_load(config_path.read_text())
+    if "profile" in data:
+        raise SystemExit(f"{config_path}: a run config names its model; the profile comes from {config.MODELS_FILE}")
+    cfg = config.load(config_path)  # validate before writing anything
+    data["profile"] = config.profile_entry(data["model"])
     run_dir = Path("runs") / data["name"]
     sources = {f"{key}.yaml": Path(getattr(cfg, key)) for key in FROZEN}
     data.update({key: str(run_dir / f"{key}.yaml") for key in FROZEN})
@@ -161,6 +179,10 @@ def freeze(config_path: Path) -> Path:
         frozen = yaml.safe_load((run_dir / "config.yaml").read_text())
         if frozen == data:
             return run_dir
+        if frozen.get("profile") != data["profile"]:
+            raise SystemExit(f"{run_dir} was prepared with another profile of {data['model']} than "
+                             f"{config.MODELS_FILE} holds now; a prepared run keeps the profile in its config.yaml "
+                             "(restore the entry, or use a new run name)")
         added = appended_clones(frozen, data)
         if added is None:
             raise SystemExit(f"{run_dir} exists with a different config; use a new run name (a run can only be "
@@ -211,7 +233,7 @@ def base_probe(run: Run, sampler: Sampler, context: str | None = None) -> None:
     a context (the instructed reference of the context score). The summary is written last and marks completion."""
     prompt = run.prompt if context is None else (lambda q: run.prompt(q, context))
     seed_parts = ("base",) if context is None else ("base", context)
-    samples = sampler.generate(probe_requests(run.cfg.model, run.probe_tasks, prompt, run.cfg.probes.max_tokens,
+    samples = sampler.generate(probe_requests(run.cfg.profile.path, run.probe_tasks, prompt, run.cfg.probes.max_tokens,
                                               *seed_parts))
     records = [{"step": None, "context": context, **r}
                for r in response_records([(t, g[0]) for t, g in zip(run.probe_tasks, samples)], token_ids=True)]
@@ -243,7 +265,7 @@ def prepare(config_path: Path, attach: str | None, server: dict | None = None) -
             if server:
                 server.wait_ready()
                 url = server.url
-            sampler = Sampler(url, run.cfg.model, run.cfg.name)
+            sampler = Sampler(url, run.cfg.profile.path, run.cfg.name)
             for context in todo:
                 base_probe(run, sampler, context)
         finally:
@@ -265,7 +287,7 @@ def prepared_record(run: Run, **extra) -> dict:
 
 # -- fork ----------------------------------------------------------------------------------------------------------
 
-FORK_IDENTICAL = ("model", "seed", "lora", "seeding", "probes", "trainer")  # plus suites and contexts content
+FORK_IDENTICAL = ("model", "profile", "seed", "lora", "seeding", "probes", "trainer")  # plus suites, contexts content
 
 
 def _fork_member(src: Path, src_cfg, new_cfg, spec) -> str | None:
@@ -497,18 +519,20 @@ def run_worker(run_dir: Path, slots: list[str], attach: str | None, checkpoint_e
     apply_server(run, server)
     if not (run.dir / "prepared.json").exists():
         raise SystemExit(f"{run.dir} is not prepared; run `python -m evotaste.worker prepare` first")
+    gpu, device = placement(run.cfg.profile, run.cfg.model)
     run.check_probe_set()
     locks = lock_slots(run, slots)
-    log.info("worker pid %d, GPU %s, members %s, revision %s, stream version %d", os.getpid(),
-             os.environ.get("CUDA_VISIBLE_DEVICES"), slots, revision(), stream_version(run.dir))
+    log.info("worker pid %d, GPU %s (server on %s, trainer on %s), members %s, revision %s, stream version %d",
+             os.getpid(), os.environ.get("CUDA_VISIBLE_DEVICES"), gpu, device, slots, revision(),
+             stream_version(run.dir))
     log_uncommitted_changes(run.cfg.name)
     server, url = start_server(run, attach, "worker-" + "-".join(slots))
     try:
-        run.policy = Policy(run.cfg.model, run.cfg.lora, run.cfg.trainer)  # loads while vLLM starts
+        run.policy = Policy(run.cfg.profile, run.cfg.lora, run.cfg.trainer, device)  # loads while vLLM starts
         if server:
             server.wait_ready()
             url = server.url
-        run.sampler = Sampler(url, run.cfg.model, run.cfg.name)
+        run.sampler = Sampler(url, run.cfg.profile.path, run.cfg.name)
         advance(run, slots, checkpoint_every)
         log.info("all members finished")
     except torch.OutOfMemoryError:  # before vLLM stops: co-tenants are the usual cause on this machine

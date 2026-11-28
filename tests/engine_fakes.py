@@ -18,7 +18,7 @@ from evotaste.member import Run
 from evotaste.sampler import Sample
 from evotaste.tasks import stable_seed
 from evotaste.trainer import MemberWeights, Sequence
-from tests.conftest import VOCAB
+from tests.conftest import TINY_PROFILE, VOCAB
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = "tiny"
@@ -170,6 +170,8 @@ def frozen_run(tmp_path: Path, data: dict, name: str = "config.yaml") -> Path:
         shutil.copyfile(ROOT / "configs" / "contexts.yaml", tmp_path / "contexts.yaml")
         (tmp_path / "suites.yaml").write_text("suites: {}\n")
         (tmp_path / "strata.tsv").write_text("uid\tpasses\tsamples\n")
+        (tmp_path / "configs").mkdir()
+        (tmp_path / "configs" / "models.yaml").write_text(yaml.safe_dump({MODEL: TINY_PROFILE}))
     sha = hashlib.sha256((tmp_path / "strata.tsv").read_bytes()).hexdigest()
     path = tmp_path / name
     path.write_text(yaml.safe_dump({"model": MODEL, "seed": 0, "suites": "suites.yaml", "contexts": "contexts.yaml",
@@ -178,10 +180,11 @@ def frozen_run(tmp_path: Path, data: dict, name: str = "config.yaml") -> Path:
 
 
 def write_run(tmp_path: Path, data: dict) -> Path:
-    """runs/<name>/ with the given config and a copy of the real contexts file."""
+    """runs/<name>/ with the given config, as prepared (with the tiny model's profile), and a copy of the real
+    contexts file."""
     run_dir = tmp_path / "runs" / data["name"]
     run_dir.mkdir(parents=True)
     shutil.copyfile(ROOT / "configs" / "contexts.yaml", run_dir / "contexts.yaml")
-    (run_dir / "config.yaml").write_text(yaml.safe_dump({"model": MODEL, "seed": 0, **data,
+    (run_dir / "config.yaml").write_text(yaml.safe_dump({"model": MODEL, "seed": 0, "profile": TINY_PROFILE, **data,
                                                          "contexts": str(run_dir / "contexts.yaml")}))
     return run_dir

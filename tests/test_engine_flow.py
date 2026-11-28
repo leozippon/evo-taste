@@ -4,6 +4,7 @@ slope and self-imitation, disabled culling, and the context score on the stored 
 
 import copy
 import csv
+import dataclasses
 import gzip
 import json
 
@@ -285,3 +286,16 @@ def test_clone_chains_and_clones_added_to_a_finished_run(tmp_path, base_model, m
         assert history(run, k)[0]["si_sequences"] == sum(
             r["reward"] == 1.0 for r in read_jsonl_gz(run_dir / "members" / k / "rollouts" / "step_000002.jsonl.gz"))
     assert member_files(run_dir, ("s", "adv", "si")) == before  # the finished members are untouched
+
+
+def test_a_worker_places_server_and_trainer_as_its_profile_says(monkeypatch):
+    from tests.conftest import TINY
+
+    two = dataclasses.replace(TINY, cards=2)
+    for visible, profile, placed in (("3", TINY, ("3", "cuda")), ("2,7", two, ("2", "cuda:1"))):
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+        assert worker.placement(profile, "tiny") == placed
+    for visible, profile in (("2", two), ("2,7", TINY), ("", TINY)):
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+        with pytest.raises(SystemExit, match=f"pin exactly {profile.cards} GPU"):
+            worker.placement(profile, "tiny")

@@ -5,10 +5,19 @@ import pytest
 import torch
 from transformers import Qwen3Config, Qwen3ForCausalLM
 
-from evotaste.config import Lora, Trainer
+from evotaste.config import Lora, Trainer, parse_profile
 from evotaste.trainer import Policy, Sequence
 
 VOCAB = 97
+# The model profile of the tiny model, as an entry of configs/models.yaml would give it (runs embed it in their config)
+TINY_PROFILE = {"path": "tiny", "lora_targets": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj",
+                                                 "down_proj"],
+                "packed_rows": True, "adapter_prefix": "model.layers.", "loader": "standard", "thinking_switch": True,
+                "cards": 1, "server_args": [],
+                "server": {"kv_cache": "20G", "gpu_memory_utilization": 0.65, "max_num_seqs": 512,
+                           "max_num_batched_tokens": 8192, "max_loras": 8},
+                "token_budget": 8192, "allocator": None, "check": {"token_mean_abs": 0.04, "seq_abs_per_token": 0.015}}
+TINY = parse_profile(TINY_PROFILE, "tiny")
 
 
 def tiny_base(dtype=torch.float32):
@@ -25,8 +34,8 @@ def base_model():
 
 
 def make_policy(base_model, **trainer):
-    return Policy("tiny", Lora(rank=4, alpha=8), Trainer(**{"grad_checkpointing": False, **trainer}), device="cpu",
-                  base_model=copy.deepcopy(base_model))
+    trainer = {"grad_checkpointing": False, "token_budget": TINY.token_budget, "shared_prefix": True, **trainer}
+    return Policy(TINY, Lora(rank=4, alpha=8), Trainer(**trainer), device="cpu", base_model=copy.deepcopy(base_model))
 
 
 def random_groups(n_prompts=3, k=3, seed=0):

@@ -10,7 +10,7 @@ from evotaste import config
 from evotaste.member import Lineage, Member, current_lineage, first_lineage, lineage_dir, load_lineage
 from evotaste.records import append_jsonl, read_json, read_jsonl, write_json, write_jsonl_gz
 from evotaste.trainer import Sequence
-from tests.conftest import make_policy, random_groups
+from tests.conftest import TINY_PROFILE, make_policy, random_groups
 
 PARENT = {"id": "p", "seed": 1, "context": "refute"}
 CLONES = [{"id": "c1", "seed": 2, "parent": {"member": "p", "step": 3}},
@@ -18,7 +18,7 @@ CLONES = [{"id": "c1", "seed": 2, "parent": {"member": "p", "step": 3}},
 
 
 def _fake_run(tmp_path, policy, members=(PARENT,), **sections):
-    cfg = config.parse({"name": "t", "model": "tiny", "seed": 0, "amplification": {"steps": 8},
+    cfg = config.parse({"name": "t", "model": "tiny", "seed": 0, "profile": TINY_PROFILE, "amplification": {"steps": 8},
                         "strata": {"path": "strata.tsv", "sha256": "0" * 64}, "members": list(members), **sections},
                        {"refute"})
     return SimpleNamespace(dir=tmp_path, cfg=cfg, policy=policy)

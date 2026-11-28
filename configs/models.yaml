@@ -1,0 +1,50 @@
+# Model profiles: everything that depends on the base model. Keys and how they are used: docs/dev/ENGINE_NOTES.md,
+# "Model profiles" (schema: evotaste/config.py `Profile`). A run config selects one by its `model`; `worker prepare`
+# writes the profile into the frozen run config, which every later command reads, so editing an entry here never
+# alters a prepared run. The engine refuses a model without a profile.
+
+Qwen/Qwen3-1.7B:
+  path: Qwen/Qwen3-1.7B
+  lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  packed_rows: true
+  adapter_prefix: model.layers.
+  loader: standard
+  thinking_switch: true
+  cards: 1
+  server_args: []
+  server: {kv_cache: 20G, gpu_memory_utilization: 0.65, max_num_seqs: 512, max_num_batched_tokens: 8192, max_loras: 8}
+  token_budget: 8192
+  allocator: null
+  check: {token_mean_abs: 0.04, seq_abs_per_token: 0.015}
+
+Qwen/Qwen3-4B-Instruct-2507:
+  path: Qwen/Qwen3-4B-Instruct-2507
+  lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  packed_rows: true
+  adapter_prefix: model.layers.
+  loader: standard
+  thinking_switch: false
+  cards: 1
+  server_args: []
+  server: {kv_cache: 12G, gpu_memory_utilization: 0.45, max_num_seqs: 512, max_num_batched_tokens: 8192, max_loras: 8}
+  token_budget: 8192
+  allocator: null
+  check: {token_mean_abs: 0.04, seq_abs_per_token: 0.015}  # the 1.7B's until a trained 4B member is measured
+
+# Official FP8 checkpoint (block-128 e4m3). Hybrid: 48 Gated DeltaNet and 16 full-attention layers, so the adapter
+# also wraps the DeltaNet projections and rows cannot be packed. vLLM's concurrency is limited by the recurrent state
+# (one cache block per running sequence and 16 DeltaNet layers): it refuses max_num_seqs above its block count.
+Qwen3.8-27B-FP8:
+  path: /Data2/lzp/models/Qwen3.8-27B-FP8
+  lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj,
+                 in_proj_qkv, in_proj_z, in_proj_b, in_proj_a, out_proj]
+  packed_rows: false
+  adapter_prefix: model.language_model.layers.
+  loader: fp8
+  thinking_switch: true
+  cards: 2
+  server_args: [--language-model-only, --no-enable-prefix-caching, --mamba-ssm-cache-dtype, bfloat16]
+  server: {kv_cache: 9G, gpu_memory_utilization: 0.8, max_num_seqs: 128, max_num_batched_tokens: 8192, max_loras: 2}
+  token_budget: 4096
+  allocator: expandable_segments:True
+  check: {token_mean_abs: 0.03, seq_abs_per_token: 0.003}

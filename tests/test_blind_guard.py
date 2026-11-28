@@ -10,6 +10,7 @@ import pytest
 from evotaste.evaluate import LEDGER, blind_guard, manifest_path
 from evotaste.tasks import BlindReceipt
 from evotaste.trainer import adapter_sha256
+from tests.conftest import TINY_PROFILE
 
 
 def git(repo, *args):
@@ -104,7 +105,8 @@ def test_baselines_listed_in_the_manifest_are_accepted(repo, adapter):
 def test_member_roles():
     from evotaste import config
 
-    base = {"name": "t", "model": "m", "seed": 0, "seeding": {"method": "none"}, "amplification": {"steps": 0}}
+    base = {"name": "t", "model": "m", "seed": 0, "profile": TINY_PROFILE, "seeding": {"method": "none"},
+            "amplification": {"steps": 0}}
     cfg = config.parse({**base, "members": [{"id": "a", "seed": 1}, {"id": "long", "seed": 2, "role": "baseline"}]},
                        set())
     assert [m.role for m in cfg.members] == ["member", "baseline"]
