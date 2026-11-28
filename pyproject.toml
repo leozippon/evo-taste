@@ -21,6 +21,8 @@ dependencies = [
     "math-verify>=0.9.0",
     "pyyaml>=6.0.4",
     "sortedcontainers>=2.4.0",
+    # the trainer's Gated DeltaNet kernels for Qwen3.5-architecture models (docs/dev/INFRA_NOTES.md)
+    "flash-linear-attention==0.6.0",
 ]
 
 [dependency-groups]

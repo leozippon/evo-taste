@@ -19,7 +19,10 @@ The shared Hugging Face cache is `/Data2/lzp/hf-home` (layout `hub/`, `datasets/
 | reasoning-gym | 0.1.25 (its `__version__` string wrongly says 0.1.19) |
 | numpy / scipy / pandas / scikit-learn | 2.3.5 / 1.18.1 / 3.1.1 / 1.9.1 |
 | httpx / openai / pytest | 0.28.1 / 3.57.0 / 9.2.0 |
+| flash-linear-attention / fla-core | 0.6.0 / 0.6.0 (Triton kernels; added 28 Nov, see below) |
 | NVIDIA driver | 595.58.03 (CUDA 13.2) |
+
+The trainer's Gated DeltaNet layers (Qwen3.5-architecture models such as the 27B) run on flash-linear-attention's chunked kernels, which transformers uses whenever the package is importable; without it they fall back to a pure-torch recurrence with a warning. Both distributions were installed on 28 November with `uv pip install --no-deps flash-linear-attention==0.6.0 fla-core==0.6.0`, which changed no installed package (`uv pip freeze` before and after differ by these two lines; their requirements, einops, torch ≥ 2.7, triton ≥ 3.3 and transformers < 6, were met), and are declared in `pyproject.toml`; `uv lock` added exactly these two packages. vLLM does not use them (it ships its own kernels). On the 27B's FP8-storage trainer (rank-32 adapter on all twelve projections, token budget 4,096) they made an update of 96 rollouts (65k completion tokens) 1.39 times faster, 229 s against 318 s, at the same peak memory (37.3 GiB allocated), and forward-only scoring 8% faster; agreement with the FP8 sampler on 64 rollouts was unchanged (per-token mean |Δ| 0.0090 against 0.0089, summed |Δ| per token 0.00088 against 0.00099), and the two kernels' trainer log-probabilities differ by 0.0076 per token, the size of the sampler noise. `causal-conv1d` was not built: the depthwise convolution it would replace costs about 0.3 s of a 9-second micro-batch (3%), not worth a CUDA build on this CPU-starved machine.
 
 A newer small Qwen exists, `Qwen/Qwen3.5-2B` (2026-02), but it is a hybrid Gated-DeltaNet/attention vision-language model (`Qwen3_5ForConditionalGeneration`, 248k vocabulary), not a plain dense causal LM, so neither vLLM's LoRA path nor the PEFT trainer here was validated for it; it was not downloaded.
 
