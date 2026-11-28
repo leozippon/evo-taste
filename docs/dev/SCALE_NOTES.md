@@ -71,7 +71,7 @@ The census serves the 27B as the training engine's profile does (`configs/models
 | State | Cache | Page (attention tokens) | Running sequences | Tokens/s | Where |
 |---|---|---|---|---|---|
 | float32 | 10G | 832 | 37–40 | 400–490 (434 over a whole job) | smoke, `results/method/_dev/serve27b.py` and the smoke's attempts (415) |
-| bfloat16 | 9G | 448 | 64–73 | 650–710 | the full run's first minutes |
+| bfloat16 | 9G | 448 | 40–73 | 440–710, 592 on average over the first 3 minutes | the full run |
 
 The server is ready in 1–2.5 minutes. No sample contained a think tag. The 27B's answers are longer than the 1.7B's: 1,590–1,640 tokens on average for math (7–10% cut off at 4,096), 835–920 for logic, 510–540 for code (it explains around its program; the 1.7B writes the program alone, about 120). The model ships one multi-token-prediction layer that vLLM can use for speculative decoding; whether its log-probabilities and sampling stay exact at temperature 1 was not checked.
 
@@ -124,7 +124,7 @@ CUDA_VISIBLE_DEVICES=<g> setsid nohup python -m evotaste.method attempts configs
   > results/method/method-2/logs/attempts-27b-shard<i>of2.out 2>&1 < /dev/null &
 ```
 
-Projected from the smoke's per-item lengths and rates on one L20: 27B attempts about 16.6 M tokens, 6.8 GPU-hours at 680 tokens/s; 27B alternatives about 4 M tokens, 3 hours; 1.7B attempts and alternatives about 1.2 hours; 4B (about 2,000 tokens/s, lengths not yet measured) about 2 hours; the judge about 14,000 pairs (three subjects), 4 to 5.5 hours without thinking and about twice that with it.
+Projected from the smoke's per-item lengths and rates on one L20: 27B attempts about 16.6 M tokens, 7.8 GPU-hours at 590 tokens/s (the first minutes of the full run averaged 592 with 57 sequences running; 650–710 at the start, about 440 once the sequences are long); 27B alternatives about 4 M tokens, 3 hours; 1.7B attempts and alternatives about 1.2 hours; 4B (about 2,000 tokens/s, lengths not yet measured) about 2 hours; the judge about 14,000 pairs (three subjects), 4 to 5.5 hours without thinking and about twice that with it.
 
 ## Known limitations
 
