@@ -46,7 +46,7 @@ Records of attempts and alternatives have the census record shape (`census.sampl
 
 **Items.** Only the train part is read: tasks come from `Suites.items(source, "train")`, a census row naming any other uid stops the draw, and every later stage checks each uid of `items.tsv` against the train part again. Within each cell of domain and census stratum the target is split over the sources in proportion to their items (largest remainder), each source's share drawn by a seeded sample; the drawn items are then put in a seeded order, so that `--limit N` is a small random sample of the draw (the first 60 hold 35 math, 16 code and 9 logic items, every cell represented). Proportional allocation makes the math frontier 62% DeepScaleR (186 of 300) and the math sweet spot 38%, because those are where the 1.7B fails; code is KodCode alone.
 
-**Subject prompts.** Attempts use the training prompt, `tasks.prompt_ids` (the one-sentence system prompt, thinking disabled). Before generating, a stage refuses a template that does not end the prompt with the empty think block under `enable_thinking=False` (both Qwen3 and the Qwen3.5-family template of the 27B do), and refuses to write a chunk in which any sample contains `<think>` or `</think>` (none of the 1.7B census's 220,896 samples did). Sampling is as in training: temperature 1, top-p 1, no top-k (`--generation-config vllm` keeps the 27B's recommended top-k 20 and top-p 0.95 out).
+**Subject prompts.** Attempts use the training prompt, `tasks.prompt_ids` (the one-sentence system prompt, thinking disabled). Before generating, a stage refuses a template that neither ends the prompt with the empty think block under `enable_thinking=False` (Qwen3 and the Qwen3.5-family template of the 27B do) nor is one without thinking (the 4B Instruct template ignores the flag and opens no think block), and refuses to write a chunk in which any sample contains `<think>` or `</think>` (none of the 1.7B census's 220,896 samples did). Sampling is as in training: temperature 1, top-p 1, no top-k (`--generation-config vllm` keeps the 27B's recommended top-k 20 and top-p 0.95 out).
 
 **Alternatives.** One user turn, under the same system prompt: the problem, "Here is a correct solution to this problem:" and the model's first correct attempt (lowest sample index with reward 1) between `<solution>` tags, the request for a different method, and the item's own answer instruction last, as in every training prompt. A multi-turn form (the attempt as the model's own previous turn) was not used because the two templates render earlier assistant turns differently (Qwen3 drops the think block, the Qwen3.5 template keeps an empty one), and the shown solution is not said to be the model's own. The request defines method as the design does and names no particular technique; its text is `alternatives.prompt` in the config. Alternatives are verified by the item's normal verifier.
 
@@ -64,11 +64,16 @@ Thinking is off by default (`judge.thinking: false`): the verdict object already
 
 ## Serving the 27B
 
-The FP8 weights take 27.9 GiB on an L20 (vLLM's "model loading" line, with `--language-model-only` so that the vision tower is not loaded), which leaves about 10 GiB of cache beside another user's resident 2.7 GB process; KV 10G fills the card (45.1 of 46 GB in use). The cache is shared by attention tokens and the DeltaNet states: vLLM makes one page size for both, here 832 attention tokens or the recurrent state of 16 DeltaNet layers (about 52 MB, the state being float32 as the model's config asks), so a running sequence holds 3 state blocks (48 DeltaNet layers) plus one attention block per 832 tokens, and 10G gives about 196 blocks. With prefix caching on, vLLM puts the DeltaNet layers in its "align" mode, which also keeps a state checkpoint every 832 tokens; our prompts share little (eight samples share one short prompt), so the 27B runs with `--no-enable-prefix-caching`. No LoRA support is enabled (the method census serves no adapters), which saves the adapter buffers. `max_num_seqs` must not exceed the number of state blocks (vLLM refuses at start); 64 slots are more than the cache can run.
+The FP8 weights take 27.9 GiB on an L20 (vLLM's "model loading" line, with `--language-model-only` so that the vision tower is not loaded), which leaves about 10 GiB of cache beside another user's resident 2.7 GB process. The cache is shared by attention tokens and the DeltaNet states: vLLM makes one page size for both, so a running sequence holds 3 state blocks (48 DeltaNet layers, 16 per block) plus one attention block per page of tokens, and the recurrent state, not the attention cache, bounds concurrency. With prefix caching on, vLLM puts the DeltaNet layers in its "align" mode, which also keeps a state checkpoint per page; our prompts share little, so the 27B runs with `--no-enable-prefix-caching`. No LoRA support is enabled (the method census serves no adapters). `max_num_seqs` must not exceed the number of state blocks (vLLM refuses at start).
 
-Measured on GPU 7 (28 November, `results/method/_dev/serve27b.py`, the smoke's 60 items × 8 samples at 4,096 tokens, outside the census): the server is ready in about 2.5 minutes, runs 37 to 40 sequences at once with the cache at 98–100%, and generates 400–490 tokens/s, 434 tokens/s over the whole job (570,627 tokens in 1,316 s, the last minutes being the long tail). No sample contained a think tag. The 27B's answers are longer than the 1.7B's: 1,590 tokens on average for math (7% cut off at 4,096), 835 for logic, 510 for code (it explains around its program; the 1.7B writes the program alone, about 140).
+The census serves the 27B as the training engine's profile does (`configs/models.yaml`): the DeltaNet state in bfloat16 (`--mamba-ssm-cache-dtype bfloat16`; the model's config asks for float32), which the scout found to leave sampler–trainer log-probability agreement unchanged, so that the census is taken under the conditions members train in; 9G of cache and 128 sequence slots. Measured on GPU 7 (28 November):
 
-Concurrency is set by the recurrent state, so more throughput would need a smaller state or more memory: a bfloat16 state (`--mamba-ssm-cache-dtype bfloat16`) would roughly halve the state blocks and an FP8 attention cache would halve the attention blocks, both changing the numerics against which the log-probabilities are measured, and neither is used. The model ships one multi-token-prediction layer that vLLM can use for speculative decoding; whether its log-probabilities and sampling stay exact at temperature 1 was not checked.
+| State | Cache | Page (attention tokens) | Running sequences | Tokens/s | Where |
+|---|---|---|---|---|---|
+| float32 | 10G | 832 | 37–40 | 400–490 (434 over a whole job) | smoke, `results/method/_dev/serve27b.py` and the smoke's attempts (415) |
+| bfloat16 | 9G | 448 | 64–73 | 650–710 | the full run's first minutes |
+
+The server is ready in 1–2.5 minutes. No sample contained a think tag. The 27B's answers are longer than the 1.7B's: 1,590–1,640 tokens on average for math (7–10% cut off at 4,096), 835–920 for logic, 510–540 for code (it explains around its program; the 1.7B writes the program alone, about 120). The model ships one multi-token-prediction layer that vLLM can use for speculative decoding; whether its log-probabilities and sampling stay exact at temperature 1 was not checked.
 
 ## Changes to shared code
 
@@ -91,39 +96,39 @@ Concurrency is set by the recurrent state, so more throughput would need a small
 - Prompts for every drawn item on both templates (`results/method/_dev/prompts.py`, examples in `prompts.txt`): attempt prompts 120 (math) to 230 (code) tokens at the median; alternatives prompts up to 4,418 tokens; the lengths of judge prompts above.
 - End to end on synthetic records (`results/method/_dev/synth/`: 82 items, the 1.7B's census answers as attempts and alternatives of both labels, fake log-probabilities and verdicts): the attempts and alternatives stages build and check every prompt and stop with nothing to generate, pairs are drawn (366: 180 spontaneous, 94 requested, 62 cross, 30 repeats), the judge stage builds every judge prompt and writes the reader sample, and the analysis runs with two fake label files. Changing the alternatives prompt made the alternatives stage, pairs and judge refuse; removing a judge chunk made the analysis refuse.
 
-## Expected volume of the full run
+## Smoke run (28 November, GPU 7)
 
-From the 1.7B census's answers on the drawn items (1,800 items; the 27B's lengths and pass rates are not known yet):
+`results/method/method-1-limit60`: 60 items (`--limit 60`), the 1.7B and the 27B (float32 state, 10G), verifier rules `2026-11-28.literal-forms`; scratch scripts in `results/method/_dev/` (`smoke.sh`, `compare_judges.py`). Two earlier attempts were refused by the manifests when the verifier rules changed under them (`audit-2` → `final-form` → `literal-forms`), as intended. Every figure of the analysis is populated; with 60 items the intervals are wide.
 
-| Stage | Sequences | Prompt tokens | Completion tokens |
+| Stage | Work | Time | Rate |
 |---|---|---|---|
-| 1.7B attempts | 14,400 | 0.3 M (8 samples share a prompt) | 9.8 M (math 7.6, logic 1.5, code 0.8) |
-| 1.7B alternatives | about 2,400 (1,200 items) | 1.0 M | 1.4 M |
-| 27B attempts | 14,400 | 0.3 M | 10 to 15 M if its answers are as long as the 1.7B's or half again |
-| 27B alternatives | about 3,400 | 1.5 M | 2.5 to 4 M |
-| Judge (27B) | about 8,000 to 9,000 pairs | about 14 M (1,600 per pair) | about 0.5 M without thinking |
+| 1.7B attempts | 480 samples, 330,168 tokens | 98 s | 3,370 tokens/s |
+| 1.7B alternatives | 41 items, 82 samples, 48,358 tokens | 32 s | 1,510 tokens/s (one short chunk) |
+| 27B attempts | 480 samples, 594,351 tokens | 1,433 s | 415 tokens/s (float32 state) |
+| 27B alternatives | 51 items, 102 samples, 139,457 tokens | 607 s | 230 tokens/s (prompts hold long attempts) |
+| Judge, no thinking | 444 pairs, 1,960 prompt and 56 reply tokens each | 620 s | 1.40 s per pair |
+| Judge, thinking low | 444 pairs, 1,980 prompt and 448 reply tokens each | 1,341 s | 3.02 s per pair |
 
-Pairs: the 1.7B gives about 1,750 spontaneous and 700 requested pairs, the 27B up to about 3,200 and 1,400, cross pairs about 1,150, plus 200 repeats. The 1.7B stages take one to two GPU-hours at the census's rates; the 27B stages depend on its throughput (12 to 19 M generated tokens and about 14 M of judge prompt).
+Pairs: 158 spontaneous, 90 requested, 38 cross, and all 158 spontaneous pairs repeated swapped. Accuracy of the 27B on the 1.7B's frontier items 0.52 (the 1.7B's own: 0.04), compliance 0.94 against 0.996 because 7% of its answers are cut off at 4,096 tokens.
 
-## Smoke run (to do when a card is assigned)
+**The two judges.** On the 285 non-repeat pairs both parsed they agree on 91.6% (kappa 0.76); the thinking judge is the more conservative (19 pairs variant → same, 6 different → variant, against 2 and 3 the other way). Swapped repeats agree 95.6% (kappa 0.78) without thinking and 94.3% (kappa 0.67) with it; thinking left one pair unparsed after 3 retries (reasoning past 2,048 tokens). On code the no-thinking verdicts follow the construct distance (Spearman 0.70; mean distance 0.06 for same, 0.50 for variant, 0.63 for different).
+
+**Reading 26 pairs** (`results/method/_dev/read26.txt`, disagreements first): both judges are right on the clear cases (forward against backward chaining, geometry against coordinates and Vieta, two pointers against prefix arrays, manual parsing against a regular expression, reworded copies as same). Thinking was better on 5 (input validation or the order of checks read as variant by the other judge; an accumulator recursion called different; a complement detour the other judge misdescribed), worse on 3 (a hash set against repeated `list.index` search called a variant; an assumption method against an equation, and on the dev pairs a matrix-identity step against a direct ratio, called same). The same reduction counted two ways (a linear Diophantine equation against partitions, on one problem) was called different for one model's pair and variant for the other's by each judge, in opposite directions: the variant/different boundary is the noisy one. Three definitions caused trouble and were revised in the config: the code text listed recursion against an explicit loop as different, which the judges rightly ignored for one algorithm written both ways (now a variant, with hash set against linear search and two pointers against prefix arrays as the examples of different); the logic and math texts named checking or eliminating options as a method, which made exhaustiveness read as method (now: going through the options after deriving the answer is checking; trying the options instead of deriving it is different). The revised definitions affect only the judge stage; they are yet to be run on the smoke pairs, where they should move some logic and code pairs from variant to same.
+
+## Full run (method-2)
+
+Three subjects (1.7B, 4B Instruct, 27B with the 16-bit state), the 27B as judge, cross pairs (1.7B, 27B) and (4B, 27B). The 27B attempts run in two shards of 29 chunks (64 items each):
 
 ```
-source scripts/env.sh
-python -m evotaste.method items configs/method.yaml --limit 60
-for m in 1.7b 27b; do
-  CUDA_VISIBLE_DEVICES=<g> python -m evotaste.method attempts configs/method.yaml --model $m --limit 60
-  CUDA_VISIBLE_DEVICES=<g> python -m evotaste.method alternatives configs/method.yaml --model $m --limit 60
-done
-python -m evotaste.method pairs configs/method.yaml --limit 60
-CUDA_VISIBLE_DEVICES=<g> python -m evotaste.method judge configs/method.yaml --limit 60
-python -m evotaste.analysis.method results/method/method-1-limit60 --boot 200
+CUDA_VISIBLE_DEVICES=<g> setsid nohup python -m evotaste.method attempts configs/method.yaml --model 27b --shard <i>/2 \
+  > results/method/method-2/logs/attempts-27b-shard<i>of2.out 2>&1 < /dev/null &
 ```
 
-A second judge on the same pairs (thinking at low effort, say): copy the directory without `judge/` and the reader files to `method-1t-limit60`, set `name: method-1t` and `thinking: low` with `--reasoning-parser qwen3` in a copy of the config, run the judge stage on it, and compare the verdicts pair by pair.
+Projected from the smoke's per-item lengths and rates on one L20: 27B attempts about 16.6 M tokens, 6.8 GPU-hours at 680 tokens/s; 27B alternatives about 4 M tokens, 3 hours; 1.7B attempts and alternatives about 1.2 hours; 4B (about 2,000 tokens/s, lengths not yet measured) about 2 hours; the judge about 14,000 pairs (three subjects), 4 to 5.5 hours without thinking and about twice that with it.
 
 ## Known limitations
 
-- The 27B's form and server settings in the config (FP8 weights, KV budget, sequence count, free-memory threshold) are provisional until the scout's measurements; they are recorded in the manifests only through the weights path and the server arguments.
+- A correct-scored answer need not derive its answer: in the smoke a 1.7B attempt computed 1,000, found it among no options and boxed 220, and another reached True through a premise that does not hold. A lexical search finds such signs in about 4% of both models' correct non-code answers, mostly AQuA multiple choice (where some answer keys are themselves odd). The judge is told that both solutions are correct and has no way to say otherwise, so its verdicts on these pairs compare attempted approaches.
 - Some KodCode problems prescribe the method ("reverse a list using recursion"), which bounds the variation that code can show; MMLU-Pro and ARC questions are often recall, where a line of argument is thin.
 - Cut-off attempts count as wrong in the typicality statistics; a repetition loop is highly probable per token, which works against the hypothesis that correct answers are the typical ones; the length adjustment removes only a linear trend in log length.
 - The construct profile is coarse and lexical (an import counts as use; a nested function's returns count for its parent).
