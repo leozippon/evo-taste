@@ -291,6 +291,21 @@ def test_a_message_queue_cannot_carry_data_to_the_next_job():
     assert r.stdout == "-1\n" and current() is box
 
 
+def test_a_job_can_neither_add_nor_read_kernel_keys():
+    """Keys are kept per host user across all namespaces: a key one job added could be read by any later job or other
+    sandbox. The seccomp filter refuses the key-store calls (and every x32 call) with EPERM."""
+    r = run("import ctypes\nlibc = ctypes.CDLL(None, use_errno=True)\n"
+            "def call(*args):\n    n = libc.syscall(*args)\n    print(n, ctypes.get_errno() if n < 0 else 0)\n"
+            "call(248, b'user', b'evo-leak', b'x', 1, -4)\n"  # add_key to the user keyring
+            "call(250, 0, -4, 0)\n"  # keyctl: the user keyring's id
+            "call(250, 6, -4, None, 0)\n"  # keyctl: describe it
+            "call(249, b'user', b'evo-leak', None, 0)\n"  # request_key
+            "call(0x40000000 + 39)\n"  # getpid, as an x32 call
+            "call(39)")  # getpid
+    lines = r.stdout.splitlines()
+    assert r.ok and lines[:5] == ["-1 1"] * 5 and lines[5].split()[1] == "0", r.stdout  # EPERM, then a normal call
+
+
 BUSY = "import time\nwhile time.process_time() < 0.7:\n    pass\nprint('done')"  # 0.7 s of CPU, limit 1 s
 
 

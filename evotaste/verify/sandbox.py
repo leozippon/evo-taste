@@ -5,7 +5,8 @@ virtual environment and the uv-managed interpreter it links to, the supervisor s
 read-only `/dev`, and a size-capped tmpfs at `/tmp`, the jobs' working directory and the only writable place.
 Nothing else of the host exists inside, so `.env`, the repository, home directories, other users' data, host `/tmp`
 and host sockets are unreachable. All namespaces are unshared (no network but a private loopback, own pid and IPC
-namespaces), the environment is replaced, and capabilities are dropped.
+namespaces), the environment is replaced, and capabilities are dropped. A seccomp filter makes the kernel's key-store
+calls fail: keys are kept per host user, outside every namespace, so they would carry data between jobs and sandboxes.
 
 bwrap's mount setup is serialized by the kernel machine-wide (about 30 sandbox starts per second here, fewer under
 other users' load), so a sandbox is kept and reused: its PID 1 is the supervisor (supervisor.py), which runs each job
@@ -94,9 +95,36 @@ def _readonly_roots() -> list[Path]:
     return roots
 
 
-def _bwrap_args() -> list[str]:
+def seccomp_filter() -> bytes:
+    """The sandbox's seccomp filter, in classic BPF as bwrap's --seccomp reads it: add_key, request_key and keyctl fail
+    with EPERM (x86-64 and i386 numbers), as does every x32 call; every other call runs as before."""
+    if os.uname().machine != "x86_64":
+        raise RuntimeError("sandbox: the seccomp filter knows the system-call numbers of x86-64 only")
+    ld, jeq, jge, jgt, ret = 0x20, 0x15, 0x35, 0x25, 0x06  # BPF_LD|W|ABS, BPF_JMP|JEQ/JGE/JGT|K, BPF_RET|K
+    allow, eperm = 0x7FFF0000, 0x00050000 | 1  # SECCOMP_RET_ALLOW, SECCOMP_RET_ERRNO | EPERM
+    program = [
+        (ld, 0, 0, 4),  # 0: the call's architecture
+        (jeq, 0, 7, 0xC000003E),  # 1: not x86-64: to 9
+        (ld, 0, 0, 0),  # 2: the call's number
+        (jge, 4, 0, 0x40000000),  # 3: an x32 call: refused
+        (jeq, 3, 0, 248),  # 4: add_key
+        (jeq, 2, 0, 249),  # 5: request_key
+        (jeq, 1, 0, 250),  # 6: keyctl
+        (ret, 0, 0, allow),  # 7
+        (ret, 0, 0, eperm),  # 8
+        (jeq, 0, 3, 0x40000003),  # 9: not i386 either: refused (no other architecture exists here)
+        (ld, 0, 0, 0),  # 10
+        (jge, 0, 2, 286),  # 11: below add_key: allowed
+        (jgt, 1, 0, 288),  # 12: above keyctl: allowed; add_key, request_key, keyctl: refused
+        (ret, 0, 0, eperm),  # 13
+        (ret, 0, 0, allow),  # 14
+    ]
+    return b"".join(struct.pack("=HBBI", *insn) for insn in program)
+
+
+def _bwrap_args(seccomp_fd: int) -> list[str]:
     args = ["/usr/bin/setpriv", "--pdeathsig", "KILL", "--", "/usr/bin/bwrap", "--unshare-all", "--die-with-parent",
-            "--as-pid-1", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr"]
+            "--as-pid-1", "--new-session", "--clearenv", "--seccomp", str(seccomp_fd), "--ro-bind", "/usr", "/usr"]
     for name in ("bin", "lib", "lib64", "sbin"):
         if Path("/", name).is_symlink():
             args += ["--symlink", os.readlink(Path("/", name)), f"/{name}"]
@@ -121,12 +149,18 @@ class Sandbox:
     def __init__(self):
         req_r, self.requests = os.pipe()
         self.responses, resp_w = os.pipe()
+        seccomp = os.memfd_create("seccomp")
+        os.write(seccomp, seccomp_filter())
+        os.lseek(seccomp, 0, os.SEEK_SET)
         python = str(Path(sys.prefix) / "bin" / "python")
-        self.proc = subprocess.Popen(_bwrap_args() + [python, "-I", "-B", _SUPERVISOR, str(req_r), str(resp_w), python],
-                                     pass_fds=(req_r, resp_w), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     start_new_session=True, env={})
-        os.close(req_r)
-        os.close(resp_w)
+        try:
+            self.proc = subprocess.Popen(_bwrap_args(seccomp) + [python, "-I", "-B", _SUPERVISOR, str(req_r),
+                                                                 str(resp_w), python],
+                                         pass_fds=(req_r, resp_w, seccomp), stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, start_new_session=True, env={})
+        finally:
+            for fd in (req_r, resp_w, seccomp):
+                os.close(fd)
         try:
             if self._receive(time.monotonic() + SETUP_LIMIT_S) != {"ready": True}:
                 raise SandboxError("sandbox: no ready message")
