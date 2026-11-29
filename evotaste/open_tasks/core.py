@@ -114,10 +114,9 @@ def float_list(answer, what: str, length: int, lo: float, hi: float) -> list[flo
     for i, x in enumerate(answer):
         if type(x) not in (int, float):
             raise Invalid(f"{what}[{i}] is {kind_of(x)}, not a number")
-        x = float(x)
-        if not math.isfinite(x) or not lo <= x <= hi:
-            raise Invalid(f"{what}[{i}] = {x!r} is not a finite number in [{lo}, {hi}]")
-        out.append(x)
+        if not lo <= x <= hi:  # exact for an int of any size; false for NaN and infinities
+            raise Invalid(f"{what}[{i}] = {str(x)[:40]} is not a finite number in [{lo}, {hi}]")
+        out.append(float(x))
     return out
 
 

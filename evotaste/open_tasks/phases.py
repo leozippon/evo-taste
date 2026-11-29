@@ -623,24 +623,38 @@ def run(fam: Family, source: str, instance: dict, seed: int, limit_s: float, mem
         return Outcome("undecided", None, None, None)
     if r.timed_out or r.returncode in (CPU_EXHAUSTED, KILLED) or r.cpu_s > limit_s:
         return Outcome("late", None, None, None)
-    trace = None
-    for line in reversed(r.stderr.splitlines()):
-        if line.startswith(MARK):
-            try:
-                trace = json.loads(line[len(MARK):])
-            except ValueError:
-                pass
-            break
-    try:
-        out = json.loads(r.stdout) if r.returncode == 0 else {}
-    except ValueError:
-        out = {}
-    if not out.get("ok"):
+    trace = next((_trace(line[len(MARK):]) for line in reversed(r.stderr.splitlines()) if line.startswith(MARK)),
+                 None)
+    try:  # untrusted, as in harness.run_once
+        out = json.loads(r.stdout) if r.returncode == 0 else {"ok": False}
+        if not out["ok"]:
+            return Outcome("crash", None, None, trace)
+        answer = out["answer"]
+    except (ValueError, TypeError, KeyError, RecursionError):
         return Outcome("crash", None, None, trace)
     try:
-        return Outcome("ok", out["answer"], fam.value(instance, out["answer"]), trace)
+        return Outcome("ok", answer, fam.value(instance, answer), trace)
     except Invalid:
-        return Outcome("invalid", out["answer"], None, trace)
+        return Outcome("invalid", answer, None, trace)
+
+
+def _trace(text: str) -> dict | None:
+    """The trace the appended code wrote, or None when it is not of the shape that code writes (the program's own
+    output can imitate it)."""
+    try:
+        t = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    number = (int, float, type(None))
+    if type(t) is dict and set(t) == {"events", "returned"} and type(t["returned"]) is int \
+            and type(t["events"]) is list and all(
+                type(e) is list and len(e) == 2 and type(e[0]) is int and type(e[1]) is list
+                and all(type(v) in (str, type(None)) for v in e[1]) for e in t["events"]):
+        return t
+    if type(t) is dict and set(t) == {"calls", "first", "best"} and type(t["calls"]) is int \
+            and type(t["first"]) in number and type(t["best"]) in number and (t["calls"] == 0) == (t["first"] is None):
+        return t
+    return None
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -718,7 +732,10 @@ def observe(fam: Family, reading: Reading, instance: dict, anchors, out: Outcome
                            and not s.adds], "cut": [s.line for s in reading.statements if s.candidate and s.keeps_best]}
 
     def answer(values):
-        return None if values[column] is None else json.loads(values[column])
+        try:
+            return None if values[column] is None else json.loads(values[column])
+        except (IndexError, ValueError, RecursionError):  # a trace imitated by the program's own output
+            return None
 
     points, count = [], {}
     for line, values in trace["events"]:

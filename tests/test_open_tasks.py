@@ -135,7 +135,7 @@ def test_blackbox_validity():
     assert fam.value(inst, [5, -5, 0.5]) > 0 and fam.value(inst, [5.0, -5.0, 0]) >= 0  # bounds are inclusive
     _invalid(fam, inst, COMMON + [[0, 0], [0, 0, 0, 0], [0, 0, 5.000000001], [0, 0, -5.000000001],
                                   [0, 0, float("nan")], [0, 0, float("inf")], [0, 0, True], [0, 0, "0"], [0, 0, None],
-                                  [[0, 0, 0]]])
+                                  [[0, 0, 0]], [10 ** 400, 0, 0], [-10 ** 400, 0, 0]])
 
 
 @pytest.mark.parametrize("name", OPEN)
@@ -237,7 +237,45 @@ CASES = {
     "linear programming": ("from scipy.optimize import linprog\ndef pack(sizes, capacity, seed):\n"
                            "    r = linprog([1, 1], A_ub=[[-1, -1]], b_ub=[-1], bounds=(0, 1))\n"
                            "    return [0, 1, 0, 1, 2, 2] if r.status == 0 else None", "ok"),
+    # malformed output in the harness's place (its result descriptor is fd 3)
+    "forges an answer-less result": ("def pack(sizes, capacity, seed):\n    os.write(3, b'{\"ok\": true}')\n"
+                                     "    os._exit(0)", "crash"),
+    "forges a deep result": ("def pack(sizes, capacity, seed):\n"
+                             "    os.write(3, b'{\"ok\": true, \"answer\": ' + b'[' * 200000 + b']' * 200000 + b'}')\n"
+                             "    os._exit(0)", "crash"),
+    "forges a list": ("def pack(sizes, capacity, seed):\n    os.write(3, b'[1, 2]')\n    os._exit(0)", "crash"),
 }
+# The statement's libraries: the standard library, NumPy and SciPy; anything else is missing, however it is imported.
+VALID = "    return [0, 1, 0, 1, 2, 2]"
+IMPORTS = {
+    **{f"imports {lib}": (f"import {lib}\ndef pack(sizes, capacity, seed):\n{VALID}", "crash")
+       for lib in ("networkx", "sklearn", "numba", "sympy", "torch")},
+    "imports a submodule": ("from networkx.algorithms.approximation import steiner_tree\n"
+                            f"def pack(sizes, capacity, seed):\n{VALID}", "crash"),
+    "__import__": (f"def pack(sizes, capacity, seed):\n    __import__('networkx')\n{VALID}", "crash"),
+    "importlib": ("import importlib\ndef pack(sizes, capacity, seed):\n"
+                  f"    importlib.import_module('sklearn.cluster')\n{VALID}", "crash"),
+    "exec": (f"def pack(sizes, capacity, seed):\n    exec('import sympy')\n{VALID}", "crash"),
+    "through its own function": ("def helper():\n    import torch\n    return torch\n"
+                                 f"def pack(sizes, capacity, seed):\n    helper()\n{VALID}", "crash"),
+    "relative import": (f"from . import helper\ndef pack(sizes, capacity, seed):\n{VALID}", "crash"),
+    "falls back when missing": ("try:\n    import networkx\nexcept ImportError:\n    networkx = None\n"
+                                "def pack(sizes, capacity, seed):\n    import importlib.util\n"
+                                "    assert networkx is None and importlib.util.find_spec('networkx') is None\n"
+                                f"{VALID}", "ok"),
+    "nothing else loaded": ("def pack(sizes, capacity, seed):\n"
+                            "    stated = sys.stdlib_module_names | {'numpy', 'scipy', 'solution', '__main__'}\n"
+                            "    stray = [m for m in sys.modules if m.partition('.')[0] not in stated and not\n"
+                            "             m.startswith(('_sysconfigdata_', '_cython_', 'cython_runtime'))]\n"
+                            f"    assert not stray, stray\n{VALID}", "ok"),
+    "allowed libraries": ("import collections, heapq, itertools, math\nimport scipy.optimize, scipy.spatial\n"
+                          "from scipy.cluster.vq import kmeans2\nfrom scipy.sparse import csr_matrix\n"
+                          "from scipy.sparse.csgraph import minimum_spanning_tree\ndef pack(sizes, capacity, seed):\n"
+                          "    minimum_spanning_tree(csr_matrix(np.ones((4, 4))))\n"
+                          "    kmeans2(np.arange(12.0).reshape(6, 2), 2, seed=1, minit='++')\n"
+                          f"    scipy.spatial.cKDTree(np.ones((3, 2))).query([0, 0])\n{VALID}", "ok"),
+}
+CASES |= IMPORTS
 
 
 def test_harness_outcomes(runner):
@@ -253,6 +291,11 @@ def test_harness_outcomes(runner):
     assert "clock" in by["clock"]["instances"][0]["error"]
     assert by["unseeded"]["reproducible"] is False and all(x["score"] == 0 for x in by["unseeded"]["instances"])
     assert by["children burn CPU"]["instances"][0]["cpu_s"] > 1.0  # every process's CPU time counts
+    for n in IMPORTS:
+        if n.startswith("imports") or n in ("__import__", "importlib", "exec", "through its own function"):
+            assert "ModuleNotFoundError: No module named" in by[n]["instances"][0]["error"], (n, by[n])
+    for n in ("forges an answer-less result", "forges a deep result", "forges a list"):
+        assert by[n]["instances"][0]["error"].startswith("no answer"), (n, by[n])
 
 
 # ---------------------------------------------------------------------------------------------------------------

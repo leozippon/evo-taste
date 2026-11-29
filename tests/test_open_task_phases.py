@@ -329,12 +329,15 @@ def readings():
     jobs = [(family(fam), problems[fam], program, None) for fam, program, *_ in CASES.values()]
     # records whose program does not reproduce the census's value, with and without improvement-shaped code
     jobs += [(family("makespan"), problems["makespan"], LPT.format(tail=tail), [-1.0]) for tail in (SWAPS, "")]
+    # and one that writes malformed output in the harness's place
+    jobs.append((family("makespan"), problems["makespan"],
+                 "import os\n" + LPT.format(tail="    os.write(3, b'{\"ok\": true}')\n    os._exit(0)"), None))
     instrument = phases.Instrument(8, 2.0, 1024)
     try:
         out = instrument.measure(jobs)
     finally:
         instrument.close()
-    return dict(zip([*CASES, "unreproduced", "unreproduced construction"], out))
+    return dict(zip([*CASES, "unreproduced", "unreproduced construction", "forged"], out))
 
 
 @pytest.mark.parametrize("name", list(CASES))
@@ -350,6 +353,16 @@ def test_a_record_that_does_not_reproduce_is_unknown(readings):
         r = readings[name]
         assert (r["phase"], r["effect"]) == (phase, "unknown"), name
         assert r["instances"][0]["reason"].startswith("not reproduced")
+
+
+def test_malformed_output_and_traces_are_unknown_not_errors(readings):
+    r = readings["forged"]
+    assert r["effect"] == "unknown" and r["instances"][0]["reason"] == "not reproduced (crash)"
+    assert phases._trace('{"events": [[3, ["[1]", null]]], "returned": 9}') is not None
+    assert phases._trace('{"calls": 2, "first": 1.5, "best": 0.5}') is not None
+    for bad in ("[" * 100000, "x", '{"events": 1, "returned": 2}', '{"events": [[3, [1]]], "returned": 9}',
+                '{"calls": 2, "first": null, "best": null}', '{"calls": 1, "first": 1, "best": 1, "x": 0}'):
+        assert phases._trace(bad) is None, bad
 
 
 def test_measured_instances_carry_the_construction_score(readings):

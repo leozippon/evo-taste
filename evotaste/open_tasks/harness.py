@@ -1,12 +1,14 @@
 """Running a program on hidden instances in the sandbox and scoring what it returns.
 
 Each instance is one sandbox run (`evotaste.verify.run_python`, the code verifier's runner, used as it is): a fresh
-interpreter runs HARNESS as main.py, which reads the instance, blocks the clock for the program's own code, imports the
-program (solution.py), seeds the global generators of `random` and `numpy.random`, calls the function and writes its
-return value as JSON to the real standard output (the program's own output goes to standard error). Nothing of the
-program runs in the host's interpreter; the host only reads the JSON value and checks it against its own copy of the
-instance, so a program that changes its arguments changes nothing the scorer reads. The harness also makes SciPy's
-HiGHS solvers single-threaded (their default thread pool exceeds the sandbox's task limit and aborts).
+interpreter runs HARNESS as main.py, which reads the instance, blocks the clock for the program's own code, lets nothing
+but the standard library, NumPy and SciPy be imported (the statement's libraries), imports the program (solution.py),
+seeds the global generators of `random` and `numpy.random`, calls the function and writes its return value as JSON to
+the real standard output (the program's own output goes to standard error). Nothing of the program runs in the host's
+interpreter; the host only reads the JSON value and checks it against its own copy of the instance, so a program that
+changes its arguments changes nothing the scorer reads, and malformed output written in the harness's place is a crash.
+The harness also makes SciPy's HiGHS solvers single-threaded (their default thread pool exceeds the sandbox's
+task limit and aborts).
 
 Time is CPU time, as in the code verifier: the run's CPU-time limit is the instance's limit (the kernel stops the
 process there), and a run whose processes together used more is late too. The wall clock only stops programs that
@@ -91,7 +93,33 @@ class _OneThreadHighs:
         return spec
 
 
-sys.meta_path.insert(0, _OneThreadHighs())
+_STATED = sys.stdlib_module_names | {"numpy", "scipy", "solution"}
+
+
+def _stated(name):
+    top = name.partition(".")[0]
+    return (top in _STATED or top.startswith("_sysconfigdata_")  # the standard library's generated build settings
+            or top == "cython_runtime" or top.startswith("_cython_"))  # what NumPy's and SciPy's compiled code shares
+
+
+class _StatedOnly:
+    """The statement's libraries only: wraps an import finder so that it finds nothing outside the standard library,
+    NumPy and SciPy, whoever asks (the program, directly or through its own code, finds such a module missing, as an
+    ordinary import error; NumPy's and SciPy's optional imports of other packages fail as if those were absent)."""
+    def __init__(self, finder):
+        self._finder = finder
+
+    def find_spec(self, name, path=None, target=None):
+        return self._finder.find_spec(name, path, target) if _stated(name) else None
+
+    def __getattr__(self, attr):
+        return getattr(self._finder, attr)
+
+
+sys.meta_path[:] = [_StatedOnly(_f) for _f in sys.meta_path]
+for _name in [_m for _m in sys.modules if not _stated(_m) and _m != "__main__"]:
+    del sys.modules[_name]  # loaded at start-up by the environment's .pth files
+sys.meta_path.insert(0, _OneThreadHighs())  # after the wrapping: it finds one SciPy module, through the others
 
 
 def _plain(o):
@@ -176,16 +204,15 @@ def run_once(fam: Family, program: str, instance: dict, seed: int, limit_s: floa
         return Run("late", None, None, r.cpu_s, f"used {r.cpu_s:.2f} s of CPU time")
     if r.returncode != 0:
         return Run("crash", None, None, r.cpu_s, f"exit status {r.returncode}: {_short(r.stderr)}")
-    try:
+    try:  # the output is untrusted: the program may have ended the process or written over the harness's output
         out = json.loads(r.stdout)
-        ok = out["ok"]
-    except (ValueError, TypeError, KeyError):
+        if not out["ok"]:
+            return Run("crash", None, None, r.cpu_s, str(out.get("error"))[:ERROR_CHARS])
+        answer = out["answer"]
+        canonical = json.dumps(answer, sort_keys=True)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return Run("crash", None, None, r.cpu_s, "no answer: the program ended the process or wrote over the "
                    "harness's output")
-    if not ok:
-        return Run("crash", None, None, r.cpu_s, str(out.get("error"))[:ERROR_CHARS])
-    answer = out["answer"]
-    canonical = json.dumps(answer, sort_keys=True)
     try:
         value = fam.value(instance, answer)
     except Invalid as e:
