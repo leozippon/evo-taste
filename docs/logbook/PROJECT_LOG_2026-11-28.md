@@ -218,3 +218,27 @@ So within this design a second method does not solve what the default method fai
 - The premise that a larger model holds several ways of solving a problem among which a lineage could settle is not borne out for what a model does of its own accord. At 1.7B, 4B and 27B alike, two correct attempts at one problem use a different method about once in fifty, and two models sixteen-fold apart in size use the same method more than nine times in ten. In these task families the method belongs to the problem.
 - What grows with size is latent: the 27B can produce another correct method on request for about a quarter of problems, and for half of the code problems. Training on one's own attempts never sees this variation, because the attempts do not contain it.
 - This explains, without appeal to model size, why every amplification rule on the 1.7B amplified manner: manner is what varies between a model's attempts.
+
+### Reader check of the judge
+
+Five independent readers labelled the 160 pairs of the reader sample by hand (stratified by kind of pair, subject model, domain and judge verdict; 40 pairs labelled twice). Labels and per-pair notes: `results/method/method-2/reader-labels/`.
+
+| Judge's verdict | Pairs | Readers: same | Variant | Different |
+|---|---|---|---|---|
+| Same | 55 | 55 | 0 | 0 |
+| Variant | 53 | 27 | 23 | 3 |
+| Different | 52 | 17 | 15 | 20 |
+
+- Two readers agree with each other on 88% of the 40 doubly labelled pairs (kappa 0.77), and on 95% for different against not different.
+- Judge and readers agree on 61% (kappa 0.42; code 0.61, math 0.39, logic 0.21). The disagreement runs one way: the judge never calls a difference the readers see "same", and calls "different" what readers confirm in 38% of cases (39% for spontaneous pairs, 36% for requested, 44% across models). Also with the revised definitions, the judge is generous.
+- The readers' common observation: a solution that announces "a genuinely different method" usually carries out the same computation, re-presented; the judge takes the announcement at its word more often than a reader does.
+- Derive flags: judge and readers agree on 306 of 320 solutions; the judge flags 10 that readers accept and misses 4.
+
+The judge's figures above are therefore upper bounds. Weighting the judge's verdicts by how often readers confirm them (a different method in 39% of the judge's "different" and 5% of its "variant" for spontaneous pairs; 36% and 8% for requested pairs; small cells, so rough):
+
+| | 1.7B | 4B | 27B |
+|---|---|---|---|
+| Spontaneous: two correct attempts use different methods | about 1% | about 1% | about 1.5% |
+| On request: a correct alternative by a different method | about 1% | about 9% | about 13% |
+
+The conclusions stand and sharpen: of its own accord a model reuses its method about 99 times in 100 at every size, and on request the 27B produces a really different correct method for something between an eighth (readers) and a quarter (judge) of problems.
