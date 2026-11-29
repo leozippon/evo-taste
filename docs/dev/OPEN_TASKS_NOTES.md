@@ -1,6 +1,6 @@
 # Open-task notes
 
-Internal current-state notes for the open-task census, a feasibility check of tasks on which the method is a free choice with consequences, and for training on those tasks in the engine (section "In the engine"). The build specification is `docs/dev/OPEN_TASKS_SPEC.md`; the method census whose machinery it reuses is described in `docs/dev/SCALE_NOTES.md` and the sandbox in `docs/dev/VERIFY_NOTES.md`.
+Internal current-state notes for the open-task census, a feasibility check of tasks on which the method is a free choice with consequences, for training on those tasks in the engine (section "In the engine"), and for the mechanical reading of the programs' improvement phases (section "Reading method mechanically"). The build specification is `docs/dev/OPEN_TASKS_SPEC.md`; the method census whose machinery it reuses is described in `docs/dev/SCALE_NOTES.md` and the sandbox in `docs/dev/VERIFY_NOTES.md`.
 
 ## Code and commands
 
@@ -17,6 +17,9 @@ Internal current-state notes for the open-task census, a feasibility check of ta
 | `evotaste/open_tasks/selftest.py` | the self-test of the reference programs on the census's own problems |
 | `evotaste/analysis/open_tasks.py` | the report |
 | `tests/test_open_tasks.py` | split and refusal, validity attacks, score map, statements, harness behaviour in the real sandbox, pairs, analysis on fabricated records (about 4 s) |
+| `evotaste/open_tasks/phases.py` | the mechanical reading of improvement phases (section "Reading method mechanically"): the static reading, the measurement in the sandbox, the phases stage |
+| `evotaste/analysis/open_task_phases.py` | its report |
+| `tests/test_open_task_phases.py`, `tests/data/open-task-phases/` | hand-written programs of each kind and each inert pattern, the reference programs, five census programs with reader labels, all in the real sandbox (about 5 s) |
 | `configs/open-tasks-roles.yaml` | the open families' roles in training runs (five training, three selection), by a seeded draw |
 | `evotaste/open_tasks/engine.py` | open tasks in the engine: the task kind and its reward, the roles, the probe and evaluation set, the training families' parameter ranges and the generated stream |
 | `configs/run/pilot-h.yaml`, `configs/run/pilot-h-smoke.yaml` | pilot H and its smoke run |
@@ -32,9 +35,11 @@ All commands run from the repository root after `source scripts/env.sh`. Stages 
 | Pairs (no GPU) | `python -m evotaste.open_tasks.census pairs configs/open-tasks.yaml` |
 | Judge | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.open_tasks.census judge configs/open-tasks.yaml [--shard i/n]` |
 | Analysis | `python -m evotaste.analysis.open_tasks configs/open-tasks.yaml [--labels FILE ...]` |
+| Improvement phases of every valid attempt (no GPU) | `python -m evotaste.open_tasks.phases configs/open-tasks.yaml [--references]` |
+| Their report | `python -m evotaste.analysis.open_task_phases configs/open-tasks.yaml` |
 | Self-test of the training families' parameter ranges (no GPU) | `python -m evotaste.open_tasks.engine ranges [--per-family 12] [--families F,G]` |
 
-Outputs, outside git, under `results/open-tasks/<name>/`: `problems/`, `attempts/<label>/`, `pairs.jsonl.gz` and `pairs.json`, `judge/`, the reader sample (`reader-sample.jsonl`, `reader-key.jsonl`, `reader-instructions.txt`), `selftest.txt` and `selftest.json`, `analysis/`; logs under `logs/open-tasks-<name>/`.
+Outputs, outside git, under `results/open-tasks/<name>/`: `problems/`, `attempts/<label>/`, `pairs.jsonl.gz` and `pairs.json`, `judge/`, the reader sample (`reader-sample.jsonl`, `reader-key.jsonl`, `reader-instructions.txt`), `selftest.txt` and `selftest.json`, `phases/<label>/` (and `phases/references/`), `analysis/`; logs under `logs/open-tasks-<name>/`.
 
 ## Families
 
@@ -153,6 +158,55 @@ CUDA_VISIBLE_DEVICES=<g> python -m evotaste.worker run runs/pilot-h-smoke --memb
 ```
 
 Each update's deviation from the base model is `check.deviation` in the members' `history.jsonl`.
+
+## Reading method mechanically
+
+For every scored program the instrument says whether it has an improvement phase after its construction, of which kinds as far as the code tells (local search, restarts, annealing, solver; for the black box sampling and direct search), and what that phase did on the hidden instances, measured on the program as it runs. The rules are in the module's docstring; in outline:
+
+- The static reading marks the entry function's top-level statements that are improvement-shaped: a loop that, under an ordering decision, changes something the returned answer is assembled from and that existed before it (or removes from it, or adds to what an earlier loop filled); a loop keeping the better of fresh answers; an exponential acceptance; a solver call or a block that tries a solver with code after it; a call of the program's own function that does one of these.
+- Observation runs the program unchanged in the sandbox with the entry function watched through `sys.monitoring`: at the first line of each top-level statement the return expressions are evaluated (random generators saved and restored around), which gives the answer the program would have returned there. The construction ends at the last statement that changes that answer while not improvement-shaped, or while the answer is not yet valid with a score of at least 0.15 (a statement that builds the answer is construction, whatever its shape). The phase's effect is the final answer against the answer at that point.
+- Surgery is the fallback when observation cannot separate the phase (an improvement-shaped statement alters what the answer is later assembled from, or the answer came out of a solver block with a fallback): the statements that caused it and the phase after the construction become `pass`, loops keeping the best of fresh answers stop after their first round, and the rest runs in the sandbox as the construction alone. If that construction is not valid and non-degenerate, those statements were construction and the observation is read again with them counted as such.
+- For the black box the calls of f are recorded: the search worked when the point returned is strictly better than the first point evaluated.
+
+A record's effect is working (improved the answer on some instance), changed (changed it, never for the better), inert (changed nothing where the construction was below the reference), nothing to gain (the construction already reached the reference everywhere), or unknown. A record must reproduce its census value on every instance; otherwise, or when an instance cannot be measured and none shows an improvement, it is unknown. Runs get twice the census's CPU limit for the watch, which is harmless since programs cannot read the clock.
+
+**Validation.** The reference programs on every census problem: the trivial program has no phase on 64 of 64 problems, the standard one on 56 of 56 (the black box's standard program, a (1+1)-ES, is a search by design and reads working on 8 of 8), the strong one reads working on 57, nothing to gain on 5 (bin-packing problems where its construction already reaches the planted optimum) and unknown on 2. Against the readers, using one label per side of the 120-pair sample transcribed from their notes (`reader-labels/phase-labels.jsonl`, outside git: no phase, inert, live, or not settled by the notes):
+
+| Readers \ instrument | none | working | changed | inert | unknown |
+|---|---|---|---|---|---|
+| no phase (125) | 123 | 0 | 0 | 2 | 0 |
+| inert (20) | 3 | 0 | 0 | 15 | 2 |
+| live (75) | 7 | 59 | 6 | 2 | 1 |
+| not settled (20) | 8 | 3 | 0 | 9 | 0 |
+
+No side the readers called inert or without a phase is read as working. Counting working and changed as live, 203 of the 220 settled sides agree (92%) and 3 are unknown. The disagreements: four max-cut local searches from an all-zero start, which the rule counts as construction because that start is degenerate; three live phases missed (a knapsack add-and-swap search, two p-median refinements); three inert phases read as none (Steiner leaf pruning decided by equality tests, which are no ordering decision, and a dead `linprog` call); two sides without a phase by the notes and two live ones measured inert, all but one through surgery (the exception, a knapsack MILP whose fallback ran on every instance, may be right).
+
+**Census open-1** (stage run of 29 November, 2.5 minutes on 8 workers for 682 attempts and 192 reference runs). Shares of valid attempts with a phase, then of those, the effect; within-problem score is an attempt's score less the mean of the model's valid attempts at its problem (counts in brackets). Intervals and raw means are in `analysis/phases/report.txt`.
+
+| Model | Family | Valid | With a phase | Working | Changed | Inert | Unknown | Within problem: construction only / inert / working |
+|---|---|---|---|---|---|---|---|---|
+| 4B | all | 393 | 19% (74) | 74% | 12% | 5% | 8% | −0.006 (319) / −0.014 (4) / +0.092 (55) |
+| 4B | bin-packing | 46 | 0% | | | | | |
+| 4B | blackbox | 54 | 69% (37) | 100% | 0% | 0% | 0% | −0.114 (17) / – / +0.053 (37) |
+| 4B | knapsack | 59 | 0% | | | | | |
+| 4B | makespan | 63 | 0% | | | | | |
+| 4B | max-cut | 57 | 46% (26) | 42% | 35% | 4% | 19% | +0.021 (31) / +0.172 (1) / +0.200 (11) |
+| 4B | p-median | 33 | 21% (7) | 100% | 0% | 0% | 0% | −0.035 (26) / – / +0.130 (7) |
+| 4B | set-cover | 57 | 0% | | | | | |
+| 4B | steiner-tree | 24 | 17% (4) | 0% | 0% | 75% | 25% | +0.011 (20) / −0.076 (3) / – |
+| 27B | all | 289 | 53% (154) | 66% | 4% | 27% | 3% | −0.005 (135) / −0.001 (41) / +0.028 (102) |
+| 27B | bin-packing | 56 | 23% (13) | 8% | 8% | 85% | 0% | −0.005 (43) / +0.016 (11) / +0.023 (1) |
+| 27B | blackbox | 23 | 100% (23) | 78% | 0% | 22% | 0% | – / −0.136 (5) / +0.038 (18) |
+| 27B | knapsack | 32 | 53% (17) | 53% | 0% | 41% | 6% | −0.007 (15) / +0.015 (7) / −0.015 (9) |
+| 27B | makespan | 46 | 50% (23) | 30% | 13% | 52% | 4% | −0.014 (23) / +0.013 (12) / +0.081 (7) |
+| 27B | max-cut | 35 | 89% (31) | 84% | 6% | 6% | 3% | +0.026 (4) / +0.007 (2) / +0.053 (26) |
+| 27B | p-median | 33 | 88% (29) | 90% | 0% | 7% | 3% | −0.038 (4) / +0.094 (2) / +0.014 (26) |
+| 27B | set-cover | 39 | 33% (13) | 85% | 0% | 8% | 8% | −0.012 (26) / −0.001 (1) / +0.029 (11) |
+| 27B | steiner-tree | 25 | 20% (5) | 80% | 0% | 20% | 0% | +0.018 (20) / −0.006 (1) / −0.089 (4) |
+
+Unknown among valid attempts: 1.5% (4B) and 1.7% (27B). The 4B rarely writes an improvement phase outside the black box and max-cut, and when it does the phase mostly works; its changed phases are max-cut flips with the gain's sign reversed, which drive the cut to the score's floor. The 27B writes one in half its attempts and a quarter of those are inert, most often after first fit decreasing, LPT and a greedy knapsack fill, as the readers saw. Within problem, attempts with a working phase score above construction-only ones (+0.09 and +0.03), while inert phases score like no phase at all. Working phases measured on every instance raise the score from 0.26 to 0.57 (4B, 55 attempts) and from 0.50 to 0.74 (27B, 95): they mostly start from weak constructions (a random cut, the centre of the box).
+
+**Limitations.** What counts as a phase is decided by the code's shape, so a phase written without an ordering decision (Steiner leaf pruning by degree) or outside the entry function's top level, except through a call, is not seen, and such attempts count as construction only (three of 75 live sides in the reader sample). A search from a degenerate start is construction by definition. Where the first round of a restart loop, or a statement that builds the answer by calling an improving function, may itself contain improvement, only an improvement afterwards is conclusive and anything else is unknown. Surgery runs a modified program: it is sound only as far as the removed statements are separable, which the validity check on the construction alone tests but does not prove. A black-box search reads working as soon as the returned point beats the first evaluated one, which almost any search that evaluates more than one point achieves.
 
 ## Spec points settled here
 
