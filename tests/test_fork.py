@@ -196,6 +196,26 @@ def test_a_prepared_run_keeps_the_profile_it_was_made_with(source, tmp_path):
         worker.freeze(write_config(tmp_path / "x.yaml", {**base_config("y"), "model": "unknown"}))
 
 
+def test_reprofile_takes_over_limits_and_settings_only_and_records_it(source, tmp_path):
+    later = {**TINY_PROFILE, "check": {"token_mean_abs": 0.03, "seq_abs_per_token": 0.003,
+                                       "seq_abs_per_token_per_deviation": 0.025},
+             "server": {**TINY_PROFILE["server"], "kv_cache": "8G"}}
+    write_models(tmp_path, m=later)
+    worker.reprofile(source, "limits scaled with the deviation")
+    cfg = config.load(source / "config.yaml")
+    assert cfg.profile.check.seq_abs_per_token_per_deviation == 0.025 and cfg.server.kv_cache == "8G"
+    (update,) = read_json(source / "prepared.json")["profile_updates"]
+    assert update["reason"] == "limits scaled with the deviation" and sorted(update["changed"]) == ["check", "server"]
+    assert update["changed"]["check"]["old"] == TINY_PROFILE["check"] and update["changed"]["check"]["new"] == later["check"]
+    worker.freeze(write_config(tmp_path / "x.yaml", base_config("src")))  # the run is consistent with the models file again
+    worker.reprofile(source, "again")  # nothing to take over: no second record
+    assert len(read_json(source / "prepared.json")["profile_updates"]) == 1
+    write_models(tmp_path, m={**later, "path": "elsewhere"})
+    with pytest.raises(SystemExit, match=r"differs in \['path'\], which a prepared run cannot take over"):
+        worker.reprofile(source, "a different model")
+    assert config.load(source / "config.yaml").profile.path == TINY_PROFILE["path"]
+
+
 def test_prepare_records_the_current_stream_version(source, tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "check_gold", lambda tasks: None)
     monkeypatch.setattr(worker, "Sampler", lambda *args: types.SimpleNamespace(close=lambda: None))

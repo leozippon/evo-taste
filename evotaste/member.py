@@ -239,8 +239,9 @@ def check_sample(lengths: list[int], rollouts: int, min_tokens: int, min_rollout
 
 
 def _check_passes(stats: dict, limits: config.Check) -> bool:
-    return (stats["token_mean_abs"] <= limits.token_mean_abs
-            and stats["seq_abs_per_token"] <= limits.seq_abs_per_token)
+    deviation = abs(stats["deviation"])  # negative when the base model was served: its samples are unlikely to the member
+    return (stats["token_mean_abs"] <= limits.token_mean_abs + limits.token_mean_abs_per_deviation * deviation
+            and stats["seq_abs_per_token"] <= limits.seq_abs_per_token + limits.seq_abs_per_token_per_deviation * deviation)
 
 
 def retry_on_oom(policy, what: str, fn):

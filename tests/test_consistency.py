@@ -75,3 +75,48 @@ def test_clustered_near_ties_are_resolved_on_the_whole_batch(tmp_path):
     stats = check(lambda i: one_token(0, 3.0) if i % K == 0 and i < 80 else torch.zeros(LENGTH), tmp_path)
     assert stats["first_attempt"]["seq_abs_per_token"] > 0.015  # 20 planted tokens fail the 3,000-token sample
     assert stats["rollouts"] == PROMPTS * K and stats["seq_abs_per_token"] <= 0.015
+
+
+class ServedPolicy:
+    """The trainer of a member whose adapter moves every token by `deviation` from the base model, served with a gap
+    of `gap` per token (plus noise) between sampler and trainer."""
+
+    def __init__(self, sampler_lps, gap, deviation):
+        self.sampler_lps, self.gap, self.deviation = sampler_lps, gap, deviation
+
+    def logprobs(self, _weights, seqs):
+        return [torch.tensor(self.sampler_lps[s.prompt[0]], dtype=torch.float32) + self.gap[s.prompt[0]] for s in seqs]
+
+    def base_logprobs(self, seqs):
+        return [x - self.deviation for x in self.logprobs(None, seqs)]
+
+
+def served_check(tmp_path, gap, deviation, check):
+    rng = random.Random(1)
+    n = PROMPTS * K
+    seqs = [Sequence([i], [rng.randrange(1000) for _ in range(LENGTH)], 0.0) for i in range(n)]
+    sampler = [[-rng.random() for _ in range(LENGTH)] for _ in range(n)]
+    gaps = [torch.tensor([rng.gauss(0, 0.006) for _ in range(LENGTH)]) + gap for _ in range(n)]
+    cfg = config.parse({"name": "t", "model": "m", "seed": 0, "profile": {**TINY_PROFILE, "check": check},
+                        "amplification": {"rollouts": K}, "seeding": {"method": "none"},
+                        "strata": {"path": "strata.tsv", "sha256": "0" * 64}, "members": [{"id": "m0", "seed": 1}]},
+                       set())
+    run = SimpleNamespace(dir=tmp_path, cfg=cfg, policy=ServedPolicy(sampler, gaps, deviation))
+    return Member(run, Lineage("m0", "m0", 0, None, 1, status="active")).consistency_check(seqs, sampler, K)
+
+
+def test_limits_grow_with_the_member_s_deviation_but_still_catch_a_swap(tmp_path):
+    absolute = {"token_mean_abs": 0.03, "seq_abs_per_token": 0.003}
+    relative = {**absolute, "token_mean_abs_per_deviation": 0.04, "seq_abs_per_token_per_deviation": 0.02}
+    # a correctly served adapter far from the base model: a systematic gap of 1% of its deviation of 0.4 per token
+    with pytest.raises(ConsistencyError):
+        served_check(tmp_path, 0.004, 0.4, absolute)
+    stats = served_check(tmp_path, 0.004, 0.4, relative)
+    assert stats["deviation"] == pytest.approx(0.4, abs=1e-4) and stats["seq_abs_per_token"] > 0.003
+    # the base model served in its place: a gap as large as the deviation (here of either sign)
+    for deviation in (0.4, -0.4):
+        with pytest.raises(ConsistencyError):
+            served_check(tmp_path, 0.4, deviation, relative)
+    # near the base model the absolute parts alone decide, as before
+    with pytest.raises(ConsistencyError):
+        served_check(tmp_path, 0.004, 0.0, relative)

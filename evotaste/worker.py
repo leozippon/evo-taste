@@ -3,6 +3,7 @@
   python -m evotaste.worker prepare configs/run/<name>.yaml     # once per run, before any worker
   python -m evotaste.worker run runs/<name> --members m00,m01   # one process per GPU (pair); rerun to resume
   python -m evotaste.worker fork runs/<source> configs/run/<name>.yaml [--dry-run]   # reuse the source's seeded members
+  python -m evotaste.worker reprofile runs/<name> --reason "..."   # take over a later profile's limits and settings
 
 Run from the repository root with the GPUs pinned by CUDA_VISIBLE_DEVICES: `prepare` needs one; `run` needs as many
 as the model profile's `cards` (one shared by server and trainer, or two: the server on the first, the trainer on
@@ -285,6 +286,39 @@ def prepared_record(run: Run, **extra) -> dict:
     """prepared.json of a run prepared (or forked) now: it gets the current training-stream version for good."""
     return {"time": now(), "revision": revision(), "contexts": sorted(run.contexts), "stream_version": STREAM_VERSION,
             **extra}
+
+
+# -- profile updates -----------------------------------------------------------------------------------------------
+
+# What a prepared run may take over from a later profile: nothing that decides a member's weights, its samples or what a
+# record means, only the consistency limits and settings of memory and speed.
+REPROFILABLE = ("check", "server", "token_budget", "allocator")
+
+
+def reprofile(run_dir: Path, reason: str) -> None:
+    """Give a prepared run its model's current profile from configs/models.yaml, which must differ from the frozen one
+    only in REPROFILABLE keys: written into the frozen config.yaml, with the old and new values, the time, the
+    revision and the reason recorded in prepared.json (`profile_updates`). Running workers keep the profile they
+    started with until they are restarted."""
+    path = run_dir / "config.yaml"
+    data = yaml.safe_load(path.read_text())
+    old, new = data["profile"], config.profile_entry(data["model"])
+    changed = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+    others = [k for k in changed if k not in REPROFILABLE]
+    if others:
+        raise SystemExit(f"{run_dir}: the profile of {data['model']} now differs in {others}, which a prepared run "
+                         f"cannot take over (only {list(REPROFILABLE)})")
+    if not changed:
+        log.info("%s already has the current profile of %s", run_dir, data["model"])
+        return
+    config.parse({**data, "profile": new}, config.load_contexts(data["contexts"]))  # the run must stay valid
+    info = read_json(run_dir / "prepared.json")
+    info.setdefault("profile_updates", []).append({"time": now(), "revision": revision(), "reason": reason,
+                                                   "changed": {k: {"old": old.get(k), "new": new.get(k)} for k in changed}})
+    atomic_write(path, yaml.safe_dump({**data, "profile": new}, sort_keys=False).encode())
+    write_json(run_dir / "prepared.json", info)
+    log.info("%s takes over the current profile of %s: %s", run_dir, data["model"],
+             {k: info["profile_updates"][-1]["changed"][k] for k in changed})
 
 
 # -- fork ----------------------------------------------------------------------------------------------------------
@@ -620,6 +654,10 @@ def main(argv=None) -> None:
     f.add_argument("source", type=Path)
     f.add_argument("config", type=Path)
     f.add_argument("--dry-run", action="store_true", help="print what would be copied and reused, create nothing")
+    u = sub.add_parser("reprofile", help="give a prepared run its model's current profile (consistency limits, memory and "
+                                         "speed settings only), recorded in prepared.json")
+    u.add_argument("run_dir", type=Path)
+    u.add_argument("--reason", required=True, help="why, for the record")
     r = sub.add_parser("run", help="advance member slots on the visible GPU; resumes from checkpoints")
     r.add_argument("run_dir", type=Path)
     r.add_argument("--members", required=True, help="comma-separated member ids of this worker")
@@ -633,6 +671,9 @@ def main(argv=None) -> None:
     if args.cmd == "prepare":
         setup_logging(yaml.safe_load(args.config.read_text())["name"], "prepare")
         logged(prepare, args.config, args.attach, server_overrides(args))
+    elif args.cmd == "reprofile":
+        setup_logging(args.run_dir.name, "reprofile")
+        logged(reprofile, args.run_dir, args.reason)
     elif args.cmd == "fork" and args.dry_run:
         fork(args.source, args.config, True)
     elif args.cmd == "fork":

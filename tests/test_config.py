@@ -349,7 +349,9 @@ def test_model_profiles():
     with pytest.raises(ValueError, match="cannot pack completions"):
         config.parse({**data, "trainer": {"shared_prefix": True}}, CONTEXTS)
     for bad, match in (({"loader": "int4"}, "loader"), ({"server": {"kv_cache": "9G"}}, "missing"),
-                       ({"check": {"token_mean_abs": 0.0, "seq_abs_per_token": 0.01}}, "check limits"),
+                       ({"check": {"token_mean_abs": 0.0, "seq_abs_per_token": 0.01}}, "absolute limits"),
+                       ({"check": {"token_mean_abs": 0.03, "seq_abs_per_token": 0.003,
+                                   "seq_abs_per_token_per_deviation": -0.01}}, "parts per deviation"),
                        ({"cards": 3}, "cards"), ({"adapter_prefix": "model.layers"}, "adapter_prefix")):
         with pytest.raises(ValueError, match=match):
             config.parse({**data, "profile": {**TINY_PROFILE, **bad}}, CONTEXTS)

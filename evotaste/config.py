@@ -41,10 +41,14 @@ class Server:
 
 @dataclass(frozen=True)
 class Check:
-    """Limits of the policy-consistency check (member.Member.consistency_check): the per-token mean |trainer -
-    sampler| log-probability and the summed |difference| per sequence over all tokens."""
+    """Limits of the policy-consistency check (member.Member.consistency_check) on the per-token mean |trainer -
+    sampler| log-probability and the summed |difference| per sequence over all tokens: each an absolute part plus a
+    part per nat of the member's |deviation| from the base model on the same rollouts, since a correctly served
+    adapter's numerical gap grows with the size of its effect."""
     token_mean_abs: float
     seq_abs_per_token: float
+    token_mean_abs_per_deviation: float = 0.0
+    seq_abs_per_token_per_deviation: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -384,8 +388,10 @@ def check_profile(where: str, p: Profile) -> None:
     unset = [k for k, v in dataclasses.asdict(p.server).items() if v is None]
     if unset:
         raise ValueError(f"{where}: server must give every setting; missing {unset}")
-    if p.token_budget < 1 or min(p.check.token_mean_abs, p.check.seq_abs_per_token) <= 0:
-        raise ValueError(f"{where}: token_budget must be >= 1 and the check limits > 0")
+    if p.token_budget < 1 or min(p.check.token_mean_abs, p.check.seq_abs_per_token) <= 0 or min(
+            p.check.token_mean_abs_per_deviation, p.check.seq_abs_per_token_per_deviation) < 0:
+        raise ValueError(f"{where}: token_budget must be >= 1, the check's absolute limits > 0 and its parts per "
+                         "deviation >= 0")
 
 
 def profile_entry(model: str, path: str | Path = MODELS_FILE) -> dict:
