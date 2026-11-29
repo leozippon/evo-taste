@@ -1,0 +1,23 @@
+# Open-task families (docs/dev/OPEN_TASKS_SPEC.md) and their split into open and held-back families, fixed by a seeded
+# draw before any statement, generator or scorer was written. Nothing may be run on a held-back family, and every entry
+# point of evotaste/open_tasks refuses one. Never edit this file: a new split is a new file.
+#
+# The draw: names = sorted(families); held_back = sorted(random.Random(tasks.stable_seed("open-tasks-split", seed))
+# .sample(names, held)) under Python 3.12 (evotaste/open_tasks/split.py checks that this file records exactly that).
+seed: 20261129
+held: 4
+families:
+  bin-packing: pack items of given integer sizes into the fewest bins of a given capacity
+  blackbox: find a low value of a hidden function of several real variables within a limited number of evaluations
+  colouring: colour the vertices of a graph with as few colours as possible so that adjacent vertices differ
+  cvrp: routes from a depot that serve every customer's demand within the vehicle capacity, at least total distance
+  knapsack: choose items of given values and weights in several dimensions that fit every capacity, of greatest value
+  makespan: assign jobs of given durations to identical machines so that the last machine finishes as early as possible
+  max-cut: split the vertices of a weighted graph into two sides so that the edges between the sides weigh the most
+  p-median: choose p of given points as centres so that the total distance of every point to its nearest centre is least
+  set-cover: choose sets of given costs that together cover every element, at least total cost
+  steiner-tree: choose edges of a weighted graph that connect all given terminals, at least total weight
+  strip-packing: place rectangles without rotation or overlap in a strip of given width, using the least height
+  tsp: the shortest closed tour through given points in the plane
+open: [bin-packing, blackbox, knapsack, makespan, max-cut, p-median, set-cover, steiner-tree]
+held_back: [colouring, cvrp, strip-packing, tsp]
