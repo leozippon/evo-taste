@@ -10,7 +10,7 @@ open_tasks: {problems: results/open-tasks/open-1/problems/chunk-00000.jsonl.gz, 
 seeding: {method: none}
 amplification:
   steps: 30
-  prompts: 24
+  prompts: 20  # four per family at every step; 24 would take about 13.3 h on the two pairs, 20 about 11.2 h
   rollouts: 4
   max_tokens: 4096
   lr: 1.5e-4  # pilot G (27B): 1e-4 gentle, 3e-4 took off after ten steps
