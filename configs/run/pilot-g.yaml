@@ -25,12 +25,14 @@ members:
   - {id: g2, seed: 302}
   - {id: g3, seed: 303}
   - {id: g4, seed: 304}
-  # phase 2: clones of each lineage at step 12, to step 24
-  # - {id: g1-pln, seed: 311, parent: {member: g1, step: 12}, overrides: {amplification: {steps: 24}}}
-  # - {id: g1-own, seed: 321, parent: {member: g1, step: 12}, overrides: {amplification: {steps: 24, taste: {strength: 0.25}}}}
-  # - {id: g2-pln, seed: 312, parent: {member: g2, step: 12}, overrides: {amplification: {steps: 24}}}
-  # - {id: g2-own, seed: 322, parent: {member: g2, step: 12}, overrides: {amplification: {steps: 24, taste: {strength: 0.25}}}}
-  # - {id: g3-pln, seed: 313, parent: {member: g3, step: 12}, overrides: {amplification: {steps: 24}}}
-  # - {id: g3-own, seed: 323, parent: {member: g3, step: 12}, overrides: {amplification: {steps: 24, taste: {strength: 0.25}}}}
-  # - {id: g4-pln, seed: 314, parent: {member: g4, step: 12}, overrides: {amplification: {steps: 24}}}
-  # - {id: g4-own, seed: 324, parent: {member: g4, step: 12}, overrides: {amplification: {steps: 24, taste: {strength: 0.25}}}}
+  # phase 2: clones of each lineage at step 12, to step 24, both arms at lr 1e-4: the parents' deviation was
+  # accelerating over steps 10-12 at 3e-4 (0.13-0.35 nats per token at step 12), so the arms are compared at the
+  # gentler rate
+  - {id: g1-pln, seed: 311, parent: {member: g1, step: 12}, overrides: {amplification: {steps: 24, lr: 1.0e-4}}}
+  - {id: g1-own, seed: 321, parent: {member: g1, step: 12}, overrides: {amplification: {steps: 24, lr: 1.0e-4, taste: {strength: 0.25}}}}
+  - {id: g2-pln, seed: 312, parent: {member: g2, step: 12}, overrides: {amplification: {steps: 24, lr: 1.0e-4}}}
+  - {id: g2-own, seed: 322, parent: {member: g2, step: 12}, overrides: {amplification: {steps: 24, lr: 1.0e-4, taste: {strength: 0.25}}}}
+  - {id: g3-pln, seed: 313, parent: {member: g3, step: 12}, overrides: {amplification: {steps: 24, lr: 1.0e-4}}}
+  - {id: g3-own, seed: 323, parent: {member: g3, step: 12}, overrides: {amplification: {steps: 24, lr: 1.0e-4, taste: {strength: 0.25}}}}
+  - {id: g4-pln, seed: 314, parent: {member: g4, step: 12}, overrides: {amplification: {steps: 24, lr: 1.0e-4}}}
+  - {id: g4-own, seed: 324, parent: {member: g4, step: 12}, overrides: {amplification: {steps: 24, lr: 1.0e-4, taste: {strength: 0.25}}}}
