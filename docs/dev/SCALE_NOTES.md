@@ -230,11 +230,11 @@ Phase 1 runs on GPUs 1 and 5 under the supervisor (`logs/pilot-g/`: `lists` `g1,
 ```
 # uncomment the eight clone lines at the end of configs/run/pilot-g.yaml, then (no GPU needed):
 python -m evotaste.worker prepare configs/run/pilot-g.yaml
-printf 'g1-pln,g1-own,g2-pln,g2-own
-g3-pln,g3-own,g4-pln,g4-own
-' > logs/pilot-g/lists
+printf 'g1-pln,g1-own,g2-pln,g2-own\ng3-pln,g3-own,g4-pln,g4-own\n' > logs/pilot-g/lists
 echo '1,5 2,7' > logs/pilot-g/gpus        # the running supervisor starts both workers on its next pass
 ```
+
+**Incident, 29 November: the consistency limit stopped `g1-pln`.** The worker of `g1-pln, g1-own, g2-pln, g2-own` (GPUs 1 and 5) died at 01:57 and again at 02:09 with `ConsistencyError` at `g1-pln`'s step 13: on all 96 rollouts the summed gap was 0.0032 and 0.0037 against the 27B's limit of 0.003, at a deviation of 0.41 (the per-token gap, 0.017, was within its limit), and the supervisor restarted it each time. The restart served the adapter afresh from the step-13 checkpoint, so a stale version from the overlapped pipeline was excluded; the list was taken out of `lists` and the worker stopped (its members committed at step 13). On the idle pair, five adapters were served as a worker publishes them and scored on 48 rollouts each (`logs/wp-s/diag_gap.py`): `g2`@12, `g4`@12, `g1`@12, `g1-own`@13 and `g1-pln`@13 at deviations 0.106, 0.155, 0.373, 0.366 and 0.406 gapped by 0.00091, 0.00113, 0.00253, 0.00245 and 0.00295 summed (0.68–0.86% of the deviation, the ratio not rising with it) and 0.011–0.015 per token, mostly as a positive bias of the sampler on its own samples (0.5–0.9% of each rollout's deviation), the same in both arms and the parent; serving the base model in place of an adapter had given 1.1–1.4 times the deviation. The limits now grow with the deviation, 0.03 + 0.04 d per token and 0.003 + 0.025 d summed (`docs/dev/ENGINE_NOTES.md`; commit 7017a3f), and `worker reprofile runs/pilot-g` wrote them into the frozen config at 02:35, recorded with the old values and the reason in `runs/pilot-g/prepared.json`; nothing else of the run changed. Touching `logs/pilot-g/upgrade-after` had the supervisor restart the `g3`/`g4` worker (GPUs 2 and 7) at its next checkpoint on the new limits, and the restored list restarted the other worker at 02:36.
 
 ### Known limitations
 
