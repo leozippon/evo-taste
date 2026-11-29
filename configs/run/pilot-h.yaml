@@ -1,5 +1,5 @@
 # Pilot H (docs/dev/OPEN_TASKS_SPEC.md, WP-O2; design docs/design/open-tasks.md): the first training on open tasks.
-# Six unseeded lineages of the 4B train on problems generated from the five training families' parameter ranges, all
+# Eight unseeded lineages of the 4B train on problems generated from the five training families' parameter ranges, all
 # members on the same problems at a step; probes are the census's 64 problems (40 of training families at settings never
 # trained on, 24 of the three selection families), one sample each. Clones from step 20 are added after it has been
 # looked at. Not to be started before the coordinator says so; the first five steps' deviation decides the learning rate.
@@ -27,3 +27,5 @@ members:
   - {id: h4, seed: 404}
   - {id: h5, seed: 405}
   - {id: h6, seed: 406}
+  - {id: h7, seed: 407}
+  - {id: h8, seed: 408}
