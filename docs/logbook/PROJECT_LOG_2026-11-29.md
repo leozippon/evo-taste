@@ -20,6 +20,8 @@ The last inference-only measurement of the method census (`evotaste/approaches.p
 - Really different correct solutions to one problem can be had from the 27B for about half of the code problems by the judge's count, perhaps a quarter by a reader's, and for few math and logic problems (14% and 11% by the judge, a third of that by a reader).
 - Without a solution shown, 70% of the 27B's guided solutions read as ordinary answers, against 19% of its alternatives in the smoke run.
 
+Reader check of this stage (three readers, 120 pairs; labels in `results/method/method-2/approaches/reader-labels/`): judge and readers agree on 71% (kappa 0.56; code 0.75, logic 0.54, math 0.38). As before the judge is the generous one: its "same" is confirmed in 39 of 40 pairs, its "different" in 22 of 40 (64% in code, about half in math and logic, 5 of 13 for the 27B's pairs). Scaled accordingly, the 27B reaches two really different correct solutions on roughly an eighth of problems: about a third of the code problems and 6 to 7% of the math and logic problems. The readers again note that an announced approach is often not the one carried out, and that in code most differences are implementation variants of one algorithm.
+
 Together with the method census and the rescue census, the inference-side picture at three sizes is complete:
 
 1. Of its own accord a model solves a problem the same way each time: two correct attempts differ in method in 1 to 3% of cases at 1.7B, 4B and 27B alike.
@@ -33,3 +35,21 @@ For the thesis this means that training on a model's own attempts has no variati
 ## Pilot G, phase 1
 
 The four parents reached step 12 between 00:30 and 01:30. The base model's evaluation for the method comparison (`g24base`, 941 selection items, two samples) was started on GPUs 2 and 7 at 00:44, in the gap before phase 2.
+
+Phase 1 in figures (unseeded 27B lineages, centred rule, 24 × 4, learning rate 3e-4, 12 steps):
+
+| Lineage | Probe accuracy, step 0 → 12 | Probe answers cut off, 0 → 12 | Deviation at step 6 / 9 / 12 | Tokens generated per step, first → last |
+|---|---|---|---|---|
+| g1 | 0.710 → 0.715 | 7.0% → 0.8% | 0.06 / 0.05 / 0.35 | 141k → 92k |
+| g2 | 0.722 → 0.724 | 7.6% → 4.8% | 0.06 / 0.08 / 0.13 | 149k → 56k |
+| g3 | 0.716 → 0.714 | 8.4% → 0.3% | 0.05 / 0.06 / 0.16 | 136k → 38k |
+| g4 | 0.771 → 0.744 | 7.6% → 0.8% | 0.05 / 0.09 / 0.28 | 126k → 30k |
+
+- What twelve steps of plain training taught every lineage is to finish: answers shrink to between a quarter and two thirds of their length and almost none is cut off any more. Accuracy on the probe set does not move (each probe is one sample on 357 items, about ±2.4 points).
+- Deviation from the base model was steady near 0.05 to 0.09 until step 9 and then took off in three of four lineages, to 0.13 to 0.35 at step 12, more than the 1.7B reached in 90 steps. The learning rate of 3e-4 is too high beyond the first ten steps.
+
+Phase 2 was therefore started at 1e-4 for both arms: `gN-pln` (plain) and `gN-own` (taste-shaped reward toward the member's own direction, strength 0.25), each cloned from step 12 and trained to step 24. Lineages g1 and g2 started on GPUs 1 and 5 at 00:48; g3 and g4 start on GPUs 2 and 7 when the base model's evaluation there has finished.
+
+## Next direction under preparation: open tasks
+
+The census says that on problems with one correct answer there is no variation of method for training to act on, and no reward for a second method. The thesis needs tasks on which the method is a free choice with consequences. As a feasibility check, with no training and no commitment, a small set of open-ended programming tasks is being built (`docs/dev/OPEN_TASKS_SPEC.md`): problems that ask for a program, have no single correct answer and are scored by the quality of what the program returns on hidden instances (packing, routing, scheduling, covering and similar). The same instruments will then measure whether a model's own attempts at such a task differ in method, whether they differ in score, and whether the method explains the score. A third of the task families are held back from the start.
