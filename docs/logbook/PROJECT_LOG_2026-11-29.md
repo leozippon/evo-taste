@@ -120,3 +120,42 @@ The 4B rarely writes an improvement phase outside two families; the 27B writes o
 ## Open tasks in the engine
 
 The engine now has an open-task kind (`docs/dev/OPEN_TASKS_SPEC.md`, WP-O2): a graded reward (the mean instance score, zero for every failure), a generated training stream over five training families (bin packing, makespan, p-median, set cover, Steiner tree; settings drawn from ranges and never equal to a probe setting), three selection families (black-box minimisation, knapsack, maximum cut) and the census's 64 problems as the probe and evaluation set. The four held-back families stay refused. Scoring a step of 128 attempts takes about 17 seconds on one worker and 16 to 24 with four workers at once. The centred advantage keeps its scale: its mean weight per attempt is the same as on single-answer problems (0.35), but only 4% of problems give no signal, against nearly half there.
+
+## Pilot G: results
+
+All eight clones reached step 24 at 08:15 (phase 2 at learning rate 1e-4 for both arms). Evaluation tag `g24`: the base model and the eight clones on 941 selection items (one per procedural family, 40 per real-data source; 569 logic, 252 math, 120 code), one sample; shards on four cards, 08:16 to 09:20. Deviation on 120 items at step 24.
+
+Against the base model (accuracy in points; interval over items):
+
+| Member | Accuracy | Difference to base | Mean answer, tokens | Cut off |
+|---|---|---|---|---|
+| Base model | 81.7 | | 1,204 | 9.7% |
+| g1-pln / g1-own | 81.2 / 80.8 | −0.5 / −1.0 | 1,068 / 852 | 2.8% / 0.4% |
+| g2-pln / g2-own | 83.4 / 82.4 | +1.7 / +0.6 | 718 / 456 | 0.2% / 0.6% |
+| g3-pln / g3-own | 76.0 / 75.1 | −5.7 / −6.6 | 401 / 330 | 0.0% / 0.2% |
+| g4-pln / g4-own | 82.7 / 79.5 | +1.0 / −2.2 | 460 / 550 | 2.1% / 1.2% |
+| Plain arm, mean | | −0.9 (−2.5 to +0.8) | | |
+| Own-direction arm, mean | | −2.3 (−4.1 to −0.5) | | |
+
+By domain, base → plain arm → own arm: math 72.2 → 75.4 → 71.8; code 73.3 → 77.9 → 76.9; logic 87.7 → 83.8 → 83.3.
+
+Own-direction against plain, same parent (`results/pilot-g/paired/report.txt`, 920 items every member answered; interval over parents and items):
+
+| Measure | Difference | Interval | Parents agreeing |
+|---|---|---|---|
+| Accuracy | −1.2 | −2.9 to +0.8 | 3 of 4 |
+| Held-out items of training sources | −2.6 | −5.8 to +0.4 | 4 of 4 |
+| Unseen sources | −0.6 | −2.9 to +1.9 | 3 of 4 |
+| Math | −3.5 | −8.5 to +1.1 | 3 of 4 |
+| Answer length, tokens | −114 | −246 to +47 | 3 of 4 |
+| Deviation from base, nats per token | +0.061 | +0.022 to +0.104 | 4 of 4 |
+
+Reading:
+
+- Twenty-four steps of training gave the 27B no accuracy on unseen-source items: the plain arm is 0.9 points below the base model, within noise. What training changed is length: answers are two to three times shorter and almost none is cut off. In math and code, where the base model lost answers to the token limit, the plain arm gained 3 and 5 points; in logic, where it did not, the arm lost 4. One lineage (g3) shortened its answers to a third and lost 6 points in both arms.
+- The reward that favours a member's own direction did on the 27B what it did on the 1.7B, on a smaller scale over a shorter and gentler run: deviation up in all four lineages (by 0.06 nats per token, about a third), accuracy down by about a point (3 of 4 lineages, 4 of 4 on held-out items of the training sources). With four lineages this cannot reach conventional significance; the direction is the same as before and nothing suggests that a lineage's own direction pays on the larger model.
+- The method comparison of members is still being judged.
+
+## Pilot H started
+
+Open tasks, 4B, eight unseeded lineages `h1`–`h8` under the centred rule, 32 problems × 4 attempts, 40 steps, learning rate 5e-5, probes every 10 steps, step 20 clonable (`configs/run/pilot-h.yaml`). The smoke run at 2e-4 moved each member 0.014 nats per token in one update and flipped its style, one member dropping its prose and the other tripling its cut-off share, so the rate was cut fourfold. Two workers started on GPUs 1 and 5 at 10:03; the other two start on GPUs 2 and 7 when pilot G's method judge ends. A step of a two-member worker takes 11 to 12 minutes, so 40 steps take about eight hours.
