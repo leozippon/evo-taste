@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Run one final evaluation as shards spread over whatever GPUs have room, and wait for all of them.
+# Run one final evaluation as shards spread over the allowed GPUs that have room, and wait for all of them.
 #
-#   scripts/run_eval.sh runs/<name> <suite> <tag> <adapters> <per-family> <samples> <per-source> <shards>
+#   GPUS="1 2 5 7" scripts/run_eval.sh runs/<name> <suite> <tag> <adapters> <per-family> <samples> <per-source> <shards>
 #
-# An evaluation shard only needs a vLLM server (about 19 GiB with a 12 GiB KV cache), so it can share a card
-# with another job. Shards are placed one per card on cards with enough free memory that do not already host
-# one of our workers or shards; shards that find no card wait. A shard that dies is started again (records are
+# GPUS (required) lists the cards this project may use; no other card is ever taken. An evaluation shard only needs
+# a vLLM server (about 19 GiB with a 12 GiB KV cache), so it can share a card with another job. Shards are placed one
+# per allowed card with enough free memory that does not already host one of our workers or shards; shards that find
+# no card wait. A shard that dies is started again (records are
 # written at the end of a shard, so it simply redoes its part). Exits 0 when every shard has finished cleanly.
 # SERVER_ARGS replaces the shards' server overrides (default the 1.7B's sizes below; empty: the model profile's own
 # settings, as the 27B needs, with NEED_FREE_MIB=42000). Run from the repository root after `source scripts/env.sh`.
 set -uo pipefail
 
 run=$1 suite=$2 tag=$3 adapters=$4 per_family=$5 samples=$6 per_source=$7 shards=$8
+allowed=${GPUS:?set GPUS to the cards this project may use, e.g. GPUS=\"1 2 5 7\"}
+allowed=" ${allowed//,/ } "
 name=$(basename "$run")
 dir="logs/$name"
 log="$dir/eval-$suite-$tag.log"
@@ -31,6 +34,7 @@ busy_gpus() {  # cards hosting one of our workers or evaluation shards
 pick_gpu() {
   local busy; busy=" $(busy_gpus | tr ',\n' '  ') "  # a two-card worker holds both its cards
   nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits | while IFS=', ' read -r g free; do
+    case "$allowed" in *" $g "*) ;; *) continue ;; esac  # not one of this project's cards
     case "$busy" in *" $g "*) continue ;; esac
     if [ "$free" -ge "$need_free_mib" ]; then echo "$g"; return; fi
   done

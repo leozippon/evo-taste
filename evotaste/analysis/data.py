@@ -42,7 +42,9 @@ class Contexts:
             for c, v in data[section].items():
                 theme[c] = v["theme"]
                 level[c] = "reference" if v["theme"] == "reference" else name
-        return cls(level, theme, tuple(data["jargon"]))
+        # the jargon list is of the stances' and tactics' words: a placebo-only file (pilot G) has none to list
+        jargon = data["jargon"] if data["stances"] or data["tactics"] else data.get("jargon", [])
+        return cls(level, theme, tuple(jargon))
 
     @property
     def names(self) -> list[str]:
