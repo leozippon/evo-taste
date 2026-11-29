@@ -43,6 +43,7 @@ A run config is YAML; unknown keys, missing required keys and wrongly typed valu
 | `seed` | required | seed of the training stream and the seeding prompts (probe and evaluation sets do not depend on it) |
 | `suites`, `contexts` | `configs/suites-r2.yaml`, `configs/contexts.yaml` | copied at prepare time |
 | `strata.path`, `strata.sha256` | none | the census strata table and its pinned SHA-256; required once any member has amplification steps; checked and copied at prepare time |
+| `stream` | none | `{sweet, frontier, mastered}`: the training batch's shares by stratum, in place of the stream's own domain and stratum mix; within a stratum, sources as the strata table has them (`docs/dev/ENV_NOTES.md`) |
 | `server.kv_cache` | profile's (1.7B: `20G`) | vLLM `--kv-cache-memory-bytes` |
 | `server.gpu_memory_utilization` | profile's (1.7B: 0.65) | with a fixed KV budget only vLLM's startup check (free memory ≥ fraction × card) |
 | `server.max_num_seqs`, `server.max_num_batched_tokens` | profile's (1.7B: 512, 8192) | vLLM scheduler limits |

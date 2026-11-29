@@ -177,6 +177,33 @@ def test_stream_is_deterministic_in_seed_and_step(fake):
         Streams(fake, 7, version=NOW).train_batch(0, 64)
 
 
+def test_a_run_s_own_mix_takes_sources_as_available(fake):
+    """With a run's stratum shares every batch follows them to within a prompt, and within a stratum each source gets
+    its pool's share of the stratum's items: small or missing pools are neither inflated nor refused."""
+    sizes = lambda src: {"sweet": 3 if src == "proofwriter" else 40, "frontier": 0 if src == "kodcode" else 12,
+                         "mastered": 90}
+    small = FakeSuites(sizes)
+    mix = {"sweet": 0.55, "frontier": 0.2, "mastered": 0.25}
+    s, steps, n = Streams(small, 5, strata=small.strata, version=NOW, mix=mix), 24, 24
+    batches = [s.train_batch(t, n) for t in range(steps)]
+    for b in batches:
+        strata = collections.Counter(t.stratum for t in b)
+        assert all(abs(strata[st] - share * n) < 1 for st, share in mix.items()), strata
+    cells = collections.Counter((t.family, t.stratum) for b in batches for t in b)
+    for stratum, share in mix.items():
+        total = sum(sizes(src)[stratum] for src in small.train)
+        for src in small.train:
+            target = share * n * steps * sizes(src)[stratum] / total
+            assert abs(cells[(src, stratum)] - target) <= 2, (src, stratum, cells[(src, stratum)], target)
+    assert cells[("kodcode", "frontier")] == 0 and cells[("proofwriter", "sweet")] > 0
+    assert [t.uid for t in batches[3]] == [t.uid for t in Streams(small, 5, strata=small.strata, version=NOW,
+                                                                  mix=mix).train_batch(3, n)]
+    with pytest.raises(ValueError, match="summing to 1"):
+        Streams(small, 5, strata=small.strata, version=NOW, mix={**mix, "sweet": 0.5})
+    with pytest.raises(ValueError, match="sweet-spot items; the stream cannot follow"):  # its own mix refuses them
+        Streams(small, 5, strata=small.strata, version=NOW).train_batch(0, n)
+
+
 def test_stream_obeys_the_mix(fake):
     s, steps, n = Streams(fake, 3, strata=fake.strata, version=NOW), 30, 64
     batches = [s.train_batch(t, n) for t in range(steps)]

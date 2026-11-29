@@ -731,14 +731,21 @@ class _Mix:
 class Streams:
     """Training stream, seeding prompts and probe set of one run. The stream needs the census strata (uid ->
     stratum, `load_strata`); probes and seeding prompts do not. `version` is the stream version the run was prepared
-    with (STREAM_VERSION), which a run keeps for its whole life, clones added later included."""
+    with (STREAM_VERSION), which a run keeps for its whole life, clones added later included. `mix`, stratum ->
+    share of a batch, replaces the stream's own mix (DOMAIN_MIX, and STRATUM_MIX within each source): every batch then
+    follows these stratum shares, and within a stratum each training source's pool receives a share in proportion to
+    its size, so that domains and sources are taken as the strata table has them."""
 
-    def __init__(self, suites: Suites, run_seed: int, *, strata: dict[str, str] | None = None, version: int):
+    def __init__(self, suites: Suites, run_seed: int, *, strata: dict[str, str] | None = None, version: int,
+                 mix: dict[str, float] | None = None):
         from evotaste import sources
 
         if version not in STREAM_VERSIONS:
             raise ValueError(f"unknown stream version {version!r} (known: {STREAM_VERSIONS})")
-        self.suites, self.run_seed, self.strata, self.version = suites, run_seed, strata, version
+        if mix is not None and (set(mix) != set(STRATUM_MIX) or min(mix.values()) < 0
+                                or sum(Fraction(str(x)) for x in mix.values()) != 1):
+            raise ValueError(f"a stream mix gives each of {sorted(STRATUM_MIX)} a share >= 0, summing to 1: {mix}")
+        self.suites, self.run_seed, self.strata, self.version, self.mix = suites, run_seed, strata, version, mix
         self.domain = {s: sources.SOURCES[s].domain for s in suites.train}
         self._train: _Mix | None = None
         self._seed: dict[tuple, _Mix] = {}
@@ -756,6 +763,9 @@ class Streams:
         stray = sum(u not in train_uids for u in self.strata)
         if stray:  # a count only: a stray uid could be a vault uid
             raise ValueError(f"the strata table names {stray} items outside the training part")
+        if self.mix is not None:
+            self._train = _Mix(f"train/{self.run_seed}", self._mix_cells(), self.version)
+            return self._train
         cells = []
         for domain, share in DOMAIN_MIX.items():
             srcs = [s for s in self.suites.train if self.domain[s] == domain]
@@ -775,6 +785,23 @@ class Streams:
                            [dataclasses.replace(t, stratum=st) for t in pools[st]]) for st, w in weights.items()]
         self._train = _Mix(f"train/{self.run_seed}", cells, self.version)
         return self._train
+
+    def _mix_cells(self) -> list[tuple[str, str, Fraction, list[Task]]]:
+        """The cells of a run's own mix: one per training source and stratum with items, grouped by stratum, weighted
+        by the stratum's share times the pool's share of the stratum's items."""
+        pools = {(s, st): [] for s in self.suites.train for st in STRATUM_MIX}
+        for s in self.suites.train:
+            for t in self.suites.items(s, "train"):
+                if t.uid in self.strata:
+                    pools[(s, self.strata[t.uid])].append(dataclasses.replace(t, stratum=self.strata[t.uid]))
+        cells = []
+        for st, share in self.mix.items():
+            total = sum(len(pools[(s, st)]) for s in self.suites.train)
+            if share and not total:
+                raise ValueError(f"the stream's mix gives {st} items a share, but the strata table has none")
+            cells += [(f"{s}/{st}", st, Fraction(str(share)) * len(pools[(s, st)]) / total, pools[(s, st)])
+                      for s in self.suites.train if share and pools[(s, st)]]
+        return cells
 
     @functools.cached_property
     def _source_weights(self) -> dict[str, Fraction]:

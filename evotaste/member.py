@@ -292,7 +292,8 @@ class Run:
     @cached_property
     def streams(self) -> Streams:
         strata = self.cfg.strata and load_strata(self.cfg.strata.path, self.cfg.strata.sha256)
-        return Streams(self.suites, self.cfg.seed, strata=strata, version=stream_version(self.dir))
+        mix = self.cfg.stream and dataclasses.asdict(self.cfg.stream)
+        return Streams(self.suites, self.cfg.seed, strata=strata, version=stream_version(self.dir), mix=mix)
 
     @cached_property
     def base_pass_rates(self) -> dict[str, float]:

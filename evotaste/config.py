@@ -180,6 +180,15 @@ class Amplification:
 
 
 @dataclass(frozen=True)
+class StreamMix:
+    """Shares of a training batch by census stratum, in place of the stream's own mix (tasks.Streams): within a
+    stratum, sources and domains in proportion to the items the strata table has of them."""
+    sweet: float
+    frontier: float
+    mastered: float
+
+
+@dataclass(frozen=True)
 class Probes:
     every: int = 15
     max_tokens: int = 4096  # also used by `evaluate`
@@ -236,6 +245,7 @@ class RunConfig:
     suites: str = "configs/suites-r2.yaml"
     contexts: str = "configs/contexts.yaml"
     strata: Strata | None = None  # required as soon as any member has amplification steps
+    stream: StreamMix | None = None  # None: the stream's own domain and stratum mix
     # Steps at which every member keeps its checkpoint with optimizer state, so that clones can be added to the run
     # after their parents have passed them (worker prepare on the config extended by those clones).
     clonable_steps: tuple[int, ...] = ()
@@ -455,6 +465,9 @@ def parse(data: dict, context_names) -> RunConfig:
         raise ValueError("probes.every and probes.max_tokens must be >= 1")
     if cfg.strata is None and any(cfg.settings(m)[1].steps > 0 for m in cfg.members):
         raise ValueError("config.strata: the training stream needs the census strata table ({path, sha256})")
+    if cfg.stream is not None and (min(dataclasses.asdict(cfg.stream).values()) < 0
+                                   or abs(sum(dataclasses.asdict(cfg.stream).values()) - 1) > 1e-9):
+        raise ValueError("config.stream: the stratum shares must be >= 0 and sum to 1")
     return cfg
 
 
