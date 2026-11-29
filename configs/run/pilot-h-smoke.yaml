@@ -1,0 +1,21 @@
+# Smoke run of pilot H (configs/run/pilot-h.yaml; docs/dev/OPEN_TASKS_NOTES.md): two members for three steps at the
+# pilot's settings on one card, probes at steps 0 and 3. Measures a step's cost and the first updates' deviation.
+name: pilot-h-smoke
+model: Qwen/Qwen3-4B-Instruct-2507
+seed: 2027
+contexts: configs/contexts-placebo.yaml
+open_tasks: {problems: results/open-tasks/open-1/problems/chunk-00000.jsonl.gz, sha256: 66eaadfab1de54f97bb778f46f275a54dab3149e07f8d9017a8c4223fe18ef79}
+seeding: {method: none}
+amplification:
+  steps: 3
+  prompts: 32
+  rollouts: 4
+  max_tokens: 4096
+  lr: 2.0e-4
+  length: {free: 2048, slope: 0.25}
+  advantage: centered
+probes: {every: 3, max_tokens: 4096}
+culling: {enabled: false}
+members:
+  - {id: h1, seed: 401}
+  - {id: h2, seed: 402}

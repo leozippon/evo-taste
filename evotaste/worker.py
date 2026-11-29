@@ -159,9 +159,10 @@ FROZEN = ("suites", "contexts")  # files copied next to the frozen config
 
 
 def freeze(config_path: Path) -> Path:
-    """Copy the config, with its model's profile written into it, the suites, contexts and the strata table into
-    runs/<name>/ once; later calls must find them unchanged, except that clones may be appended to the member list (see
-    check_extension). The strata table must have its pinned SHA-256."""
+    """Copy the config, with its model's profile written into it, the suites, contexts, the strata table and an
+    open-task run's census problems (with their manifest) into runs/<name>/ once; later calls must find them unchanged,
+    except that clones may be appended to the member list (see check_extension). The strata table and the problems must
+    have their pinned SHA-256."""
     data = yaml.safe_load(config_path.read_text())
     if "profile" in data:
         raise SystemExit(f"{config_path}: a run config names its model; the profile comes from {config.MODELS_FILE}")
@@ -175,10 +176,17 @@ def freeze(config_path: Path) -> Path:
             raise SystemExit(f"{cfg.strata.path} does not have the pinned SHA-256 {cfg.strata.sha256}")
         sources["strata.tsv"] = Path(cfg.strata.path)
         data["strata"] = {**data["strata"], "path": str(run_dir / "strata.tsv")}
+    if cfg.open_tasks is not None:
+        problems = Path(cfg.open_tasks.problems)
+        if hashlib.sha256(problems.read_bytes()).hexdigest() != cfg.open_tasks.sha256:
+            raise SystemExit(f"{problems} does not have the pinned SHA-256 {cfg.open_tasks.sha256}")
+        sources["open-tasks/problems.jsonl.gz"] = problems
+        sources["open-tasks/manifest.json"] = problems.parent / "manifest.json"
+        data["open_tasks"] = {**data["open_tasks"], "problems": str(run_dir / "open-tasks" / "problems.jsonl.gz")}
     text = yaml.safe_dump(data, sort_keys=False)
     if (run_dir / "config.yaml").exists():
         if not all((run_dir / name).read_bytes() == src.read_bytes() for name, src in sources.items()):
-            raise SystemExit(f"{run_dir} exists with other suites, contexts or strata; use a new run name")
+            raise SystemExit(f"{run_dir} exists with other suites, contexts, strata or problems; use a new run name")
         frozen = yaml.safe_load((run_dir / "config.yaml").read_text())
         if frozen == data:
             return run_dir
@@ -200,6 +208,7 @@ def freeze(config_path: Path) -> Path:
         return run_dir
     run_dir.mkdir(parents=True)
     for name, src in sources.items():
+        (run_dir / name).parent.mkdir(exist_ok=True)
         shutil.copyfile(src, run_dir / name)
     (run_dir / "config.yaml").write_text(text)
     return run_dir
@@ -259,7 +268,13 @@ def prepare(config_path: Path, attach: str | None, server: dict | None = None) -
     run_dir = freeze(config_path)
     run = Run(run_dir)
     apply_server(run, server)
-    check_gold(run.probe_tasks)
+    if run.cfg.open_tasks is None:
+        check_gold(run.probe_tasks)
+    else:  # the problems are pinned by hash; the stream's anchors take CPU, before any card is used
+        from evotaste.open_tasks import engine
+
+        engine.build_stream(run.dir, run.cfg.seed, range(max(run.cfg.settings(m)[1].steps for m in run.cfg.members)),
+                            run.cfg.amplification.prompts, run.open_task_limits)
     todo = [c for c in [None, *run.contexts] if not base_files(run.dir, c)[1].exists()]
     if todo:
         server, url = start_server(run, attach, "prepare")
@@ -283,7 +298,12 @@ def prepare(config_path: Path, attach: str | None, server: dict | None = None) -
 
 
 def prepared_record(run: Run, **extra) -> dict:
-    """prepared.json of a run prepared (or forked) now: it gets the current training-stream version for good."""
+    """prepared.json of a run prepared (or forked) now: it gets the current training-stream version for good, and an
+    open-task run the versions of the open-task harness and families (the verifiers' rules do not score it)."""
+    if run.cfg.open_tasks is not None:
+        from evotaste.open_tasks import engine
+
+        extra = {"open_tasks": engine.versions(), **extra}
     return {"time": now(), "revision": revision(), "contexts": sorted(run.contexts), "stream_version": STREAM_VERSION,
             **extra}
 
@@ -376,6 +396,8 @@ def fork(src: Path, config_path: Path, dry_run: bool) -> None:
     """Create a prepared run that shares the source's base reference answers and starts every reusable member at
     amplification step 0 from the source lineage's step-0 checkpoint. Only copies; the source may be live, and only
     committed step-0 artefacts are read."""
+    if config.load(config_path).open_tasks is not None:
+        raise SystemExit("fork reuses seeded members' step-0 checkpoints; an open-task run is prepared instead")
     plan = plan_fork(src, config_path)
     reuse = [m for m, why in plan["members"].items() if why is None]
     base = sorted(p for p in (src / "base").rglob("*") if p.is_file())

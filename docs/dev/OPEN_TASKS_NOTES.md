@@ -1,6 +1,6 @@
 # Open-task notes
 
-Internal current-state notes for the open-task census, a feasibility check of tasks on which the method is a free choice with consequences. The build specification is `docs/dev/OPEN_TASKS_SPEC.md`; the method census whose machinery it reuses is described in `docs/dev/SCALE_NOTES.md` and the sandbox in `docs/dev/VERIFY_NOTES.md`.
+Internal current-state notes for the open-task census, a feasibility check of tasks on which the method is a free choice with consequences, and for training on those tasks in the engine (section "In the engine"). The build specification is `docs/dev/OPEN_TASKS_SPEC.md`; the method census whose machinery it reuses is described in `docs/dev/SCALE_NOTES.md` and the sandbox in `docs/dev/VERIFY_NOTES.md`.
 
 ## Code and commands
 
@@ -17,6 +17,10 @@ Internal current-state notes for the open-task census, a feasibility check of ta
 | `evotaste/open_tasks/selftest.py` | the self-test of the reference programs on the census's own problems |
 | `evotaste/analysis/open_tasks.py` | the report |
 | `tests/test_open_tasks.py` | split and refusal, validity attacks, score map, statements, harness behaviour in the real sandbox, pairs, analysis on fabricated records (about 4 s) |
+| `configs/open-tasks-roles.yaml` | the open families' roles in training runs (five training, three selection), by a seeded draw |
+| `evotaste/open_tasks/engine.py` | open tasks in the engine: the task kind and its reward, the roles, the probe and evaluation set, the training families' parameter ranges and the generated stream |
+| `configs/run/pilot-h.yaml`, `configs/run/pilot-h-smoke.yaml` | pilot H and its smoke run |
+| `tests/test_open_engine.py` | roles and refusals, the stream, every reward case in the real sandbox, the config's refusals, reports by role, a worker end to end (about 10 s) |
 
 All commands run from the repository root after `source scripts/env.sh`. Stages that generate need one card (`CUDA_VISIBLE_DEVICES=<g>`) with the model's `need_free_mib` free and start and stop their own vLLM server, as in the method census; `--families F,G` runs on some of the config's families under `results/open-tasks/<name>-only-F+G/`.
 
@@ -28,6 +32,7 @@ All commands run from the repository root after `source scripts/env.sh`. Stages 
 | Pairs (no GPU) | `python -m evotaste.open_tasks.census pairs configs/open-tasks.yaml` |
 | Judge | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.open_tasks.census judge configs/open-tasks.yaml [--shard i/n]` |
 | Analysis | `python -m evotaste.analysis.open_tasks configs/open-tasks.yaml [--labels FILE ...]` |
+| Self-test of the training families' parameter ranges (no GPU) | `python -m evotaste.open_tasks.engine ranges [--per-family 12] [--families F,G]` |
 
 Outputs, outside git, under `results/open-tasks/<name>/`: `problems/`, `attempts/<label>/`, `pairs.jsonl.gz` and `pairs.json`, `judge/`, the reader sample (`reader-sample.jsonl`, `reader-key.jsonl`, `reader-instructions.txt`), `selftest.txt` and `selftest.json`, `analysis/`; logs under `logs/open-tasks-<name>/`.
 
@@ -112,6 +117,43 @@ Pairs (seeded, sides in seeded order): up to two disjoint pairs of valid attempt
 
 Per model: 512 attempts. Answers are not measured yet; at 800 to 1,500 tokens (the 27B wrote 510 to 540 tokens on the method census's short code items, these programs are longer), 0.4 to 0.8 M generated tokens, about 15 to 30 minutes for the 27B at 450 to 600 tokens per second and 5 to 10 for the 4B. Scoring an attempt is five sandbox runs: about 0.5 to 1 CPU second for a quick program, at most 10 (five runs late at 2 s each); at an assumed average of 3 to 4 seconds, 25 to 35 CPU minutes per model on 8 workers, 3 to 5 minutes of wall time, overlapped with generation. The judge: at most about 600 pairs (256 spontaneous, 128 best-modal, 64 cross, 150 repeats), about 2,000 prompt tokens each, about 15 minutes at the method census's 1.4 s per pair. The problems stage costs about 6 CPU minutes (45 s on 8 processes), the self-test's sandbox runs about 4 more (32 s).
 
+## In the engine (WP-O2)
+
+Training, probes and evaluation on open tasks go through the engine (run config and record schemas in `docs/dev/ENGINE_NOTES.md`; design in `docs/design/open-tasks.md`). None of the code the census's manifests hash (`PROBLEM_CODE`, `RUN_CODE`) changed for it, so the census's stages still read; the engine's part, the parameter ranges included, lives in `engine.py`.
+
+**Roles.** Before any training the eight open families were split by `random.Random(stable_seed("open-tasks-roles", 20261129)).sample(sorted(open), 3)`, the split file's seed under its own key, recorded in `configs/open-tasks-roles.yaml` and checked against the draw on every load. Training families: bin-packing, makespan, p-median, set-cover, steiner-tree. Selection families: blackbox, knapsack, max-cut. The training stream draws from training families only; the probe and evaluation set holds every family with a role; held-back families have none, and `family` refuses them as before.
+
+**Task and reward.** An open task has kind `open-task`, its family's role as its domain (so every report by domain is a report by role) and the problem as its gold. Its reward is the attempt's score as the census computes it: the mean instance score, 0 for an invalid, late or crashed instance, and 0 in all for no program, a cut-off answer (not run) or a program whose repeated run differs. `complied` means that a program was extracted, `correct_any` that every instance was valid and the program reproducible; records keep the program as run (`extracted`) and the harness's record (`assessment`). The length rule and the centred advantage apply unchanged. Scoring runs eight sandbox runs at a time per worker process; a run that stays undecided raises, the step fails and the supervisor restarts the worker from its last checkpoint. `prepared.json` records the SHA-256 of the harness and sandbox code, of the families' code and of the roles file; the verifiers' rules version does not apply. Seeding, imitation terms, practice, taste and revisits assume rewards of 0 or 1 or the census strata, and an open-task run refuses them.
+
+**Training stream.** Problem j of step t is of training family F[(32 t + j) mod 5], so a family gets 6 or 7 of a step's 32 problems and exactly 32 of every five steps' 160. Its setting is drawn from the family's ranges and redrawn while it equals a census setting; the setting, the instances and the seeds programs are called with come from (run seed, t, j) alone, so all members of a run see the same problems. The ranges are shapes around the census's settings, wider in size and in their continuous parameters, off the shapes the family notes above exclude:
+
+| Family | Shapes |
+|---|---|
+| bin-packing | capacity 1000: 30–60 bins cut in 2–4 pieces of 100–150 to 650–700, slack 10–20; 40–80 bins in 3–5 pieces of 100–500, slack 10–15; 40–60 bins in 3–4 pieces of 150–450, slack 8–12. Capacity 10,000: 30–50 bins in 4–6 pieces of 800–3,500, slack 80–120 |
+| makespan | length 1000: 5–50 machines in 2–4 jobs of 100 to 600–800; 5–40 in 3–5 jobs of 100–500; 10–30 in 3–6 jobs of 50–500. Length 10,000: 15–40 machines in 2–4 jobs of 1,000–7,000 |
+| p-median | uniform, 100–400 points, p from 5 to min(50, n/6); clustered, 200–400 points, p 5–40, 8–20 clusters of spread 400–800; half uniform, 300–400 points, p 10–25, 8–12 clusters of spread 400–600 |
+| set-cover | 100–150 elements in 500–750 sets of density 5%, costs to 100; 200–500 elements in 1,000–2,000 sets of density 2%, costs to 20, 100 or 1,000; 250–350 elements in 1,250–1,750 sets of density 3 or 4%, costs to 100 |
+| steiner-tree | random graphs of 150–500 vertices with 2 to 2.5 edges per vertex, 20 to min(125, n/4) terminals, weights to 10 or 100; grids of side 12–20 with 15–40 terminals; geometric graphs of 200–400 points joined to 4–6 neighbours, 20–40 terminals |
+
+The ranges' self-test draws settings with development seeds, runs the four reference programs on them and applies the census self-test's checks. At first 58 of 60 settings passed; both failures came from one makespan shape (length 10,000 in 3–5 jobs of 500–5,000), on which LPT scores 0.75 to 0.83, so a four-instance mean leaves the band by its draw; the shape was dropped. The final run passed 60 of 60, the standard program between 0.62 and 0.79 in every family, the strong one at 0.94 or more.
+
+Anchors cost CPU (the strong program at eight times its search for p-median, set cover and Steiner tree), so `worker prepare` builds every step of the members' courses into `runs/<name>/open-tasks/stream/` before it starts a server: about 35 s per step of 32 problems on eight processes (280 CPU seconds), about 25 minutes for pilot H's 40 steps. Workers only read the steps, and stop if one is missing or is not the stream this code draws; a run extended by clones builds its missing steps at the next prepare.
+
+**Probes and evaluation.** The census's 64 problems, pinned by SHA-256 and copied with their manifest at prepare time (the stream takes its limits from it too), are the probe set, one sample each; `evaluate run --suite open-tasks --samples N` evaluates every problem N times. Summaries give the mean score (`accuracy` or `score`, and `by_domain`) and the share of valid programs (`correct_any`, `valid_by_domain`). Probes keep the determinism repeat: a probe must measure what is trained on, and the repeat costs one run in five. A probe is cheap (about 10 s of scoring and a minute of generation on the 4B), but one sample per problem leaves a sampling error of about 0.03 on the mean score (0.035 on the 40 training-family problems, 0.045 on the 24 selection ones, at the census's within-problem SD of 0.22); comparisons that need less take `evaluate run` with 8 samples (about 0.01).
+
+**Cost and the CPU quota.** Scoring one step's 32 × 4 rollouts through the engine, measured on 128 of the 4B's census attempts (two problems of each family), takes 16.9 s alone (0.87 CPU seconds per attempt) and 15.6 to 23.7 s per worker with four workers scoring at once, the account then at 26 of its 32 cores. No run was undecided, and every score equalled the census's but one, a program that is nondeterministic by itself (flagged in 4 of 6 scorings alone). A sandbox run is undecided only when starved for twenty times its CPU limit (40 s at under 5% of a CPU), which four workers of eight sandboxes cannot cause on their own; if training drove programs to the 2 s limit (10 CPU seconds per attempt), a step's scoring would take about 160 s per worker, and four at once would fill the quota without starving a run that far. A shared scoring budget across workers is therefore not built; the per-worker sandbox count is the lever if programs grow. The rest of a step, estimated from the 4B's development run of 28 November: 2–4 minutes of generation for a member's 128 rollouts (a worker's members share one generation) and about 3 minutes per update (almost every group has weight, against half on single-answer items), so 6 to 12 minutes per step for a worker of one or two members.
+
+**The centred advantage on graded rewards.** On the 4B's census attempts in groups of four, with the length rule, 4.4% of groups have all returns equal (47 to 49% on single-answer items in pilots G and C) and the mean |weight| per rollout is 0.347 (pilot G 0.345, pilot C 0.397): the step's total weight is unchanged and spread over every group. In groups of valid programs the mean |weight| is 0.196, in groups with an invalid one 0.48: validity carries most of the early signal, quality differences the rest in proportion to their size. The length rule's share is a tenth in both settings (0.019 of 0.193; pilot G 0.035 of 0.320). The fixed scale sets no step size by itself, since the update is one AdamW step, which a constant factor on the loss does not change; what the rule fixes is the relative weight of groups, and these numbers give no reason to change it. The standardised rule would raise two programs 0.01 apart to the weight of a valid program against a crashed one.
+
+**Pilot H.** `configs/run/pilot-h.yaml`: the 4B, six unseeded lineages `h1`–`h6`, the centred rule, 32 problems × 4 attempts, 4,096 tokens, 40 steps, learning rate 2e-4, probes every 10 steps, step 20 clonable, culling off; it runs under the supervisor on one card per worker, like pilot G, and not before the coordinator says so. The smoke run (`configs/run/pilot-h-smoke.yaml`: two members, three steps, probes at 0 and 3) on one card:
+
+```
+CUDA_VISIBLE_DEVICES=<g> python -m evotaste.worker prepare configs/run/pilot-h-smoke.yaml
+CUDA_VISIBLE_DEVICES=<g> python -m evotaste.worker run runs/pilot-h-smoke --members h1,h2
+```
+
+Each update's deviation from the base model is `check.deviation` in the members' `history.jsonl`.
+
 ## Spec points settled here
 
 - About a hundred problems: twelve families of eight settings would make 96, of which the census uses the open two thirds, 64 problems; the held-back families have no code yet (writing it would mean looking at them, and running it would break the rule).
@@ -127,3 +169,4 @@ Per model: 512 attempts. Answers are not measured yet; at 800 to 1,500 tokens (t
 - On five families R is a heuristic: a candidate better than the strong program's longer run scores 1, so the top of the scale cannot tell such candidates apart.
 - Scores of a setting vary with its instances: the mean of four instances moves by 0.01 to 0.07 for the standard program, so a setting can fall out of a band by its draw (see the self-test's history).
 - The construct profile is coarse and lexical, as in the method census, and the modal attempt is only as good as it.
+- The determinism check is one repeat of the first instance, so a program whose answers differ only sometimes is caught only sometimes (a 4B census attempt at max-cut: in 4 of 6 scorings); its reward is then its score or 0 at random, lower on average than a reproducible program's.

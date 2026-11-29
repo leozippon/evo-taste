@@ -292,6 +292,11 @@ class Run:
 
     @cached_property
     def streams(self) -> Streams:
+        """The training stream (and seeding prompts); on open tasks the generated problems (engine.Stream)."""
+        if self.cfg.open_tasks is not None:
+            from evotaste.open_tasks import engine
+
+            return engine.Stream(self.dir, self.cfg.seed, self.cfg.amplification.prompts, self.open_task_limits)
         strata = self.cfg.strata and load_strata(self.cfg.strata.path, self.cfg.strata.sha256)
         mix = self.cfg.stream and dataclasses.asdict(self.cfg.stream)
         return Streams(self.suites, self.cfg.seed, strata=strata, version=stream_version(self.dir), mix=mix)
@@ -303,7 +308,18 @@ class Run:
 
     @cached_property
     def probe_tasks(self) -> list[Task]:
+        if self.cfg.open_tasks is not None:  # the census's problems, every family with a role
+            from evotaste.open_tasks import engine
+
+            return engine.probe_tasks(self.cfg.open_tasks.problems, self.cfg.open_tasks.sha256)
         return probe_set(self.suites)  # needs no stream: prepare and fork check it before prepared.json exists
+
+    @cached_property
+    def open_task_limits(self) -> dict:
+        """Instances per problem, CPU seconds per run and memory: the census problems' own, for the stream too."""
+        from evotaste.open_tasks import engine
+
+        return engine.limits(engine.problems_manifest(self.cfg.open_tasks.problems))
 
     def _prompt(self, question: str, context: str | None = None) -> list[int]:
         """The member's prompt (no context), or the teacher's prompt carrying the named context."""
@@ -341,11 +357,16 @@ def summarize_probe(records: list[dict]) -> dict:
     family_acc = {f: _mean(v) for f, v in sorted(by_family.items())}
     by_domain = {d: _mean(a for f, a in family_acc.items() if domain_of[f] == d)
                  for d in sorted(set(domain_of.values()))}
-    return {"n": len(records), "accuracy": _mean(family_acc.values()), "by_domain": by_domain, "by_family": family_acc,
-            "complied": _mean(r["complied"] for r in records), "correct_any": _mean(r["correct_any"] for r in records),
-            "by_wrapper": {w: _mean(v) for w, v in sorted(by_wrapper.items(), key=lambda x: str(x[0]))},
-            "truncated": _mean(r["truncated"] for r in records),
-            "completion_tokens": _mean(r["completion_tokens"] for r in records)}
+    out = {"n": len(records), "accuracy": _mean(family_acc.values()), "by_domain": by_domain, "by_family": family_acc,
+           "complied": _mean(r["complied"] for r in records), "correct_any": _mean(r["correct_any"] for r in records),
+           "by_wrapper": {w: _mean(v) for w, v in sorted(by_wrapper.items(), key=lambda x: str(x[0]))},
+           "truncated": _mean(r["truncated"] for r in records),
+           "completion_tokens": _mean(r["completion_tokens"] for r in records)}
+    if all(r["kind"] == "open-task" for r in records):  # accuracy: the mean score; correct_any: valid programs
+        from evotaste.open_tasks.engine import summary_by_role
+
+        out.update(summary_by_role(records))
+    return out
 
 
 def response_records(pairs: list[tuple[Task, Sample]], token_ids: bool = False) -> list[dict]:
@@ -358,7 +379,8 @@ def _record(task: Task, sample: Sample, score, token_ids: bool) -> dict:
     return {"uid": task.uid, "family": task.family, "domain": task.domain, "kind": task.kind, "wrapper": task.wrapper,
             "stratum": task.stratum, "question": task.question, "text": sample.text,
             "completion_tokens": len(sample.token_ids), "finish_reason": sample.finish_reason,
-            "logprob": sample.logprob, **dataclasses.asdict(score),
+            "logprob": sample.logprob,
+            **{k: v for k, v in dataclasses.asdict(score).items() if k != "assessment" or v is not None},
             **({"token_ids": sample.token_ids} if token_ids else {})}
 
 

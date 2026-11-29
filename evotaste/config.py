@@ -227,6 +227,15 @@ class Strata:
 
 
 @dataclass(frozen=True)
+class OpenTasks:
+    """An open-task run (docs/dev/OPEN_TASKS_SPEC.md, WP-O2; evotaste.open_tasks.engine): the census problems that are
+    the probe and evaluation set (the census's problems stage, outside git), pinned by SHA-256; the training stream is
+    generated from the training families' parameter ranges."""
+    problems: str
+    sha256: str
+
+
+@dataclass(frozen=True)
 class MemberSpec:
     id: str
     seed: int  # lineage seed: LoRA initialisation, every sampling seed, imitation draws
@@ -248,7 +257,8 @@ class RunConfig:
     profile: Profile
     suites: str = "configs/suites-r2.yaml"
     contexts: str = "configs/contexts.yaml"
-    strata: Strata | None = None  # required as soon as any member has amplification steps
+    strata: Strata | None = None  # required as soon as any member has amplification steps (except on open tasks)
+    open_tasks: OpenTasks | None = None  # train, probe and evaluate on open tasks instead of the suites' items
     stream: StreamMix | None = None  # None: the stream's own domain and stratum mix
     # Steps at which every member keeps its checkpoint with optimizer state, so that clones can be added to the run
     # after their parents have passed them (worker prepare on the config extended by those clones).
@@ -469,12 +479,33 @@ def parse(data: dict, context_names) -> RunConfig:
             raise ValueError(f"{where}: step {donor.step} must be within {donor.member}'s course ({start}..{end})")
     if cfg.probes.every < 1 or cfg.probes.max_tokens < 1:
         raise ValueError("probes.every and probes.max_tokens must be >= 1")
-    if cfg.strata is None and any(cfg.settings(m)[1].steps > 0 for m in cfg.members):
+    if cfg.open_tasks is not None:
+        _check_open_tasks(cfg)
+    elif cfg.strata is None and any(cfg.settings(m)[1].steps > 0 for m in cfg.members):
         raise ValueError("config.strata: the training stream needs the census strata table ({path, sha256})")
     if cfg.stream is not None and (min(dataclasses.asdict(cfg.stream).values()) < 0
                                    or abs(sum(dataclasses.asdict(cfg.stream).values()) - 1) > 1e-9):
         raise ValueError("config.stream: the stratum shares must be >= 0 and sum to 1")
     return cfg
+
+
+def _check_open_tasks(cfg: RunConfig) -> None:
+    """An open-task run has no strata and no stream mix, its members see the same problems at a step (the run's prompt
+    count), and the settings that assume a reward of 0 or 1 (imitation of reward-1 rollouts, taste shaping) or the
+    census strata (practice, revisits) are refused."""
+    if cfg.strata is not None or cfg.stream is not None:
+        raise ValueError("config.open_tasks: an open-task run has no strata table and no stream mix")
+    for m in cfg.members:
+        seeding, amp, _ = cfg.settings(m)
+        refused = [name for name, used in (
+            ("seeding", seeding.method != "none"), ("self_imitation", amp.self_imitation != 0),
+            ("exaggeration", amp.exaggeration is not None), ("practice", amp.practice is not None),
+            ("taste", amp.taste is not None and amp.taste.strength != 0), ("revisit", amp.revisit is not None)) if used]
+        if refused:
+            raise ValueError(f"member {m.id}: not available on open tasks: {', '.join(refused)}")
+        if amp.prompts != cfg.amplification.prompts:
+            raise ValueError(f"member {m.id}: every member of an open-task run takes the run's "
+                             f"{cfg.amplification.prompts} problems per step")
 
 
 def _check_clone(cfg: RunConfig, m: MemberSpec) -> None:

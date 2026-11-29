@@ -1,0 +1,29 @@
+# Pilot H (docs/dev/OPEN_TASKS_SPEC.md, WP-O2; design docs/design/open-tasks.md): the first training on open tasks.
+# Six unseeded lineages of the 4B train on problems generated from the five training families' parameter ranges, all
+# members on the same problems at a step; probes are the census's 64 problems (40 of training families at settings never
+# trained on, 24 of the three selection families), one sample each. Clones from step 20 are added after it has been
+# looked at. Not to be started before the coordinator says so; the first five steps' deviation decides the learning rate.
+name: pilot-h
+model: Qwen/Qwen3-4B-Instruct-2507
+seed: 2027
+contexts: configs/contexts-placebo.yaml  # unseeded members: no context references needed
+open_tasks: {problems: results/open-tasks/open-1/problems/chunk-00000.jsonl.gz, sha256: 66eaadfab1de54f97bb778f46f275a54dab3149e07f8d9017a8c4223fe18ef79}
+seeding: {method: none}
+amplification:
+  steps: 40
+  prompts: 32
+  rollouts: 4
+  max_tokens: 4096
+  lr: 2.0e-4  # the 4B at 1e-4 moved four times more slowly than the 1.7B
+  length: {free: 2048, slope: 0.25}
+  advantage: centered
+probes: {every: 10, max_tokens: 4096}  # steps 0, 10, 20, 30 and 40
+culling: {enabled: false}
+clonable_steps: [20]
+members:
+  - {id: h1, seed: 401}
+  - {id: h2, seed: 402}
+  - {id: h3, seed: 403}
+  - {id: h4, seed: 404}
+  - {id: h5, seed: 405}
+  - {id: h6, seed: 406}

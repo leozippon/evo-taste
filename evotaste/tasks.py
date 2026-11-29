@@ -62,12 +62,13 @@ SCORER_PROCESSES = 8
 class Task:
     uid: str  # "<source>/<item id>", or "<family>/<dataset seed>/<index>" for a procedural instance
     family: str  # the source id (procedural: the reasoning-gym family)
-    domain: str  # "math" | "code" | "logic"
-    kind: str  # "open" | "choice" | "verdict" | "code" | "procedural"
+    domain: str  # "math" | "code" | "logic"; an open task's: its family's role, "training" | "selection"
+    kind: str  # "open" | "choice" | "verdict" | "code" | "procedural" | "open-task" (evotaste.open_tasks.engine)
     question: str  # the full user turn: the problem and its answer instruction
     # open: the reference expression; choice: {"options", "answer" (letter)}; verdict: {"labels", "answer"};
     # code: {"harness", "tests", "entry_point", "signature", "prelude", "solution"}; procedural: the reasoning-gym
-    # entry, or {"exact", "accept", "compare"} for a string answer compared exactly after normalisation.
+    # entry, or {"exact", "accept", "compare"} for a string answer compared exactly after normalisation; open-task: the
+    # problem (hidden instances, anchors, limits).
     gold: object = field(compare=False, repr=False)
     wrapper: str = "box"  # id of the answer wrapper in force (evotaste.verify.WRAPPERS)
     stratum: str | None = None  # "mastered" | "sweet" | "frontier" in the training stream, else None
@@ -83,6 +84,7 @@ class Score:
     truncated: bool  # generation stopped for any reason other than an end-of-sequence token
     extracted: str | None
     error: str | None = None
+    assessment: dict | None = None  # open tasks: the harness's record of the program's runs (else None, not recorded)
 
 
 def stable_seed(*parts) -> int:
@@ -404,7 +406,13 @@ def score_many(jobs: list[tuple[Task, str, str]], timeout: float | None = None) 
     if procedural:
         for i, s in zip(procedural, _procedural_scores([jobs[i] for i in procedural], timeout)):
             out[i] = s
-    pending = [i for i, (t, _, _) in enumerate(jobs) if t.kind != "procedural"]
+    programs = [i for i, (t, _, _) in enumerate(jobs) if t.kind == "open-task"]
+    if programs:  # graded by the open-task harness (it raises on a run that stays undecided)
+        from evotaste.open_tasks.engine import score_open
+
+        for i, s in zip(programs, score_open([jobs[i] for i in programs])):
+            out[i] = s
+    pending = [i for i, (t, _, _) in enumerate(jobs) if t.kind not in ("procedural", "open-task")]
     for _ in range(GOLD_ATTEMPTS):  # an undecided verdict says nothing about the answer: it is judged again
         if not pending:
             break

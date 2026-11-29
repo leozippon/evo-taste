@@ -41,7 +41,8 @@ from evotaste.worker import (apply_server, logged, revision, server_options, ser
                              start_server)
 
 log = logging.getLogger("evotaste.evaluate")
-SUITES = ("selection", VAULT)  # the evaluation sets of the task layer; blind1 was spent in Round 1
+OPEN_SUITE = "open-tasks"  # an open-task run's problem set (evotaste.open_tasks.engine): every problem, `samples` each
+SUITES = ("selection", VAULT, OPEN_SUITE)  # the evaluation sets of the task layer; blind1 was spent in Round 1
 VAULTS = ("blind1", "blind2")  # names the guard and the ledger know (Round 1's ledger records blind1)
 LEDGER = Path("docs/blind-ledger.md")
 LEDGER_HEADER = ("# Blind ledger\n\nAppended by `evotaste.evaluate` before any generation on a blind vault. Commit it "
@@ -162,6 +163,13 @@ def summarize(records: list[dict], tasks: list, samples: int) -> dict:
                       "correct_any": sum(r["correct_any"] for r in rs) / len(rs),
                       "truncated": sum(r["truncated"] for r in rs) / len(rs),
                       "completion_tokens": sum(r["completion_tokens"] for r in rs) / len(rs)}
+        if all(t.kind == "open-task" for t in tasks):  # the mean score and the share of valid programs, by role
+            from evotaste.open_tasks.engine import summary_by_role
+
+            roles = {r["domain"] for r in rs}
+            out[label].update({"score": sum(r["reward"] for r in rs) / len(rs), "by_domain": {
+                d: sum(r["reward"] for r in rs if r["domain"] == d) / sum(r["domain"] == d for r in rs)
+                for d in sorted(roles)}, **summary_by_role(rs)})
     if incomplete:
         raise IncompleteEvaluation("; ".join(incomplete))
     return out
@@ -171,19 +179,31 @@ def read_records(out: Path) -> list[dict]:
     return [r for f in sorted(out.glob("records-*.jsonl.gz")) for r in read_jsonl_gz(f)]
 
 
-def evaluate(run_dir: Path, suite: str, adapter_specs: list[str], per_family: int, samples: int, shard: str,
+def evaluate(run_dir: Path, suite: str, adapter_specs: list[str], per_family: int | None, samples: int, shard: str,
              tag: str | None, attach: str | None, per_source: int | None = None, server: dict | None = None) -> None:
     run = Run(run_dir)
     apply_server(run, server)
     if suite not in SUITES:
         raise SystemExit(f"unknown suite {suite!r}; choose from {SUITES}")
+    if (suite == OPEN_SUITE) != (run.cfg.open_tasks is not None):
+        raise SystemExit(f"an open-task run is evaluated on the suite {OPEN_SUITE}, and only an open-task run is")
     adapter_specs = expand_adapters(run, adapter_specs)
     adapters = {spec: resolve_adapter(run, spec) for spec in adapter_specs}
-    params, default_tag = eval_params(suite, per_family, samples, per_source)
-    receipt = (blind_guard(suite, run.cfg.name, adapters, per_family, samples, per_source=params["per_source"])
-               if suite in VAULTS else None)
-    tasks = suite_tasks(run, suite, per_family, receipt, params["per_source"])
-    check_gold(tasks)
+    if suite == OPEN_SUITE:  # every problem of the run's set (its probe set), pinned by hash: no gold to check
+        if per_family is not None or per_source is not None or samples < 1:
+            raise SystemExit(f"{OPEN_SUITE}: every problem is evaluated (no --per-family or --per-source); --samples "
+                             "must be at least 1")
+        params = {"suite": suite, "per_family": None, "samples": samples, "per_source": None}
+        default_tag = f"x{samples}"
+        tasks = run.probe_tasks
+    else:
+        if per_family is None:
+            raise SystemExit(f"{suite}: --per-family is required")
+        params, default_tag = eval_params(suite, per_family, samples, per_source)
+        receipt = (blind_guard(suite, run.cfg.name, adapters, per_family, samples, per_source=params["per_source"])
+                   if suite in VAULTS else None)
+        tasks = suite_tasks(run, suite, per_family, receipt, params["per_source"])
+        check_gold(tasks)
     index, count = (int(x) for x in shard.split("/"))
     jobs = [(label, t) for label in adapters for t in tasks][index::count]
     out = run.dir / "eval" / suite / (tag or default_tag)
@@ -756,7 +776,7 @@ def main(argv=None) -> None:
     e.add_argument("--suite", required=True, choices=SUITES)
     e.add_argument("--adapters", required=True, help="comma-separated: base, <lineage>, <lineage>@<step>, and "
                                                      "population@<step> for every population slot at that step")
-    e.add_argument("--per-family", type=int, required=True, help="instances per procedural family")
+    e.add_argument("--per-family", type=int, help="instances per procedural family (not for open-tasks)")
     e.add_argument("--per-source", type=int, help="items per external source (default --per-family; at most the "
                                                    "whole part)")
     e.add_argument("--samples", type=int, default=1)

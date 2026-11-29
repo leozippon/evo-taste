@@ -1,0 +1,12 @@
+# Roles of the eight open families in training runs (docs/dev/OPEN_TASKS_SPEC.md, WP-O2), fixed by a seeded draw before
+# any training: training families feed the training stream (and the probe and evaluation set), selection families only
+# the probe and evaluation set. The held-back families of configs/open-tasks-split.yaml have no role and stay refused.
+# Never edit this file: a new split is a new file.
+#
+# The draw: names = sorted(open families); selection = sorted(random.Random(tasks.stable_seed("open-tasks-roles", seed))
+# .sample(names, selection_count)) under Python 3.12; evotaste/open_tasks/engine.py checks that this file records it.
+# The seed is the split file's own.
+seed: 20261129
+selection_count: 3
+training: [bin-packing, makespan, p-median, set-cover, steiner-tree]
+selection: [blackbox, knapsack, max-cut]
