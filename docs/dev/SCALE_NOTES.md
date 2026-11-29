@@ -162,7 +162,7 @@ The training engine runs Qwen3.8-27B in its official FP8 form through the model 
 
 ### Cards, memory and costs
 
-The server card holds the FP8 weights, two adapter slots, 9 GiB of cache shared by attention tokens and the recurrent states, and CUDA graphs: about 44 GB of the 46, with 40 to 80 sequences running. The trainer card peaks at 37.6 GiB allocated and 40 GiB reserved during an update (31.9 GiB while only scoring). Costs measured on one card with sampler and trainer in turn, 24 prompts × 4 at 4,096 tokens, answers of 990 to 1,560 tokens on average:
+The server card holds the FP8 weights, two adapter slots, 8 GiB of cache shared by attention tokens and the recurrent states, and CUDA graphs: 41.9 GB with 40 to 55 sequences running. With a fixed cache budget vLLM skips its memory profiling, so the cache decides the room left for activations: at 9 GiB the server ran out of memory during a probe beside another user's 2.7 GB process (28 November, the acceptance run's first attempt), while 9 GiB on a card without such a process ran 55 to 80 sequences; the profile therefore gives 8 GiB, and `--kv-cache 9G` suits a card without a co-tenant. The trainer card peaks at 37.6 GiB allocated and 40 GiB reserved during an update (31.9 GiB while only scoring). Costs measured on one card with sampler and trainer in turn, 24 prompts × 4 at 4,096 tokens, answers of 990 to 1,560 tokens on average:
 
 | Stage | Time |
 |---|---|

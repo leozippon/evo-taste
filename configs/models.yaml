@@ -44,7 +44,9 @@ Qwen3.8-27B-FP8:
   thinking_switch: true
   cards: 2
   server_args: [--language-model-only, --no-enable-prefix-caching, --mamba-ssm-cache-dtype, bfloat16]
-  server: {kv_cache: 9G, gpu_memory_utilization: 0.8, max_num_seqs: 128, max_num_batched_tokens: 8192, max_loras: 2}
+  # 8G: at 9G vLLM ran out of activation memory beside another user's 2.7 GB process (28 Nov); --kv-cache 9G on a
+  # card without one gives a few more running sequences
+  server: {kv_cache: 8G, gpu_memory_utilization: 0.8, max_num_seqs: 128, max_num_batched_tokens: 8192, max_loras: 2}
   token_budget: 4096
   allocator: expandable_segments:True
   check: {token_mean_abs: 0.03, seq_abs_per_token: 0.003}
