@@ -1,0 +1,24 @@
+# Method comparison of pilot G's members (evotaste/method_eval.py; docs/dev/SCALE_NOTES.md, "Method comparison of
+# members"): each clone's correct answers against the base model's, its sibling's (the other arm of its lineage) and
+# its cousins' (the same arm, another lineage), with the base model's two answers on an item as the floor.
+run: runs/pilot-g
+tags:                         # selection evaluations, and the labels read from each (a label from one tag only)
+  g24: [g1-pln@24, g1-own@24, g2-pln@24, g2-own@24, g3-pln@24, g3-own@24, g4-pln@24, g4-own@24]  # one sample
+  g24base: [base]             # the base model, two samples per item, on the same items
+base: base
+members:                      # label: lineage and arm (siblings share a lineage, cousins an arm)
+  g1-pln@24: {lineage: g1, arm: pln}
+  g1-own@24: {lineage: g1, arm: own}
+  g2-pln@24: {lineage: g2, arm: pln}
+  g2-own@24: {lineage: g2, arm: own}
+  g3-pln@24: {lineage: g3, arm: pln}
+  g3-own@24: {lineage: g3, arm: own}
+  g4-pln@24: {lineage: g4, arm: pln}
+  g4-own@24: {lineage: g4, arm: own}
+seed: 20261129
+cap: 300                      # items per member and kind (member-base, sibling) and for base-base
+cousin_cap: 100               # items per pair of cousins (each member has three cousins: 300 in all)
+judge: configs/method.yaml    # the method census's judge: the plain 27B on its server, prompt, definitions, derive flags
+chunk_pairs: 256
+reader_sample: 120
+out: results/pilot-g/method-eval

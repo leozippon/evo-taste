@@ -343,7 +343,9 @@ def own_stratum(c: Census, lbl: str) -> np.ndarray:
 def _verdict_counts(df: pd.DataFrame, n: int) -> dict[str, np.ndarray]:
     ok = df[df["parsed"]]
     return {"pairs": _item_counts(ok, n), "different": _item_counts(ok, n, ok["relation"] == "different"),
-            "variant_or_different": _item_counts(ok, n, ok["relation"] != "same")}
+            "variant_or_different": _item_counts(ok, n, ok["relation"] != "same"),
+            "same": _item_counts(ok, n, ok["relation"] == "same"),
+            "variant": _item_counts(ok, n, ok["relation"] == "variant")}
 
 
 def variation(c: Census, boot: Boot) -> tuple[dict, dict]:
@@ -523,6 +525,77 @@ def readers(base: Path, files: list[Path]) -> dict:
     return out
 
 
+def reader_calibration(key_path: Path, files: list[Path], b: int, seed: int = SEED) -> dict:
+    """What readers make of each judge verdict, from labels of a judged reader sample. Per labelled pair the share of
+    its reader labels that are `different`, and that are `variant` or `different` (a pair labelled by two readers
+    counts once, with the mean of their labels); per judge verdict v the mean of these over the labelled pairs the
+    judge gave v: `different[v]` and `variant_or_different[v]`, each as 1 + b values (the estimate, then b draws
+    resampling the labelled pairs). `table`: per kind of pair and judge verdict, the pairs, the readers' label counts
+    and the share of labels that confirm the judge's verdict."""
+    key = {k["reader_id"]: k for k in map(json.loads, Path(key_path).read_text().splitlines())}
+    got = collections.defaultdict(list)
+    for f in files:
+        for line in Path(f).read_text().splitlines():
+            if line.strip():
+                obj = json.loads(line)
+                if obj["reader_id"] not in key or obj["relation"] not in RELATIONS:
+                    raise SystemExit(f"{f}: unknown reader id or relation in {line!r}")
+                got[obj["reader_id"]].append(obj["relation"])
+    ids = sorted(got)
+    verdict = np.array([key[i]["relation"] for i in ids])
+    diff = np.array([np.mean([x == "different" for x in got[i]]) for i in ids])
+    vd = np.array([np.mean([x != "same" for x in got[i]]) for i in ids])
+    w = np.vstack([np.ones(len(ids)), np.random.default_rng(seed).multinomial(
+        len(ids), np.full(len(ids), 1 / len(ids)), size=b)])
+    out = {"different": {}, "variant_or_different": {}, "table": {}}
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for v in RELATIONS:
+            m = (verdict == v).astype(float)
+            out["different"][v] = (w @ (diff * m)) / (w @ m)
+            out["variant_or_different"][v] = (w @ (vd * m)) / (w @ m)
+    for kind in sorted({key[i]["kind"] for i in ids}):
+        for v in RELATIONS:
+            labels = [x for i in ids if key[i]["kind"] == kind and key[i]["relation"] == v for x in got[i]]
+            if labels:
+                out["table"][f"{kind} / judge {v}"] = {
+                    "pairs": sum(key[i]["kind"] == kind and key[i]["relation"] == v for i in ids),
+                    "reader labels": {r: labels.count(r) for r in RELATIONS},
+                    "confirmed": round(labels.count(v) / len(labels), 4)}
+    return out
+
+
+def calibrated_shares(boot: Boot, counts: dict, calibration: dict) -> dict:
+    """Reader-calibrated shares of a set of judged pairs: the share of each judge verdict (per item counts in `counts`,
+    resampled over items) times the readers' rate for that verdict (resampled over the labelled pairs), summed."""
+    shares = {v: boot.ratio(counts[v], counts["pairs"]) for v in RELATIONS}
+    return {target: fig(sum(np.nan_to_num(shares[v]) * np.nan_to_num(calibration[target][v]) for v in RELATIONS))
+            for target in ("different", "variant_or_different")}
+
+
+def calibration_figures(c: Census, boot: Boot, calibration: dict) -> dict:
+    """The headline rates calibrated by the readers: spontaneous pairs per model, correct alternatives judged
+    different per model (items with a reference whose outcome is known), and cross pairs per pair of models."""
+    n = len(c.items)
+    out = {}
+    sp = c.judged[c.judged["kind"] == "spontaneous"]
+    for lbl in c.subjects:
+        out[f"spontaneous {lbl}"] = calibrated_shares(boot, _verdict_counts(sp[sp["model_a"] == lbl], n), calibration)
+        alt = c.alternatives[lbl]
+        has = np.isfinite(alt).all(1)
+        correct = has & (np.nan_to_num(alt) == 1).any(1)
+        rq = c.judged[(c.judged["kind"] == "requested") & (c.judged["model_a"] == lbl)]
+        v = _verdict_counts(rq, n)
+        known = has & (~correct | (v["pairs"] > 0))
+        counts = {"pairs": known.astype(float)} | {r: ((v[r] > 0) & known).astype(float) for r in RELATIONS}
+        out[f"requested correct and different {lbl}"] = calibrated_shares(boot, counts, calibration)
+    for l1, l2 in itertools.combinations(c.subjects, 2):
+        j = c.judged
+        cr = j[(j["kind"] == "cross") & j["model_a"].isin([l1, l2]) & j["model_b"].isin([l1, l2])]
+        if not cr.empty:
+            out[f"cross {l1} x {l2}"] = calibrated_shares(boot, _verdict_counts(cr, n), calibration)
+    return out
+
+
 def derive_shares(c: Census, boot: Boot) -> dict:
     """Share of judged solutions (each side of a parsed non-repeat pair) that the judge found not to derive their
     answer, by model, stage and domain."""
@@ -691,6 +764,19 @@ def report(figures: dict, c: Census) -> str:
     lines += ["", "8. Solutions the judge found not to derive their answer (share of judged sides, non-repeat pairs)"]
     for lbl in c.subjects:
         lines.append(f"  {lbl}: " + "; ".join(f"{k} {_fmt(f)}" for k, f in figures["8_not_deriving"][lbl].items()))
+    if "9_reader_calibration" in figures:
+        rc = figures["9_reader_calibration"]
+        lines += ["", "9. Reader calibration: for each kind of pair and judge verdict, the readers' labels and the "
+                  "share "
+                  "confirming the judge; then headline rates calibrated by the readers (judge verdict shares times the "
+                  "readers' rate for each verdict, pooled over kinds; intervals resample items and labelled pairs)"]
+        for k, v in rc["confirmation"].items():
+            lines.append(f"  {k:<32} pairs {v['pairs']}, reader labels {v['reader labels']}, "
+                         f"confirmed {v['confirmed']}")
+        for view in VIEWS:
+            for k, v in rc[view].items():
+                lines.append(f"  {view}: {k:<44} different {_fmt(v['different'])}; variant or different "
+                             f"{_fmt(v['variant_or_different'])}")
     return "\n".join(lines) + "\n"
 
 
@@ -701,11 +787,16 @@ def run(base: Path, out: Path | None, labels: list[Path], b: int) -> None:
     figures = {"1_accuracy": accuracy(c, boot), "2_spontaneous": {}, "3_requested": {}, "4_cross": {},
                "5_judge": judge_quality(c, boot, distance, labels), "6_typicality": typicality_figures(c, boot),
                "7_typicality_and_method": {}, "8_not_deriving": derive_shares(c, boot)}
+    calibration = reader_calibration(base / "reader-key.jsonl", labels, b) if labels else None
+    if calibration:
+        figures["9_reader_calibration"] = {"confirmation": calibration["table"]}
     for view, v in zip(VIEWS, (c, deriving(c))):  # every method figure on all pairs and on deriving pairs
         figures["2_spontaneous"][view], counts = variation(v, boot)
         figures["3_requested"][view] = requested(v, boot)
         figures["4_cross"][view] = cross(v, boot, counts)
         figures["7_typicality_and_method"][view] = typicality_and_method(v, boot)
+        if calibration:
+            figures["9_reader_calibration"][view] = calibration_figures(v, boot, calibration)
     out = out or base / "analysis"
     out.mkdir(parents=True, exist_ok=True)
     (out / "figures.json").write_text(json.dumps(figures, indent=1))
