@@ -242,3 +242,15 @@ The judge's figures above are therefore upper bounds. Weighting the judge's verd
 | On request: a correct alternative by a different method | about 1% | about 9% | about 13% |
 
 The conclusions stand and sharpen: of its own accord a model reuses its method about 99 times in 100 at every size, and on request the 27B produces a really different correct method for something between an eighth (readers) and a quarter (judge) of problems.
+
+### Rescue, final (all three models)
+
+Report: `results/method/method-2/rescues/analysis/report.txt`.
+
+| Model | Items | Fresh attempt | Shown, try again | Shown, different method | Again − fresh | Different − again |
+|---|---|---|---|---|---|---|
+| 1.7B | 600 | 0.164 | 0.048 | 0.083 | −0.116 (−0.137 to −0.096) | +0.035 (0.019 to 0.052) |
+| 4B | 349 | 0.176 | 0.060 | 0.120 | −0.116 (−0.149 to −0.085) | +0.060 (0.029 to 0.093) |
+| 27B | 241 | 0.246 | 0.122 | 0.149 | −0.124 (−0.159 to −0.086) | +0.027 (−0.004 to 0.058) |
+
+The harm of being shown one's own failed attempt is the same 12 points at every size. A different method recovers part of it, most in code (+7, +14 and +5 points), and at no size and in no domain does it beat a fresh plain attempt by more than noise (code: +2, −1 and −12 points against fresh). On problems with no success among the other seven attempts, a different method solves 6.6%, 6.6% and 1.6% at least once in two tries.
