@@ -14,7 +14,7 @@ amplification:
   prompts: 32
   rollouts: 4
   max_tokens: 4096
-  lr: 2.0e-4  # the 4B at 1e-4 moved four times more slowly than the 1.7B
+  lr: 5.0e-5  # the smoke run at 2e-4: deviation 0.014 after one update (the 4B on single-answer items: 0.0008 at 1e-4)
   length: {free: 2048, slope: 0.25}
   advantage: centered
 probes: {every: 10, max_tokens: 4096}  # steps 0, 10, 20, 30 and 40
