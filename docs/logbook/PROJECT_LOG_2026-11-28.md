@@ -163,3 +163,58 @@ Design: `docs/dev/SCALE_SPEC.md`, WP-G; config `configs/run/pilot-g.yaml`. Four 
 
 - Strata table from the method census (`results/census/method-2-27b/strata.tsv`, SHA-256 `ba5d559e…2444`). The engine's fixed domain mix does not fit these strata, so a run can now set shares by stratum with domains as available: per step 13 to 14 sweet problems, 4 to 5 never solved, 6 mastered; over 24 steps 317 sweet (math 134, code 136, logic 47), 115 never solved, 144 mastered; no item twice.
 - Phase 1 (the four parents) started at 18:02 on GPUs 1 and 5 under the supervisor; expected to reach step 12, with probes, between 01:00 and 02:00 on 29 November. Phase 2 (eight clones) follows on two pairs when GPUs 2 and 7 are free.
+
+## Method census: results
+
+Run `method-2` finished at 22:14 (report: `results/method/method-2/analysis/report.txt`). 1,800 train items, 8 attempts per item and model, 14,400 attempts per model; 13,934 judged pairs, none unparsed; intervals are item bootstraps. Figures below count pairs in which the judge found that both solutions derive their answer. Reader checks of the judge are in progress and are reported below when they arrive.
+
+Accuracy of the three models on the 1,800 items: 1.7B 0.39, 4B 0.67, 27B 0.73 (math 0.66, code 0.82, logic 0.77). Cut off at the token limit: 1.7B 0.7%, 4B 14%, 27B 14% (math 22 to 24% for both larger models). Mean answer length 674, 1,350 and 1,464 tokens.
+
+**Spontaneous variation.** Share of pairs of one model's distinct correct attempts at one problem that use a different method:
+
+| Model | All | Math | Code | Logic | Its own sweet-spot problems | Variant or different, all |
+|---|---|---|---|---|---|---|
+| 1.7B | 1.9% (1.2 to 2.8) | 1.7% | 2.8% | 0.4% | 2.8% | 9.6% |
+| 4B | 1.8% (1.3 to 2.4) | 1.2% | 3.3% | 0.0% | 4.2% | 8.6% |
+| 27B | 2.6% (1.9 to 3.3) | 0.9% | 5.4% | 0.4% | 5.3% | 11.7% |
+
+On the problems where both the 1.7B and the 27B have a pair: 2.0% against 2.1%. A model sixteen times larger does not vary its method more than the small one. Only in code is there a visible rise (2.9% to 4.8% on matched problems; 8.8% on the 27B's own sweet-spot code problems).
+
+**On request.** Shown one of its correct solutions and asked for a different method, share of problems on which an alternative is correct and judged a different method:
+
+| Model | All | Math | Code | Logic | Alternative correct |
+|---|---|---|---|---|---|
+| 1.7B | 2.1% | 1.3% | 4.3% | 0.0% | 98% |
+| 4B | 16.8% | 14.9% | 24.5% | 4.0% | 95% |
+| 27B | 27.2% | 15.3% | 49.2% | 9.2% | 96% |
+
+This is where size shows: the ability to produce another method when asked grows from almost nothing to about a quarter of problems, half of the code problems. (The reader check of the smoke run found the first judge definitions too generous here; the figures await the reader check of the revised ones.)
+
+**Across models.** When two models both solve a problem, how often do their solutions use different methods: 1.7B against 27B 6.6% (math 3.9%, code 12.5%, logic 0.7%), 4B against 27B 4.8%, against about 2% within each model. Models of very different size solve a problem the same way more than nine times in ten.
+
+**Guessing.** The judge finds that 9% of the 1.7B's solutions scored correct do not derive their answer (12% in math, 13% in logic: an option picked after a computation that matched none), against 1.4% for the 4B and 1.0% for the 27B. Counting such pairs, the 1.7B's spontaneous variation reads 6.3%, which is why the cleaned figure is used.
+
+**Typicality.** Within problems with mixed outcomes, the standardised difference in mean token log-probability between a model's correct and wrong attempts is 0.22 for the 1.7B and 0.48 and 0.49 for the 4B and the 27B. For the larger models most of this is length: long answers are both less typical and less often right. After removing the within-problem effect of length it is 0.22, 0.14 and 0.11. Correct answers are the more typical ones at every size, weakly once length is set aside.
+
+**Judge.** Verdicts on 200 swapped repeats agree in 93% (kappa 0.69), derive flags in 97%. On code, the judge's verdict tracks a mechanical distance between the constructs two programs use (Spearman 0.58; mean distance 0.10 for same, 0.39 for variant, 0.59 for different).
+
+### Rescue, preliminary (1.7B and 27B complete, 4B running)
+
+On problems where a model's own attempt failed (the attempt drawn before any outcome was seen), accuracy of a fresh plain attempt, of a retry after being shown the failed attempt, and of a different method after being shown it:
+
+| Model | Items | Fresh attempt | Shown, try again | Shown, different method | Different − again |
+|---|---|---|---|---|---|
+| 1.7B | 600 | 0.164 | 0.048 | 0.083 | +0.035 (0.018 to 0.052) |
+| 27B | 241 | 0.248 | 0.122 | 0.154 | +0.031 (−0.002 to 0.062) |
+
+- Showing a model its own failed attempt, with the neutral remark that it may or may not be correct, makes it much worse than starting afresh: by 11.5 points for the 1.7B and 12.5 for the 27B. The model follows its failed attempt.
+- Asking for a different method recovers about 3 points of that at both sizes (7 in code) and stays 8 to 9 points below a fresh attempt.
+- On problems without a single success in the other seven attempts, a different method solves 6.5% (1.7B, 336 items) and 1.6% (27B, 127 items) at least once in two tries; trying again 3.3% and 0.8%.
+
+So within this design a second method does not solve what the default method fails; the comparison is confounded by the harm of seeing the failed attempt, which the approaches census (no solution shown) avoids.
+
+### Reading
+
+- The premise that a larger model holds several ways of solving a problem among which a lineage could settle is not borne out for what a model does of its own accord. At 1.7B, 4B and 27B alike, two correct attempts at one problem use a different method about once in fifty, and two models sixteen-fold apart in size use the same method more than nine times in ten. In these task families the method belongs to the problem.
+- What grows with size is latent: the 27B can produce another correct method on request for about a quarter of problems, and for half of the code problems. Training on one's own attempts never sees this variation, because the attempts do not contain it.
+- This explains, without appeal to model size, why every amplification rule on the 1.7B amplified manner: manner is what varies between a model's attempts.
