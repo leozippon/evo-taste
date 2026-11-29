@@ -184,3 +184,23 @@ An independent audit (`docs/dev/audits/OPEN_TASKS_AUDIT_2026-11-29.md`) attacked
 3. **Malformed output crashed the scorer instead of scoring zero** (an integer too large to convert, a forged or deeply nested result). Fixed with the first.
 
 Recorded limitations confirmed and measured: the clock is less blocked than the notes said (timers and several clock functions still work), which the statement's wording overstates; a program can read the black-box function's hidden parameters by introspection and can reset its evaluation counter, which matters for evaluation only, since that family is not trained on; 22 of 3,348 runs in pilot H so far used more than two thirds of the time limit, where a loaded machine could turn them late.
+
+## Pilot H at half-time
+
+Scorer versions during the run: prepared under harness `b7001ce8…`; from each worker's first checkpoint after 10:53 (members at steps 5 to 6 for h1–h4, 2 to 3 for h5–h8) under `2566399…` (imports limited to the statement's libraries); later restarts use `f820bc24…` (key system calls refused, wider clock guard), which changes no reward of any program seen.
+
+First look at 14:16 with the run report (`python -m evotaste.analysis.open_run runs/pilot-h`; probes are one sample on 40 training-family and 24 selection-family problems, about ±0.035 and ±0.045):
+
+| | Base model | Step 10 (8 lineages) | Step 20 (6 lineages) | Step 30 (2 lineages) |
+|---|---|---|---|---|
+| Score, training families | 0.438 | 0.546 | 0.583 | 0.647, 0.575 |
+| Valid programs, training families | 75% | 86% | 95% | 95%, 95% |
+| Score, selection families | 0.429 | 0.404 | 0.353 | 0.404, 0.321 |
+| Valid programs, selection families | 92% | 87% | 81% | 83%, 71% |
+
+- Training works and is fast: +0.11 on the training families after 10 steps and +0.15 after 20, on settings never trained on. Most of it is validity; the score of valid programs moves from 0.58 to about 0.61.
+- It does not carry over to the three families never trained on: their score is flat at step 10 and lower at step 20 in all six lineages measured (mean −0.08), with fewer valid programs.
+- No lineage has adopted an improvement phase on the training families (0 to 8% of valid programs at step 20; one lineage showed 23% at step 10 and 8% at step 20).
+- Deviation from the base model grows steadily at the learning rate of 5e-5, to 0.04 to 0.10 at step 19. Half of the lineages write longer answers than the others (200 to 280 thousand tokens per step against 80 to 200) and train more slowly.
+
+No clones were added at step 20: the lineages do not yet differ in anything a clone could inherit. The run continues to step 40, followed by an evaluation with eight samples per problem.
