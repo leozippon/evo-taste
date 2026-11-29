@@ -8,6 +8,7 @@ import dataclasses
 import hashlib
 import json
 import random
+import threading
 
 import pytest
 
@@ -194,9 +195,14 @@ class ProgramSampler(engine_fakes.FakeSampler):
 
     def __init__(self, policy, root, family_of):
         super().__init__(policy, root)
-        self.family_of = family_of
+        self.family_of, self.calls, self.fail_at, self.threads = family_of, 0, None, set()
 
     def generate(self, requests):
+        self.calls += 1
+        if self.calls == self.fail_at:
+            raise RuntimeError("killed")
+        if threading.current_thread() is not threading.main_thread():
+            self.threads.add(threading.current_thread())
         out = super().generate(requests)
         for r, group in zip(requests, out):
             name = self.family_of[tuple(r.prompt)]
@@ -207,11 +213,9 @@ class ProgramSampler(engine_fakes.FakeSampler):
         return out
 
 
-@pytest.fixture(scope="module")
-def trained_run(tmp_path_factory, base_model):
-    """A two-member open-task run trained one step, probed at steps 0 and 1, with a probe set of two problems (a
-    training family's and a selection family's)."""
-    tmp_path = tmp_path_factory.mktemp("open")
+def open_run_dir(tmp_path, cards: int = 1):
+    """A two-member open-task run of one step, probed at steps 0 and 1, with a probe set of two problems (a training
+    family's and a selection family's) and its stream built; the tiny model's profile on `cards` cards."""
     problems = [census_problem("bin-packing", "n90-100to700"), census_problem("blackbox", next(
         iter(family("blackbox").settings)))]
     store = tmp_path / "problems"
@@ -221,20 +225,32 @@ def trained_run(tmp_path_factory, base_model):
     (store / "manifest.json").write_text(json.dumps({"config": LIM}))
     sha = hashlib.sha256((store / "chunk-00000.jsonl.gz").read_bytes()).hexdigest()
     run_dir = engine_fakes.write_run(tmp_path, {
-        "name": "open", "seeding": {"method": "none"}, "culling": {"enabled": False},
+        "name": "open", "profile": {**TINY_PROFILE, "cards": cards}, "seeding": {"method": "none"},
+        "culling": {"enabled": False},
         "open_tasks": {"problems": str(store / "chunk-00000.jsonl.gz"), "sha256": sha},
         "amplification": {"steps": 1, "prompts": 2, "rollouts": 4, "max_tokens": 12, "lr": 1e-3,
                           "length": {"free": 6, "slope": 0.25}},
         "probes": {"every": 1, "max_tokens": 12}, "trainer": {"check_tokens": 20, "check_rollouts": 4},
         "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]})
     engine.build_stream(run_dir, 0, range(1), 2, LIM, workers=1)
+    return run_dir
+
+
+def program_run(run_dir, base_model, shm) -> OpenRun:
     run = OpenRun(run_dir)
     run.policy = make_policy(base_model)
     family_of = {tuple(run.prompt(t.question)): t.family for t in run.probe_tasks + run.streams.train_batch(0, 2)}
-    run.sampler = ProgramSampler(make_policy(base_model), tmp_path / "shm", family_of)
+    run.sampler = ProgramSampler(make_policy(base_model), shm, family_of)
+    return run
+
+
+@pytest.fixture(scope="module")
+def trained_run(tmp_path_factory, base_model):
+    tmp_path = tmp_path_factory.mktemp("open")
+    run = program_run(open_run_dir(tmp_path), base_model, tmp_path / "shm")
     worker.base_probe(run, run.sampler)
     worker.advance(run, ["a", "b"])
-    return run_dir
+    return run.dir
 
 
 def test_a_worker_trains_probes_and_records_on_open_tasks(trained_run):
@@ -264,6 +280,36 @@ def test_the_run_report_reads_phases_once_and_tabulates_every_committed_probe(tr
             assert (r["phase"], r["effect"]) in ((True, "working"), (False, None))
     monkeypatch.setattr("evotaste.open_tasks.phases.Instrument", None)  # a second call measures nothing
     assert open_run.phase_records(trained_run, tmp_path, workers=2) == readings
-    lines = open_run.table(trained_run, readings).splitlines()
+    text = open_run.table(trained_run, readings)
+    lines = text.splitlines()
     assert [line.split()[:2] for line in lines[1:6]] == [["base", "-"], ["a", "0"], ["a", "1"], ["b", "0"], ["b", "1"]]
-    assert lines[2].split()[8] == "0.0000" and lines[3].split()[8] == "–"  # step 1 is the last: no update measured it
+    assert lines[2].split()[10] == "0.0000" and lines[3].split()[10] == "–"  # step 1 is the last: no update measured it
+    statuses = lines[lines.index("Probe attempts by status:") + 2:][:10]
+    assert [line.split()[:3] for line in statuses[:2]] == [["base", "-", "training"], ["base", "-", "selection"]]
+    for line in statuses:  # every probe attempt has exactly one status: the counts add up to n
+        n, *counts = map(int, line.split()[3:])
+        assert n == 1 and sum(counts) == n
+
+
+def test_a_two_card_worker_resumed_scores_open_tasks_in_its_sampler_thread_and_probes_after(tmp_path, base_model):
+    """The overlapped pipeline on open tasks, as a resumed two-card worker meets it: its first scoring starts the
+    harness's sandbox pool from the sampler thread, and the probe after the drain scores in the main thread."""
+    run_dir = open_run_dir(tmp_path, cards=2)
+    first = program_run(run_dir, base_model, tmp_path / "shm1")
+    worker.base_probe(first, first.sampler)
+    first.sampler.fail_at = first.sampler.calls + 2  # after the members' step-0 probes, at the first rollouts
+    with pytest.raises(RuntimeError, match="killed"):
+        worker.advance(first, ["a", "b"], overlap=True)
+    for runner in engine._RUNNERS.values():  # a new process: no sandbox pool yet
+        runner.close()
+    engine._RUNNERS.clear()
+    resumed = program_run(run_dir, base_model, tmp_path / "shm2")
+    worker.advance(resumed, ["a", "b"], overlap=True)
+    assert len(resumed.sampler.threads) == 1
+    for m in ("a", "b"):
+        d = run_dir / "members" / m
+        rollouts = read_jsonl_gz(d / "rollouts" / "step_000000.jsonl.gz")
+        assert any(0.3 < r["reward"] < 1 for r in rollouts) and any(r["weight"] != 0 for r in rollouts)
+        (amp,) = [h for h in read_jsonl(d / "history.jsonl") if h["phase"] == "amp"]
+        assert "deviation" in amp["check"]
+        assert [p["step"] for p in read_jsonl(d / "probes.jsonl")] == [0, 1]

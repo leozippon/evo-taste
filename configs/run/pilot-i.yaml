@@ -1,0 +1,26 @@
+# Pilot I (docs/dev/OPEN_TASKS_NOTES.md, "In the engine"): pilot H on the 27B, which writes an improvement phase in half of
+# its valid census programs where the 4B hardly ever does. Open tasks as in pilot H (roles, probe and evaluation set,
+# stream construction, here from its own seed); four unseeded lineages, two workers of two members on card pairs with
+# the overlapped pipeline. Clones from step 15 are added after it has been looked at.
+name: pilot-i
+model: Qwen3.8-27B-FP8
+seed: 2028
+contexts: configs/contexts-placebo.yaml  # unseeded members: no context references needed
+open_tasks: {problems: results/open-tasks/open-1/problems/chunk-00000.jsonl.gz, sha256: 66eaadfab1de54f97bb778f46f275a54dab3149e07f8d9017a8c4223fe18ef79}
+seeding: {method: none}
+amplification:
+  steps: 30
+  prompts: 24
+  rollouts: 4
+  max_tokens: 4096
+  lr: 1.5e-4  # pilot G (27B): 1e-4 gentle, 3e-4 took off after ten steps
+  length: {free: 2048, slope: 0.25}
+  advantage: centered
+probes: {every: 10, max_tokens: 4096}  # steps 0, 10, 20 and 30
+culling: {enabled: false}
+clonable_steps: [15]
+members:
+  - {id: i1, seed: 501}
+  - {id: i2, seed: 502}
+  - {id: i3, seed: 503}
+  - {id: i4, seed: 504}

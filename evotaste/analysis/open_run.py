@@ -2,11 +2,13 @@
 
     python -m evotaste.analysis.open_run runs/<name> [--out DIR]
 
-Per lineage and committed probe step, and for the base model's probe: the mean score and the share of valid programs
-by role; the mean answer length and the share cut off; the deviation from the base model of the adapter the probe used
-(`check.deviation` of the update at that step, absent until that update is done); and, from the phase instrument
-(evotaste/open_tasks/phases.py) applied to the probe's valid programs, the share with an improvement phase and the
-share of those whose phase works, by role. Then each lineage's deviation per update.
+Per lineage and committed probe step, and for the base model's probe: the mean score, the mean score of valid
+programs and the share of valid programs, by role; the mean answer length and the share cut off; the deviation from
+the base model of the adapter the probe used (`check.deviation` of the update at that step, absent until that update is
+done); and, from the phase instrument (evotaste/open_tasks/phases.py) applied to the probe's valid programs, the share
+with an improvement phase and the share of those whose phase works, by role. Then the probe attempts of every lineage,
+step and role by status (valid, cut off, no program, crash, late, invalid, not reproducible), and each lineage's
+deviation per update.
 
 The instrument's readings are made once per probe file and kept under DIR/phases/ (DIR defaults to
 results/<name>/open-run), so a later call measures only new probes; the table is printed and written to
@@ -79,26 +81,44 @@ def _share(k: int, n: int) -> str:
     return f"{k / n:4.0%} ({k}/{n})" if n else "   –"
 
 
+STATUSES = (("ok", "valid"), ("cut off", "cut off"), ("no program", "no program"), ("crash", "crash"),
+            ("late", "late"), ("invalid", "invalid"), ("nondeterministic", "not reproducible"))
+
+
+def _mean(values) -> float:
+    values = list(values)
+    return sum(values) / len(values) if values else float("nan")
+
+
 def table(run_dir: Path, readings: dict) -> str:
-    head = (f"{'lineage':10s} {'step':>4s}  {'score: train  select':>20s}  {'valid: train  select':>20s}  "
-            f"{'tokens':>6s}  {'cut':>4s}  {'deviation':>9s}  {'phase: train':>16s} {'select':>13s}  "
-            f"{'works: train':>16s} {'select':>13s}")
-    lines = [head]
+    head = (f"{'lineage':10s} {'step':>4s}  {'score: train  select':>20s}  {'of valid: train  select':>23s}  "
+            f"{'valid: train  select':>20s}  {'tokens':>6s}  {'cut':>4s}  {'deviation':>9s}  {'phase: train':>16s} "
+            f"{'select':>13s}  {'works: train':>16s} {'select':>13s}")
+    lines, statuses = [head], [f"{'lineage':10s} {'step':>4s}  {'role':9s} {'n':>3s}  "
+                                + "  ".join(f"{name:>8s}" if len(name) <= 8 else name for _, name in STATUSES)]
     devs = {lin: deviations(run_dir, lin) for lin in lineages(run_dir)}
-    for lin, step, _, s in probe_files(run_dir):
+    for lin, step, responses, s in probe_files(run_dir):
+        records = read_jsonl_gz(responses)
         dev = None if step is None else devs[lin].get(step)
-        phase, works = [], []
+        phase, works, of_valid = [], [], []
         for role in ROLES:
             rs = [r for r in readings[(lin, step)] if r["domain"] == role]
             with_phase = [r for r in rs if r["phase"]]
             phase.append(_share(len(with_phase), len(rs)))
             works.append(_share(sum(r["effect"] == "working" for r in with_phase), len(with_phase)))
+            mine = [r for r in records if r["domain"] == role]
+            of_valid.append(_mean(r["reward"] for r in mine if r["correct_any"]))
+            counts = [sum(r["assessment"]["status"] == status for r in mine) for status, _ in STATUSES]
+            statuses.append(f"{lin:10s} {'-' if step is None else step:>4}  {role:9s} {len(mine):3d}  "
+                            + "  ".join(f"{c:{max(8, len(name))}d}" for c, (_, name) in zip(counts, STATUSES)))
         score = [s["by_domain"].get(role, float("nan")) for role in ROLES]
         valid = [s["valid_by_domain"].get(role, float("nan")) for role in ROLES]
         lines.append(f"{lin:10s} {'-' if step is None else step:>4}  {score[0]:13.3f} {score[1]:7.3f}  "
-                     f"{valid[0]:13.2f} {valid[1]:7.2f}  {s['completion_tokens']:6.0f}  {s['truncated']:4.2f}  "
-                     f"{'–' if dev is None else f'{dev:.4f}':>9s}  {phase[0]:>16s} {phase[1]:>13s}  "
-                     f"{works[0]:>16s} {works[1]:>13s}")
+                     f"{of_valid[0]:16.3f} {of_valid[1]:7.3f}  {valid[0]:13.2f} {valid[1]:7.2f}  "
+                     f"{s['completion_tokens']:6.0f}  {s['truncated']:4.2f}  "
+                     f"{'–' if dev is None else f'{dev:.4f}':>9s}  "
+                     f"{phase[0]:>16s} {phase[1]:>13s}  {works[0]:>16s} {works[1]:>13s}")
+    lines += ["", "Probe attempts by status:", *statuses]
     lines += ["", "Deviation from the base model after each update (step: deviation):"]
     for lin, d in devs.items():
         lines.append(f"{lin:10s} " + "  ".join(f"{t}: {v:.4f}" for t, v in sorted(d.items()) if t > 0))
