@@ -99,3 +99,24 @@ Limits of this census: 64 problems and about a hundred judged pairs per model; a
 Reader check of the open-task judge (three readers, 120 pairs; `results/open-tasks/open-1/reader-labels/`): judge and readers agree on 76% (kappa 0.64). Here the judge is not the generous one. Readers confirm 33 of its 38 "different" verdicts, and call different another 14 of the 45 pairs it called variant, mostly a construction rule alone against the same rule followed by a search, which the readers count as a different method and the judge as a variant. For spontaneous pairs, readers confirm 69% of the judge's "different" and find a difference in 21% of its "variant" and none of its "same"; scaled accordingly, two valid attempts by one model use different methods in about a quarter of pairs for the 4B and three in ten for the 27B, against 1 to 1.5% on single-answer problems.
 
 The readers, who judged the programs by what they compute, also report that a good part of the models' improvement phases do nothing: local-search loops whose acceptance test can never fire after the construction they follow, refinement steps that are never applied, a solver call that fails silently and falls back to a random answer. The intention to improve an answer is more common than a working improvement.
+
+## Reading method mechanically
+
+An instrument that reads, for every scored program, whether it has an improvement phase after its construction, of which kind, and whether that phase did anything on the hidden instances (`evotaste/open_tasks/phases.py`; notes in `docs/dev/OPEN_TASKS_NOTES.md`). It measures by running: the program runs unchanged in the sandbox while the answer it would return after its construction is recorded and compared with its final answer; where the two cannot be separated that way, the phase's statements are removed and the remainder is run as the construction alone. Against the readers' notes on 220 program sides it agrees on 92%, and it reads no program the readers saw as inert or without a phase as working. About 1.6% of valid attempts come out unknown.
+
+On the census:
+
+| | 4B | 27B |
+|---|---|---|
+| Valid attempts with an improvement phase | 19% | 53% |
+| Of those, the phase improves the answer | 74% | 66% |
+| Of those, the phase does nothing | 5% | 27% |
+| Score of the construction alone, then with a working phase | 0.26 → 0.57 | 0.50 → 0.74 |
+| Within a problem: working phase against the model's mean | +0.09 | +0.03 |
+| Within a problem: inert phase against the model's mean | −0.01 | 0.00 |
+
+The 4B rarely writes an improvement phase outside two families; the 27B writes one in half of its programs and a quarter of them do nothing, typically a local search placed after a construction that leaves it no move. Where a phase works it is worth a quarter to a third of the score scale. So whether a member improves its answers, and whether its improvement works, is a measurable dimension of method that varies within and between models and is paid by the reward.
+
+## Open tasks in the engine
+
+The engine now has an open-task kind (`docs/dev/OPEN_TASKS_SPEC.md`, WP-O2): a graded reward (the mean instance score, zero for every failure), a generated training stream over five training families (bin packing, makespan, p-median, set cover, Steiner tree; settings drawn from ranges and never equal to a probe setting), three selection families (black-box minimisation, knapsack, maximum cut) and the census's 64 problems as the probe and evaluation set. The four held-back families stay refused. Scoring a step of 128 attempts takes about 17 seconds on one worker and 16 to 24 with four workers at once. The centred advantage keeps its scale: its mean weight per attempt is the same as on single-answer problems (0.35), but only 4% of problems give no signal, against nearly half there.
