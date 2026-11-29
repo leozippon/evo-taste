@@ -159,3 +159,18 @@ Reading:
 ## Pilot H started
 
 Open tasks, 4B, eight unseeded lineages `h1`–`h8` under the centred rule, 32 problems × 4 attempts, 40 steps, learning rate 5e-5, probes every 10 steps, step 20 clonable (`configs/run/pilot-h.yaml`). The smoke run at 2e-4 moved each member 0.014 nats per token in one update and flipped its style, one member dropping its prose and the other tripling its cut-off share, so the rate was cut fourfold. Two workers started on GPUs 1 and 5 at 10:03; the other two start on GPUs 2 and 7 when pilot G's method judge ends. A step of a two-member worker takes 11 to 12 minutes, so 40 steps take about eight hours.
+
+## Pilot G: method comparison of members
+
+5,100 judged pairs on the evaluation items (`results/pilot-g/method-eval/analysis/report.txt`); the judge is the method census's, generous by the readers' count. Pairs in which both solutions derive their answer:
+
+| Pair | Judged a different method |
+|---|---|
+| The base model's two answers to an item (floor) | 2.0% |
+| A trained member against the base model | 3.0% (own arm 3.1%, plain arm 2.9%) |
+| The two arms of one lineage | 4.0% |
+| Two lineages in the same arm | 5.9% |
+
+No difference from the floor is distinguishable from zero (member against base: +1.5 points, interval −0.9 to +4.1), and the own-direction arm does not differ from the plain one (+1.5, −0.3 to +3.6). Counting all pairs, the own arm reads 8.8% against 4.3%: the surplus is answers that state a result without deriving it, which the judge flags in twice as many of the own arm's pairs (3.9% against 1.7%). This repeats what a reader found on the 1.7B: the own-direction reward changes manner and thins the working, and leaves the method where it was.
+
+The larger-model stage on single-answer problems is complete. Its findings are in `docs/findings/scale.md`.

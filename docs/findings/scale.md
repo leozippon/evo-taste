@@ -37,20 +37,24 @@ Four lineages started from the bare 27B were trained plainly for 12 steps.
 - **Accuracy did not move**: on a fixed probe set it changed by +0.5, +0.2, −0.2 and −2.7 points, within the noise of the probe.
 - **Distance from the base model grew fast**: to between 0.13 and 0.35 nats per token in 12 steps, most of it in the last three, where the 1.7B took 90 steps to reach 0.17.
 
-Each lineage was then cloned into plain training and into the reward that favours the member's own direction. That comparison is running and will be reported here.
+Each lineage was then cloned into plain training and into the reward that favours the member's own direction, for 12 more steps at a third of the learning rate, and all eight clones were compared with the base model on 941 problems from the selection suite.
+
+- **Training brought no accuracy.** The plainly trained clones are 0.9 points below the base model (interval −2.5 to +0.8). Their answers are two to three times shorter and almost never cut off. Where the base model had been losing answers to the token limit they gained (math +3, code +5); where it had not they lost (logic −4), and the lineage that shortened most lost 6 points.
+- **A lineage's own direction is still a cost.** Against its plain sibling, the clone rewarded for its own direction moved further from the base model in all four lineages (by a third) and was 1.2 points less accurate (interval −2.9 to +0.8; lower in three lineages of four, and in all four on held-out problems of the training sources). This is the 1.7B result on a smaller scale, from a run a quarter as long.
+- **Method did not move.** A trained member's correct answer uses a different method from the base model's in 3% of cases, against a floor of 2% between two answers of the base model itself, and the two arms do not differ. What the own-direction reward did change is that twice as many of its members' answers state a result without deriving it.
 
 ## What this says about the thesis
 
 - **The caveat is answered, against the thesis.** The reason every amplification rule on the small model amplified manner was not the model's size. Manner is what varies between a model's attempts; method does not, at 1.7B, 4B or 27B.
 - **Where a second method exists it has no reward to grow on.** On problems with one correct answer every correct method is paid the same, the default method is the more reliable one, and the alternative does not solve what the default fails. A preference among methods can drift but cannot be selected for.
-- **The thesis needs tasks on which the method is a free choice with consequences**: open problems without a single right answer, scored by the quality of the result. A feasibility check on such tasks is under way.
+- **The thesis needs tasks on which the method is a free choice with consequences**: open problems without a single right answer, scored by the quality of the result. A first census of such tasks found what single-answer problems lack: a model's own attempts differ in method in a quarter to three in ten pairs, they differ widely in score, and the method is part of the reason ([design/open-tasks.md](../design/open-tasks.md)).
 
 ## Caveats
 
 - Method is judged by a model and checked by readers on samples; the judge's figures are upper bounds and the reader-scaled ones rest on a few dozen confirmed pairs per kind.
 - All models ran with thinking disabled, as in all of this project's training. What a model does inside a hidden reasoning phase was not measured.
 - Three task domains with single correct answers: math, unit-tested code, and multiple-choice or verdict logic.
-- The training result is four lineages for 12 steps on one learning rate, which turned out too high for the later steps.
+- The training result is four lineages for 24 steps, with a learning rate that turned out too high for the first half; the comparison of the two arms cannot reach conventional significance across four lineages.
 - Nothing here has been tested on the blind vault.
 
 ## Where the evidence is
