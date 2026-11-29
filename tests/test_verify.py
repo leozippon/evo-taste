@@ -1,6 +1,7 @@
 """Verifier behaviour: false credit is the error that matters most, so most cases here are answers that must be
 rejected (near misses, hedges, the wrong wrapper, an answer only in the reasoning, programs that cheat or hang)."""
 
+import threading
 import time
 
 import pytest
@@ -505,3 +506,24 @@ def test_an_unclosed_last_marker_does_not_fall_back():
 
 def test_rules_version_is_exposed():
     assert isinstance(RULES_VERSION, str) and RULES_VERSION
+
+
+def test_a_pool_outlives_the_thread_that_started_its_processes_and_any_idle_death():
+    """The kernel kills a process started from a thread when that thread ends (PR_SET_PDEATHSIG names the thread):
+    the pool replaces processes it finds dead instead of writing to their pipes, losing no job."""
+    pool = Pool(2)
+    jobs = [Job("open", "So \\boxed{2}", "2", "box"), Job("open", "So \\boxed{3}", "2", "box")]
+    try:
+        thread = threading.Thread(target=lambda: pool.run(jobs))  # the processes start in this thread ...
+        thread.start()
+        thread.join()
+        first = [p.proc.pid for p in pool.procs]
+        for p in pool.procs:  # ... and die with it
+            p.proc.wait(timeout=30)
+        assert [v.reward for v in pool.run(jobs)] == [1.0, 0.0]  # used from the main thread afterwards
+        assert not set(first) & {p.proc.pid for p in pool.procs}
+        pool.procs[0].proc.kill()  # an idle process killed from outside
+        pool.procs[0].proc.wait()
+        assert [v.reward for v in pool.run(jobs)] == [1.0, 0.0]
+    finally:
+        pool.close()

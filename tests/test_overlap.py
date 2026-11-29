@@ -3,6 +3,7 @@ probes and adapters of the sequential worker, whatever the order in which member
 each one's generation takes, and a worker killed in the middle of the pipeline resumes to the same end."""
 
 import json
+import threading
 import time
 
 import pytest
@@ -29,14 +30,16 @@ CONFIG = {"profile": {**TINY_PROFILE, "cards": 2}, "strata": {"path": "strata.ts
 class StubSampler(engine_fakes.FakeSampler):
     """The stand-in sampler with its own copy of the model, which it scores with in the sampler thread while the
     trainer's copy updates another member; a generation for a member in `slow` takes longer, and the `fail_at`-th
-    generation raises, as when the worker is killed."""
+    generation raises, as when the worker is killed. `threads` are the threads that generated besides the main one."""
 
     def __init__(self, policy, root, slow=()):
         super().__init__(policy, root)
-        self.slow, self.fail_at, self.calls = set(slow), None, 0
+        self.slow, self.fail_at, self.calls, self.threads = set(slow), None, 0, set()
 
     def generate(self, requests):
         self.calls += 1
+        if threading.current_thread() is not threading.main_thread():
+            self.threads.add(threading.current_thread())
         if self.calls == self.fail_at:
             raise RuntimeError("killed")
         if any(r.model.split("@")[0] in self.slow for r in requests):
@@ -93,6 +96,9 @@ def test_overlapped_steps_leave_every_member_the_sequential_records(sequential, 
         assert got[lineage] == sequential[lineage], lineage
     steps = [r["step"] for r in read_jsonl(run.dir / "members" / "a1" / "history.jsonl")]
     assert steps == [1, 2, 3, 4] and got["a1"]["state"]["status"] == "done"
+    # one sampler thread for the worker's life, through every probe and clone-point drain: processes the verifiers
+    # start from it (on its first scoring) die with the thread that started them
+    assert len(run.sampler.threads) == 1
 
 
 def test_a_worker_killed_in_the_pipeline_resumes_to_the_same_end(sequential, tmp_path, base_model, monkeypatch):

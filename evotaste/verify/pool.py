@@ -8,7 +8,9 @@ tower); that verdict is decided, not verified, because CPU time does not depend 
 outside sandbox runs is MARGIN_S, WALL_FACTOR times the budget: a process it stops with budget to spare was starved,
 and that verdict is undecided. A process that crashes (segmentation fault, abort) on a job gives a decided verdict
 too; one killed by anything else (the kernel's out-of-memory killer) an undecided one. A process dies with its parent
-(PR_SET_PDEATHSIG), and a sandbox dies with its process.
+(PR_SET_PDEATHSIG), and a sandbox dies with its process. The kernel's "parent" is the thread that started the process:
+processes started from a thread that has since ended are dead, and so is any that died idle; a process found dead when
+a job is due for it lost no job and is replaced.
 """
 
 from __future__ import annotations
@@ -147,6 +149,8 @@ class Pool:
             for slot in range(len(self.procs)):
                 if slot not in busy and todo:
                     i = todo.pop()
+                    if self.procs[slot].proc.poll() is not None:  # died while idle (no job lost): replace it
+                        self._replace(slot)
                     self.procs[slot].jobs.send(jobs[i])
                     now = time.monotonic()
                     busy[slot] = (i, now + (timeout if timeout is not None else MARGIN_S), now, self.procs[slot].cpu())

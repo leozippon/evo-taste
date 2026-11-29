@@ -459,7 +459,8 @@ def seed_members(run: Run, members: list[Member]) -> None:
 POLL_S = 60  # a worker whose only remaining members are clones waiting for a parent in another worker polls this often
 
 
-def step_overlapped(run: Run, members: list[Member], checkpoint_every: int) -> list[Member]:
+def step_overlapped(run: Run, members: list[Member], checkpoint_every: int,
+                    sampler_thread: concurrent.futures.ThreadPoolExecutor) -> list[Member]:
     """Amplification steps of a two-card worker, as a two-stage pipeline with one member in each stage: one member's
     generation and the scoring of its answers (a sampler thread, the server's card) overlap another member's check,
     update and publication (this thread, the trainer's card), and members take turns. Each step is exactly the
@@ -468,9 +469,9 @@ def step_overlapped(run: Run, members: list[Member], checkpoint_every: int) -> l
     the member's own state enters, so the order in which members take their turns does not matter. A light
     checkpoint follows a step when due. Once a member is due for a probe, has finished its course or has reached a
     clone point, no further step is started: the steps in flight are completed and the members due for a probe
-    returned."""
+    returned. `sampler_thread` is the worker's one sampler thread, kept for its whole life: processes started from a
+    thread (the verifier's, on its first scoring) die with that thread."""
     ready, due, stop = list(members), [], False
-    pool = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="sampler")
 
     def launch(m: Member):
         tasks = m.step_tasks()
@@ -481,31 +482,28 @@ def step_overlapped(run: Run, members: list[Member], checkpoint_every: int) -> l
             samples = run.sampler.generate(requests)
             generate_s = time.perf_counter() - t0
             return m, tasks, samples, rollout_records(tasks, samples), generate_s
-        return pool.submit(sample)
+        return sampler_thread.submit(sample)
 
-    try:
-        future = None
-        while True:
-            if future is None:
-                if stop or not ready:
-                    break
-                future = launch(ready.pop(0))
-            m, tasks, samples, scored, generate_s = future.result()
-            future = launch(ready.pop(0)) if ready and not stop else None
-            t0 = time.perf_counter()
-            m.amplify(tasks, samples, scored, generate_s, 1)
-            log.info("step: %s@%d (rollouts %.0f s, then %.0f s on the trainer%s)", m.lin.id, m.lin.step, generate_s,
-                     time.perf_counter() - t0, " while the next member's were generated" if future else "")
-            if m.probe_due():
-                due.append(m)
-                stop = True
-                continue
-            if m.checkpoint_due(checkpoint_every):
-                m.light_checkpoint()
-            stop = stop or m.lin.step in m.clone_points  # its clones may start now
-            ready.append(m)
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+    future = None
+    while True:
+        if future is None:
+            if stop or not ready:
+                break
+            future = launch(ready.pop(0))
+        m, tasks, samples, scored, generate_s = future.result()
+        future = launch(ready.pop(0)) if ready and not stop else None
+        t0 = time.perf_counter()
+        m.amplify(tasks, samples, scored, generate_s, 1)
+        log.info("step: %s@%d (rollouts %.0f s, then %.0f s on the trainer%s)", m.lin.id, m.lin.step, generate_s,
+                 time.perf_counter() - t0, " while the next member's were generated" if future else "")
+        if m.probe_due():
+            due.append(m)
+            stop = True
+            continue
+        if m.checkpoint_due(checkpoint_every):
+            m.light_checkpoint()
+        stop = stop or m.lin.step in m.clone_points  # its clones may start now
+        ready.append(m)
     return due
 
 
@@ -516,7 +514,18 @@ def advance(run: Run, slots: list[str], checkpoint_every: int | None = None, ove
     checkpoint (no probe) is written every `checkpoint_every` steps and at every clone point."""
     checkpoint_every = checkpoint_every or run.cfg.probes.every
     members: dict[str, Member] = {}
+    # one sampler thread for the worker's whole life: the verifier's processes, started on its first scoring, live as
+    # long as the thread that started them
+    sampler_thread = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="sampler") if overlap else None
+    try:
+        _advance(run, slots, checkpoint_every, members, sampler_thread)
+    finally:
+        if sampler_thread is not None:
+            sampler_thread.shutdown(wait=False, cancel_futures=True)
 
+
+def _advance(run: Run, slots: list[str], checkpoint_every: int, members: dict,
+             sampler_thread: concurrent.futures.ThreadPoolExecutor | None) -> None:
     def living() -> list[Member]:
         out = []
         for slot in slots:
@@ -561,8 +570,8 @@ def advance(run: Run, slots: list[str], checkpoint_every: int | None = None, ove
         for m in stepping:
             if m.version is None:
                 m.publish()
-        if stepping and overlap:
-            due = step_overlapped(run, stepping, checkpoint_every)
+        if stepping and sampler_thread is not None:
+            due = step_overlapped(run, stepping, checkpoint_every, sampler_thread)
             if due:
                 probe(run, due)
         elif stepping:

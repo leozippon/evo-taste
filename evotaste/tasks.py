@@ -323,6 +323,8 @@ class ScorerPool:
             for slot in range(len(self.procs)):
                 if slot not in busy and todo:
                     i = todo.pop()
+                    if self.procs[slot].proc.poll() is not None:  # died while idle (no job lost): replace it
+                        self._replace(slot)
                     proc, task = self.procs[slot], jobs[i][0]
                     proc.jobs.send(jobs[i])
                     key = _dataset_key(task)
