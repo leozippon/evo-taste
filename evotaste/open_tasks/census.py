@@ -30,6 +30,7 @@ import collections
 import concurrent.futures
 import dataclasses
 import hashlib
+import itertools
 import json
 import logging
 import multiprocessing
@@ -62,6 +63,26 @@ PROBLEM_CODE = ("__init__.py", "core.py", "binpacking.py", "blackbox.py", "knaps
                 "pmedian.py", "setcover.py", "steiner.py", "programs")
 RUN_CODE = ("harness.py", "../verify/sandbox.py", "../verify/supervisor.py")
 PAIR_CODE = ("constructs.py",)
+PHASES_CODE = ("phases.py", "harness.py", "../verify/sandbox.py", "../verify/supervisor.py")  # the phases stage
+GROUPS = {"problems": PROBLEM_CODE, "run": RUN_CODE, "pairs": PAIR_CODE, "phases": PHASES_CODE}
+STAGE_GROUPS = {"problems": ("problems",), "attempts": ("problems", "run"), "pairs": ("problems", "run", "pairs"),
+                "judge": ("problems", "run", "pairs")}
+# Earlier versions of that code, accepted when a finished stage is read for a report, never when a stage is run or
+# continued: group -> SHA-256 -> what changed since and the evidence that its records are those the current code makes.
+# An entry stands while later changes leave such records as they are; a change that would alter them removes it.
+EARLIER = {
+    "problems": {"723fa475d01e2c7fd483da4db07c4bdb43fae3ae5485e0a70f5d9b45e20deb47":
+                 "the families before e402d77 (a black-box coordinate too large for a float was an error, not "
+                 "invalid): the open-1 problems built again by e402d77 are identical, and its self-test scores the "
+                 "same"},
+    "run": {"b7001ce89e435692fcf210a5bf46c88841be34a1b43a4ced01e384bb2c43c04c":
+            "the harness before e402d77 (other libraries importable; malformed output an error, not a crash): the "
+            "840 scored open-1 attempts scored again by e402d77 keep their records, but for one program "
+            "nondeterministic by itself"},
+    "phases": {"b044aaa668e6dca464dce91a2e40e41d395045e9e7917cb6d113fa8d5a33cec2":
+               "the phase instrument and harness before e402d77: the open-1 readings made again by e402d77 are "
+               "identical"},
+}
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -124,16 +145,23 @@ def _model_id(cfg: dict, label: str) -> dict:
             "args": m["server"]["args"]}
 
 
-def manifest(cfg: dict, stage: str, label: str | None = None) -> dict:
-    """What a stage's records depend on: its settings, the code it runs and, by hash, the stages it reads."""
+def codes() -> dict[str, str]:
+    """The current code's SHA-256 by group."""
+    return {g: code_sha(parts) for g, parts in GROUPS.items()}
+
+
+def manifest(cfg: dict, stage: str, label: str | None = None, code: dict | None = None) -> dict:
+    """What a stage's records depend on: its settings, the code it runs (`code`: SHA-256 by group, the current code's
+    by default) and, by hash, the stages it reads."""
+    code = code or codes()
     if stage == "problems":
         own = {k: cfg[k] for k in ("families", "seed", "instances", "time_limit_s", "memory_mb")}
-        own["code"], up = code_sha(PROBLEM_CODE), []
+        own["code"], up = code["problems"], []
     elif stage == "attempts":
-        own = {"model": _model_id(cfg, label), "attempts": cfg["attempts"], "code": code_sha(RUN_CODE)}
+        own = {"model": _model_id(cfg, label), "attempts": cfg["attempts"], "code": code["run"]}
         up = [("problems", None)]
     elif stage == "pairs":
-        own = {"pairs": cfg["pairs"], "code": code_sha(PAIR_CODE)}
+        own = {"pairs": cfg["pairs"], "code": code["pairs"]}
         up = [("attempts", lbl) for lbl in cfg["pairs"]["subjects"]]
     elif stage == "judge":
         own = {"model": _model_id(cfg, cfg["judge"]["model"]), "judge": cfg["judge"]}
@@ -141,8 +169,30 @@ def manifest(cfg: dict, stage: str, label: str | None = None) -> dict:
     else:
         raise ValueError(f"unknown stage {stage!r}")
     body = {"stage": stage, "model": label, "config": own,
-            "upstream": {method._key(s, lbl): manifest(cfg, s, lbl)["sha256"] for s, lbl in up}}
+            "upstream": {method._key(s, lbl): manifest(cfg, s, lbl, code)["sha256"] for s, lbl in up}}
     return body | {"sha256": method._sha(body)}
+
+
+def accepted(base: Path, stage: str, label: str | None, build, groups: tuple[str, ...]) -> dict:
+    """The manifest a finished stage is read against for a report: `build(code)` for the current code or, when the
+    stored manifest is that of an earlier version of the `groups`' code listed in EARLIER, for that version (logged)."""
+    stored = method.stored_manifest(base, stage, label)["sha256"]
+    now = codes()
+    for choice in itertools.product(*([now[g], *EARLIER.get(g, {})] for g in groups)):
+        code = now | dict(zip(groups, choice))
+        m = build(code)
+        if m["sha256"] == stored:
+            earlier = [f"{g} {code[g][:12]}" for g in groups if code[g] != now[g]]
+            if earlier:
+                log.warning("%s: read as made by earlier code (%s; census.EARLIER says why it is accepted)",
+                            method._key(stage, label), ", ".join(earlier))
+            return m
+    return build(now)
+
+
+def report_manifest(cfg: dict, stage: str, label: str | None = None) -> dict:
+    """A census stage's manifest for reading it in a report (`accepted`)."""
+    return accepted(out_dir(cfg), stage, label, lambda code: manifest(cfg, stage, label, code), STAGE_GROUPS[stage])
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -198,8 +248,10 @@ def run_problems(cfg: dict) -> None:
     log.info("wrote %d problems of %d families", len(problems), len(cfg["families"]))
 
 
-def read_problems(cfg: dict) -> list[dict]:
-    return method.read_stage(out_dir(cfg), "problems", None, manifest(cfg, "problems"))
+def read_problems(cfg: dict, report: bool = False) -> list[dict]:
+    """The problems; `report`: read for a report, so also as made by an accepted earlier code version."""
+    return method.read_stage(out_dir(cfg), "problems", None,
+                             report_manifest(cfg, "problems") if report else manifest(cfg, "problems"))
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -264,8 +316,10 @@ def run_attempts(cfg: dict, label: str, shard: str, attach: str | None, override
         runner.close()
 
 
-def read_attempts(cfg: dict, label: str) -> list[dict]:
-    return method.read_stage(out_dir(cfg), "attempts", label, manifest(cfg, "attempts", label))
+def read_attempts(cfg: dict, label: str, report: bool = False) -> list[dict]:
+    """A model's attempts; `report` as for read_problems."""
+    return method.read_stage(out_dir(cfg), "attempts", label,
+                             report_manifest(cfg, "attempts", label) if report else manifest(cfg, "attempts", label))
 
 
 # ---------------------------------------------------------------------------------------------------------------

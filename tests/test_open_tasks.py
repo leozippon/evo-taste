@@ -299,6 +299,27 @@ def test_harness_outcomes(runner):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# Reading finished stages made by earlier code
+
+
+def test_reports_accept_only_listed_earlier_code(tmp_path, monkeypatch, caplog):
+    from evotaste import method
+    from evotaste.records import write_jsonl_gz
+
+    cfg = {"name": "t", "families": ["makespan"], "seed": 1, "instances": 4, "time_limit_s": 2, "memory_mb": 1024}
+    monkeypatch.setattr(census, "out_dir", lambda c: tmp_path)
+    earlier = "0" * 64
+    method.open_stage(tmp_path, census.manifest(cfg, "problems", None, census.codes() | {"problems": earlier}), 1, 1)
+    write_jsonl_gz(method.chunk_path(method.stage_dir(tmp_path, "problems", None), 0), [{"id": "p"}])
+    with pytest.raises(SystemExit):
+        census.read_problems(cfg, report=True)  # an earlier version not listed
+    monkeypatch.setitem(census.EARLIER, "problems", {earlier: "a test"})
+    assert census.read_problems(cfg, report=True) == [{"id": "p"}] and "read as made by earlier code" in caplog.text
+    with pytest.raises(SystemExit):
+        census.read_problems(cfg)  # a stage's own read stays exact
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # Program extraction and pairs
 
 

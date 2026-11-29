@@ -18,6 +18,7 @@ import logging
 import sys
 from pathlib import Path
 
+from evotaste import method
 from evotaste.open_tasks import census, family
 from evotaste.open_tasks.core import BANDS, KINDS, program_text
 from evotaste.open_tasks.harness import Runner
@@ -46,8 +47,9 @@ def check(scores: dict[str, dict]) -> list[str]:
 
 
 def run(cfg: dict) -> int:
-    census.run_problems(cfg)
-    problems = census.read_problems(cfg)
+    if not method.chunk_path(method.stage_dir(census.out_dir(cfg), "problems", None), 0).exists():
+        census.run_problems(cfg)
+    problems = census.read_problems(cfg, report=True)  # a check of the current code on the problems as they are
     runner = Runner(cfg["workers"], cfg["time_limit_s"], cfg["memory_mb"])
     try:
         assessed = runner.evaluate([(family(p["family"]), p, program_text(family(p["family"]), kind))

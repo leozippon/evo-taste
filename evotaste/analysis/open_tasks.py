@@ -69,17 +69,17 @@ GROUPS = {
 
 def load(cfg: dict) -> dict:
     """The census's records: problems, attempts per model (the models whose attempts stage exists), pairs and judged
-    pairs (None while those stages are missing), each checked against the config's manifests."""
+    pairs (None while those stages are missing), each checked against the config's manifests (census.accepted)."""
     base = census.out_dir(cfg)
-    problems = census.read_problems(cfg)
+    problems = census.read_problems(cfg, report=True)
     attempts = {}
     for label in cfg["models"]:
         if method.manifest_path(base, "attempts", label).exists():
-            attempts[label] = census.read_attempts(cfg, label)
+            attempts[label] = census.read_attempts(cfg, label, report=True)
     judged = None
     if method.manifest_path(base, "judge", None).exists():
-        method.stored_manifest(base, "pairs", expected=census.manifest(cfg, "pairs"))
-        judged = method.read_stage(base, "judge", None, census.manifest(cfg, "judge"))
+        method.stored_manifest(base, "pairs", expected=census.report_manifest(cfg, "pairs"))
+        judged = method.read_stage(base, "judge", None, census.report_manifest(cfg, "judge"))
     return {"problems": problems, "attempts": attempts, "judged": judged}
 
 

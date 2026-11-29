@@ -47,10 +47,10 @@ def reading(r: dict) -> str:
 
 def load(cfg: dict) -> dict:
     base = census.out_dir(cfg)
-    out = {"problems": census.read_problems(cfg), "phases": {}}
+    out = {"problems": census.read_problems(cfg, report=True), "phases": {}}
     for label in [*cfg["models"], "references"]:
         if method.manifest_path(base, phases.STAGE, label).exists():
-            out["phases"][label] = method.read_stage(base, phases.STAGE, label, phases.manifest(cfg, label))
+            out["phases"][label] = method.read_stage(base, phases.STAGE, label, phases.report_manifest(cfg, label))
     return out
 
 

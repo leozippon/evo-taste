@@ -948,21 +948,29 @@ class Instrument:
 
 
 STAGE = "phases"
-CODE = ("phases.py", "harness.py", "../verify/sandbox.py", "../verify/supervisor.py")
 
 
-def manifest(cfg: dict, label: str) -> dict:
-    """What a phases stage's records depend on: the instrument's code and settings and, by hash, the attempts read
-    (for the reference programs, the problems)."""
+def manifest(cfg: dict, label: str, code: dict | None = None) -> dict:
+    """What a phases stage's records depend on: the instrument's code (census.PHASES_CODE; `code` as for
+    census.manifest) and settings and, by hash, the attempts read (for the reference programs, the problems)."""
     from evotaste import method
     from evotaste.open_tasks import census
 
-    up = {"problems": census.manifest(cfg, "problems")["sha256"]} if label == "references" else \
-        {f"attempts/{label}": census.manifest(cfg, "attempts", label)["sha256"]}
+    code = code or census.codes()
+    up = {"problems": census.manifest(cfg, "problems", None, code)["sha256"]} if label == "references" else \
+        {f"attempts/{label}": census.manifest(cfg, "attempts", label, code)["sha256"]}
     body = {"stage": STAGE, "model": label, "upstream": up,
-            "config": {"code": census.code_sha(CODE), "time_factor": TIME_FACTOR, "degenerate": DEGENERATE,
+            "config": {"code": code["phases"], "time_factor": TIME_FACTOR, "degenerate": DEGENERATE,
                        "time_limit_s": cfg["time_limit_s"], "memory_mb": cfg["memory_mb"]}}
     return body | {"sha256": method._sha(body)}
+
+
+def report_manifest(cfg: dict, label: str) -> dict:
+    """A phases stage's manifest for reading it in a report (census.accepted)."""
+    from evotaste.open_tasks import census
+
+    return census.accepted(census.out_dir(cfg), STAGE, label, lambda code: manifest(cfg, label, code),
+                           ("problems", "run", "phases"))
 
 
 def run_stage(cfg: dict, references: bool) -> None:
