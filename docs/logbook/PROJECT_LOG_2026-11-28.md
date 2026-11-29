@@ -112,3 +112,54 @@ A reader then read all 102 alternatives the 27B produced in the smoke run (51 it
 Two measurements were added to the full run after the smoke: per-solution derive flags in the judge, and a rescue stage (`evotaste/rescues.py`): on problems where a model's own attempt failed, the model is shown that attempt and asked either for a different method or simply to try again, and both are compared with a plain fresh attempt. The first census asks whether other methods exist; this one asks whether they solve what the default method does not.
 
 If the full run confirms the smoke, the single method per problem is not a property of the small model: a model sixteen times larger also reuses one method spontaneously, and what size adds is a limited ability to produce another when asked, mostly in code.
+
+## The engine on the 27B: accepted
+
+The engine now runs on Qwen3.8-27B (`docs/dev/SCALE_SPEC.md`, WP-S; operation in `docs/dev/SCALE_NOTES.md`). What changed:
+
+- **Model profiles** (`configs/models.yaml`): everything that depends on the base model is one entry, frozen into a run when it is prepared. Profiles exist for the 1.7B (its previous settings), the 4B instruct model and the 27B.
+- **Trainer on 8-bit weights**: the 27B's frozen weights stay in 8-bit storage on the trainer's card and are expanded layer by layer at use. Faster kernels for the linear-attention layers were installed (update 1.39 times faster, agreement unchanged).
+- **Two cards per worker**, sampler on one and trainer on the other, with one member's sampling overlapping another member's update. Measured: 7.3 member-steps per hour per pair without the overlap, about 10 with it (a member-step of 24 × 4 every 6 minutes). The pair is limited by generation: 300 to 380 s for 96 answers, against 100 to 280 s for the update.
+- **Consistency limits per model**, set from measurement. On the 27B a served base model in place of a member's adapter is caught once the member has moved about 0.003 nats per token (about three updates).
+- **Per-update deviation** from the base model is recorded for every member at every step.
+- The 1.7B is unchanged: on identical inputs the old and new trainer give bit-identical adapters and log-probabilities; whole runs differ only as two runs of the same code do, because the sampler is not reproducible.
+- Server cache budget on the 27B is 8G: at 9G the server ran out of memory during a probe beside another user's 2.7 GB process.
+
+Acceptance run (`wps-accept27`, GPUs 1 and 5, handed back by the other session at 11:55): unseeded members, a distilled one, a taste-shaped clone added to a running run, a kill before a checkpoint and a resume, the swap check, an evaluation in two shards and a deviation pass all behaved as specified.
+
+Learning rate. Deviation from the base model after updates 1 to 5, same prompts for all:
+
+| Updates | 27B at 1e-4 | 27B at 3e-4 | 1.7B at 1e-4 |
+|---|---|---|---|
+| 1 | 0.0005 | 0.0054 | 0.0015 |
+| 2 | 0.0012 | 0.016 | 0.0094 |
+| 3 | 0.0032 | 0.027 | 0.021 |
+| 4 | 0.0036 | 0.044 | 0.028 |
+| 5 | 0.0044 | 0.070 | 0.031 |
+
+At 1e-4 the 27B moves about seven times less per update than the 1.7B. At 3e-4 it matches the 1.7B for three updates and then keeps growing by about 1.6 times per update where the 1.7B levels off; batch accuracy stays in the base model's range over six updates. Pilot G uses 3e-4, and its per-update deviation is watched for acceleration.
+
+Other observations from the acceptance run:
+
+- Length is the first thing training changes on the 27B. On the fixed probe set the 3e-4 member's answers went from 1,091 to 838 tokens and from 7.3% to 3.4% cut off within six updates. In training batches, math answers average 1,750 to 2,140 tokens and up to 30% of them are cut off; 15 to 25% of answers pass the free 2,048 tokens.
+- For the taste-shaped reward, scoring answers under member and base model costs 134 to 156 s per step. Just after cloning from a barely trained parent, the characteristic score varies within a problem by only 0.002 to 0.003 nats per token (0.03 to 0.04 on the 1.7B at step 45), so the reward amplifies a very small signal until the member has moved.
+
+## The 27B's own strata, and typicality
+
+From the method census's 27B attempts (1,800 train items, 8 attempts each):
+
+| Domain | Never solved | Solved sometimes | Mastered | Accuracy | Cut off at 4,096 tokens |
+|---|---|---|---|---|---|
+| Math | 212 | 154 | 534 | 0.66 | 22% |
+| Code | 18 | 156 | 426 | 0.83 | 5% |
+| Logic | 38 | 54 | 208 | 0.77 | 5% |
+
+- Of the 268 items never solved, 136 have at least six of eight attempts cut off at the token limit. With thinking disabled the 27B deliberates in the open on hard math problems ("Wait, looking closely…", "Let's reconsider"), without looping, and runs out of room. A large part of what is hard for the 27B in this environment is finishing.
+- Preliminary, on the data available at 14:15: correct attempts are more typical of the model than wrong ones at both sizes. Within problems with mixed outcomes, the standardised difference in mean token log-probability is 0.25 for the 1.7B and 0.52 for the 27B (0.27 with cut-off answers excluded). Accuracy rises from the least to the most typical third of a problem's attempts from 0.41 to 0.50 for the 1.7B and from 0.53 to 0.70 for the 27B. The relation that made distance from the base model costly on the small model is at least as strong on the large one.
+
+## Pilot G started
+
+Design: `docs/dev/SCALE_SPEC.md`, WP-G; config `configs/run/pilot-g.yaml`. Four unseeded 27B lineages `g1`–`g4` under the centred rule, 24 problems × 4 attempts, learning rate 3e-4, to step 12; then each is cloned into plain training and the taste-shaped reward toward its own direction, to step 24.
+
+- Strata table from the method census (`results/census/method-2-27b/strata.tsv`, SHA-256 `ba5d559e…2444`). The engine's fixed domain mix does not fit these strata, so a run can now set shares by stratum with domains as available: per step 13 to 14 sweet problems, 4 to 5 never solved, 6 mastered; over 24 steps 317 sweet (math 134, code 136, logic 47), 115 never solved, 144 mastered; no item twice.
+- Phase 1 (the four parents) started at 18:02 on GPUs 1 and 5 under the supervisor; expected to reach step 12, with probes, between 01:00 and 02:00 on 29 November. Phase 2 (eight clones) follows on two pairs when GPUs 2 and 7 are free.
