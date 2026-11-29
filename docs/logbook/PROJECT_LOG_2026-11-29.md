@@ -53,3 +53,15 @@ Phase 2 was therefore started at 1e-4 for both arms: `gN-pln` (plain) and `gN-ow
 ## Next direction under preparation: open tasks
 
 The census says that on problems with one correct answer there is no variation of method for training to act on, and no reward for a second method. The thesis needs tasks on which the method is a free choice with consequences. As a feasibility check, with no training and no commitment, a small set of open-ended programming tasks is being built (`docs/dev/OPEN_TASKS_SPEC.md`): problems that ask for a program, have no single correct answer and are scored by the quality of what the program returns on hidden instances (packing, routing, scheduling, covering and similar). The same instruments will then measure whether a model's own attempts at such a task differ in method, whether they differ in score, and whether the method explains the score. A third of the task families are held back from the start.
+
+## Pilot G: the consistency limit and a far-moved member
+
+At 01:5x and 02:09 the worker for `g1-pln, g1-own, g2-pln, g2-own` stopped at `g1-pln`'s step 13: the sampler/trainer consistency check read 0.0037 per token (summed measure) against the 27B's limit of 0.003, at a deviation of 0.41. The limit had been set on barely trained adapters.
+
+Re-serving five adapters and scoring 48 answers each showed that the gap of a correctly served adapter is a noise floor of about 0.0008 plus about 0.7% of the member's deviation, with the same sign in parent and both arms; serving the base model in place of the adapter gives a gap of 1.1 to 1.4 times the deviation. So the members were sampled correctly and the limit must scale. New limits for the 27B: 0.003 + 0.025 × deviation for the summed measure and 0.03 + 0.04 × deviation per token, a factor of 2 to 4 above the worst correctly served case and far below a swap. The frozen configuration of the running pilot was migrated by a recorded command that can change only these limits and memory settings. Both workers were restarted at committed steps (13 and 16) and lost none; the pair on GPUs 1 and 5 stood for about 50 minutes.
+
+Also fixed on the way: the evaluation launcher now requires an explicit list of cards (it would have placed shards on any free card of the machine), and the paired analysis accepts a run without stance contexts.
+
+## Morning chain
+
+An unattended chain (`logs/pilot-g/orchestrate-morning.sh`, cards 1, 2, 5, 7 only) runs the open-task census on GPU 7 as soon as the g3/g4 pair has finished, then the evaluation of the eight clones and the base model (`g24`, 941 selection items, one sample, four shards), a deviation pass, and the method comparison of members.
