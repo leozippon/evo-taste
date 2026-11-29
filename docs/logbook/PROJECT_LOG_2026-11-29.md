@@ -65,3 +65,33 @@ Also fixed on the way: the evaluation launcher now requires an explicit list of 
 ## Morning chain
 
 An unattended chain (`logs/pilot-g/orchestrate-morning.sh`, cards 1, 2, 5, 7 only) runs the open-task census on GPU 7 as soon as the g3/g4 pair has finished, then the evaluation of the eight clones and the base model (`g24`, 941 selection items, one sample, four shards), a deviation pass, and the method comparison of members.
+
+## Pilot G: a second overnight failure, in the verifier pool
+
+From 05:04 the worker for `g3-*` and `g4-*` completed step 24 for two members, generated their final probes and died scoring them (`BrokenPipeError` in the verifier pool), four times in a row under the supervisor. Cause: the pool's verifier processes are started with a parent-death signal, which on Linux follows the thread that started them, not the process. The overlapped worker started a new sampling thread for each stretch of steps; on a resumed worker the first scoring happens in that thread, so the pool's processes belonged to it and were killed when it ended before a probe. Phase 1 was spared because its step-0 probe had created the pool from the main thread. Fixed at both ends: the worker keeps one sampling thread for its whole life, and both pools replace a process found dead when a job is due for it. The list was paused from 05:52 until the open-task census released GPU 7; all members stayed committed at step 23. The g1/g2 worker was moved onto the fixed code at a checkpoint before reaching its final probe.
+
+## Open-task census: results
+
+Run `open-1` (06:03 to 07:01 on GPU 7; report `results/open-tasks/open-1/analysis/report.txt`). 64 problems of eight open families (bin packing, black-box minimisation, multi-dimensional knapsack, makespan scheduling, maximum cut, p-median, weighted set cover, Steiner tree), eight parameter settings each; four families are held back and have no code (colouring, capacitated routing, strip packing, travelling salesman). Each problem asks for a program that is run on four hidden instances and scored between 0 and 1 by the quality of its answers: a trivial valid program scores 0.3 by construction, a standard heuristic 0.64 to 0.80, a strong one 0.93 to 1.0. Eight attempts per problem by the 4B and the 27B, thinking disabled. The judge is the method judge with a definition of method for programs (the algorithmic strategy that produces the answer); its verdicts on 150 swapped repeats agree in 91% (kappa 0.86). Reader labels are being collected.
+
+| | 4B | 27B |
+|---|---|---|
+| Attempts that run and return a valid answer | 77% | 57% |
+| Attempts cut off at 4,096 tokens | 8% | 28% |
+| Mean score, all attempts | 0.40 | 0.40 |
+| Mean score of valid attempts | 0.52 | 0.71 |
+| Best of eight attempts | 0.64 | 0.80 |
+| Spread of score among a problem's valid attempts (SD) | 0.11 | 0.09 |
+| Problems whose valid attempts span more than 0.1 in score | 83% | 54% |
+| Two valid attempts use a different method (judge) | 27.6% (20.5 to 34.7) | 27.2% (19.6 to 35.6) |
+| Variant or different | 53% | 85% |
+| Score gap of a pair: different method against same method | 0.19 against 0.03 | 0.16 against 0.11 |
+| Best attempt is not of the most common method | 16% of problems | 19% of problems |
+
+Across models, the 4B and the 27B use different methods on 47% of problems, and the 27B's valid attempt scores higher on 63% (lower on 13%).
+
+By the judge's descriptions, most programs are a constructive greedy rule and nothing more; a minority add an improvement phase (local search, exchange, restarts). For the 4B that minority is 16% of valid attempts and scores 0.10 higher than its construction-only attempts at the same problem (12 of 14 problems). For the 27B it is 51% and the advantage is smaller and uneven (+0.04; large for p-median, set cover and knapsack, absent for bin packing and scheduling). Even the 27B's best attempts sit near the standard heuristic, well below the strong reference.
+
+Reading: on open tasks the three things the thesis needs and single-answer problems lack are all present. A model's own attempts differ in method about ten times as often as on single-answer problems (27% against 2 to 3% by the same judge). The attempts at one problem differ widely in score, so a reward can tell them apart. And the method is part of what makes the difference, along a line that is not specific to one problem: whether a program stops at a construction rule or goes on to improve its answer.
+
+Limits of this census: 64 problems and about a hundred judged pairs per model; a quarter of the 27B's attempts are lost to the token limit; method differences for the 27B's pairs do not yet show a clear score consequence; the families are all heuristic optimisation; nothing was trained.
