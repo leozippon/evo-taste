@@ -23,7 +23,8 @@ Internal current-state notes for the open-task census, a feasibility check of ta
 | `configs/open-tasks-roles.yaml` | the open families' roles in training runs (five training, three selection), by a seeded draw |
 | `evotaste/open_tasks/engine.py` | open tasks in the engine: the task kind and its reward, the roles, the probe and evaluation set, the training families' parameter ranges and the generated stream |
 | `configs/run/pilot-h.yaml`, `configs/run/pilot-h-smoke.yaml` | pilot H and its smoke run |
-| `tests/test_open_engine.py` | roles and refusals, the stream, every reward case in the real sandbox, the config's refusals, reports by role, a worker end to end (about 10 s) |
+| `evotaste/analysis/open_run.py` | an open-task run at a glance, per lineage and probe step, for deciding clones |
+| `tests/test_open_engine.py` | roles and refusals, the stream, every reward case in the real sandbox, the config's refusals, reports by role, a worker end to end and its run report (about 11 s) |
 
 All commands run from the repository root after `source scripts/env.sh`. Stages that generate need one card (`CUDA_VISIBLE_DEVICES=<g>`) with the model's `need_free_mib` free and start and stop their own vLLM server, as in the method census; `--families F,G` runs on some of the config's families under `results/open-tasks/<name>-only-F+G/`.
 
@@ -38,6 +39,7 @@ All commands run from the repository root after `source scripts/env.sh`. Stages 
 | Improvement phases of every valid attempt (no GPU) | `python -m evotaste.open_tasks.phases configs/open-tasks.yaml [--references]` |
 | Their report | `python -m evotaste.analysis.open_task_phases configs/open-tasks.yaml` |
 | Self-test of the training families' parameter ranges (no GPU) | `python -m evotaste.open_tasks.engine ranges [--per-family 12] [--families F,G]` |
+| An open-task run at a glance (no GPU) | `python -m evotaste.analysis.open_run runs/<name> [--out DIR]` |
 
 Outputs, outside git, under `results/open-tasks/<name>/`: `problems/`, `attempts/<label>/`, `pairs.jsonl.gz` and `pairs.json`, `judge/`, the reader sample (`reader-sample.jsonl`, `reader-key.jsonl`, `reader-instructions.txt`), `selftest.txt` and `selftest.json`, `phases/<label>/` (and `phases/references/`), `analysis/`; logs under `logs/open-tasks-<name>/`.
 
@@ -157,7 +159,7 @@ CUDA_VISIBLE_DEVICES=<g> python -m evotaste.worker prepare configs/run/pilot-h-s
 CUDA_VISIBLE_DEVICES=<g> python -m evotaste.worker run runs/pilot-h-smoke --members h1,h2
 ```
 
-Each update's deviation from the base model is `check.deviation` in the members' `history.jsonl`.
+Each update's deviation from the base model is `check.deviation` in the members' `history.jsonl`. `python -m evotaste.analysis.open_run runs/pilot-h` prints, per lineage and committed probe step and for the base model's probe, the mean score and the share of valid programs by role, the answer length and cut-off share, the deviation of the probed adapter, and, from the phase instrument applied to the probe's valid programs, the share with an improvement phase and the share of those that work, by role; then every lineage's deviation per update. The instrument's readings are kept per probe file under `results/<name>/open-run/phases/`, so a later call measures only new probes (three probes of the smoke run took 15 s).
 
 **Smoke run (29 November, GPU 2, at 2e-4).** Stopped after two of its three steps to release the card within 40 minutes, so without its step-3 probe. A step of two members took 11 to 12 minutes: one generation of both members' 256 rollouts, 290 to 315 s (the 12 GiB cache holds 87,000 tokens, so generation is bound by it: 128 probe answers took twice as long as 64); per member, scoring 7 to 31 s, the consistency check 4 to 8 s, the update 83 to 235 s (87,000 to 256,000 completion tokens). Peak memory: the trainer 12.5 GiB allocated, the card 39.6 of 46 GB in use. After one update the deviation was 0.0146 and 0.0137, against 0.0008 for the 4B on single-answer items at 1e-4, and the members' answers swung in opposite directions: `h1` dropped its prose (completions from 1,603 to 758 tokens, none cut off), `h2` lengthened it (from 1,405 to 2,518 tokens, 29% cut off). Training reward 0.395 and 0.436 at step 0, 0.423 and 0.419 at step 1; valid programs 67 and 72%, then 77 and 64%. The step-0 probes, three samples of the base model (both members and the base reference), scored 0.365, 0.424 and 0.435, as the sampling error expects. Records were as intended: statements, programs, per-instance verdicts, rewards and weights agree. The learning rate went down to 5e-5, at which the first update's deviation should be about 0.001 (deviation grows about with the square of the rate).
 

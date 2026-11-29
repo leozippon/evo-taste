@@ -12,6 +12,7 @@ import random
 import pytest
 
 from evotaste import config, member as member_module, worker
+from evotaste.analysis import open_run
 from evotaste.evaluate import summarize
 from evotaste.open_tasks import HeldBack, engine, family, open_families
 from evotaste.open_tasks.core import program_text
@@ -206,7 +207,11 @@ class ProgramSampler(engine_fakes.FakeSampler):
         return out
 
 
-def test_a_worker_trains_probes_and_records_on_open_tasks(tmp_path, base_model):
+@pytest.fixture(scope="module")
+def trained_run(tmp_path_factory, base_model):
+    """A two-member open-task run trained one step, probed at steps 0 and 1, with a probe set of two problems (a
+    training family's and a selection family's)."""
+    tmp_path = tmp_path_factory.mktemp("open")
     problems = [census_problem("bin-packing", "n90-100to700"), census_problem("blackbox", next(
         iter(family("blackbox").settings)))]
     store = tmp_path / "problems"
@@ -229,6 +234,11 @@ def test_a_worker_trains_probes_and_records_on_open_tasks(tmp_path, base_model):
     run.sampler = ProgramSampler(make_policy(base_model), tmp_path / "shm", family_of)
     worker.base_probe(run, run.sampler)
     worker.advance(run, ["a", "b"])
+    return run_dir
+
+
+def test_a_worker_trains_probes_and_records_on_open_tasks(trained_run):
+    run_dir = trained_run
     for m in ("a", "b"):
         d = run_dir / "members" / m
         rollouts = read_jsonl_gz(d / "rollouts" / "step_000000.jsonl.gz")
@@ -240,3 +250,20 @@ def test_a_worker_trains_probes_and_records_on_open_tasks(tmp_path, base_model):
         probes = read_jsonl(d / "probes.jsonl")
         assert [p["step"] for p in probes] == [0, 1]
         assert set(probes[-1]["by_domain"]) == set(probes[-1]["valid_by_domain"]) == {"training", "selection"}
+
+
+def test_the_run_report_reads_phases_once_and_tabulates_every_committed_probe(trained_run, tmp_path, monkeypatch):
+    readings = open_run.phase_records(trained_run, tmp_path, workers=2)
+    assert sorted(readings, key=str) == sorted([("base", None), ("a", 0), ("a", 1), ("b", 0), ("b", 1)], key=str)
+    measured = [r for rs in readings.values() for r in rs]
+    assert measured  # the probes' valid programs: reference programs, whose phases are known
+    for r in measured:
+        if r["family"] == "bin-packing":
+            assert r["phase"] is False
+        else:  # the black box's standard program is a (1+1)-ES, its trivial one returns the centre
+            assert (r["phase"], r["effect"]) in ((True, "working"), (False, None))
+    monkeypatch.setattr("evotaste.open_tasks.phases.Instrument", None)  # a second call measures nothing
+    assert open_run.phase_records(trained_run, tmp_path, workers=2) == readings
+    lines = open_run.table(trained_run, readings).splitlines()
+    assert [line.split()[:2] for line in lines[1:6]] == [["base", "-"], ["a", "0"], ["a", "1"], ["b", "0"], ["b", "1"]]
+    assert lines[2].split()[8] == "0.0000" and lines[3].split()[8] == "–"  # step 1 is the last: no update measured it
