@@ -1,7 +1,8 @@
 """Running a program on hidden instances in the sandbox and scoring what it returns.
 
 Each instance is one sandbox run (`evotaste.verify.run_python`, the code verifier's runner, used as it is): a fresh
-interpreter runs HARNESS as main.py, which reads the instance, blocks the clock for the program's own code, lets nothing
+interpreter runs HARNESS as main.py, which reads the instance, blocks the clocks for the program's own code (the
+`time` module's clocks and present-time calendar functions, CPU-time accounts and timer signals), lets nothing
 but the standard library, NumPy and SciPy be imported (the statement's libraries), imports the program (solution.py),
 seeds the global generators of `random` and `numpy.random`, calls the function and writes its return value as JSON to
 the real standard output (the program's own output goes to standard error). Nothing of the program runs in the host's
@@ -40,7 +41,7 @@ RETRIES = 2  # further tries of a run that came back undecided (each is itself u
 ERROR_CHARS = 300
 
 HARNESS = r'''
-import json, os, random, sys, time
+import json, os, random, resource, signal, sys, time
 import numpy
 
 _out = os.fdopen(os.dup(1), "w")
@@ -48,20 +49,28 @@ os.dup2(2, 1)  # whatever the program prints goes to standard error
 with open("/tmp/instance.json") as _f:
     _spec = json.load(_f)
 os.unlink("/tmp/instance.json")  # the program receives its arguments and nothing else
-_SOLUTION = "/tmp/solution.py"
+_OWN = ("/tmp/solution.py", "<string>")  # the program's code, and code it compiled from a string (eval, exec)
 
 
-def _guarded(real):
-    def clock(*args):
-        if sys._getframe(1).f_code.co_filename == _SOLUTION:
+def _guarded(real, reads=lambda args: True):
+    """`real`, raising when the program's own code calls it in a way that reads a clock (`reads` of the arguments)."""
+    def clock(*args, **kwargs):
+        if reads(args) and sys._getframe(1).f_code.co_filename in _OWN:
             raise RuntimeError("the clock is not available to the program")
-        return real(*args)
+        return real(*args, **kwargs)
     return clock
 
 
-for _name in ("time", "time_ns", "perf_counter", "perf_counter_ns", "monotonic", "monotonic_ns", "process_time",
-              "process_time_ns", "thread_time", "thread_time_ns", "clock_gettime", "clock_gettime_ns"):
-    setattr(time, _name, _guarded(getattr(time, _name)))
+# the clocks, the calendar functions when they read the present time, CPU-time accounts and timer signals
+for _module, _names, _reads in (
+        (time, ("time", "time_ns", "perf_counter", "perf_counter_ns", "monotonic", "monotonic_ns", "process_time",
+                "process_time_ns", "thread_time", "thread_time_ns", "clock_gettime", "clock_gettime_ns"), None),
+        (time, ("localtime", "gmtime", "ctime"), lambda args: not args or args[0] is None),
+        (time, ("asctime",), lambda args: not args),
+        (time, ("strftime",), lambda args: len(args) < 2),
+        (os, ("times",), None), (resource, ("getrusage",), None), (signal, ("setitimer", "getitimer", "alarm"), None)):
+    for _name in _names:
+        setattr(_module, _name, _guarded(getattr(_module, _name), _reads or (lambda args: True)))
 
 
 class _OneThreadHighs:

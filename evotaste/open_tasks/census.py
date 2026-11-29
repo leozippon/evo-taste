@@ -76,12 +76,13 @@ EARLIER = {
                  "invalid): the open-1 problems built again by e402d77 are identical, and its self-test scores the "
                  "same"},
     "run": {"b7001ce89e435692fcf210a5bf46c88841be34a1b43a4ced01e384bb2c43c04c":
-            "the harness before e402d77 (other libraries importable; malformed output an error, not a crash): the "
-            "840 scored open-1 attempts scored again by e402d77 keep their records, but for one program "
-            "nondeterministic by itself"},
+            "the harness before e402d77 (other libraries importable; malformed output an error, not a crash) and the "
+            "sandbox's key-store filter and the wider clock guard: the 840 scored open-1 attempts scored again after "
+            "e402d77 and after the clock guard keep their records, but for two programs nondeterministic by "
+            "themselves (ARPACK's eigsh without a start vector)"},
     "phases": {"b044aaa668e6dca464dce91a2e40e41d395045e9e7917cb6d113fa8d5a33cec2":
-               "the phase instrument and harness before e402d77: the open-1 readings made again by e402d77 are "
-               "identical"},
+               "the phase instrument and harness before e402d77: the open-1 readings made again after e402d77 and "
+               "after the clock guard are identical"},
 }
 
 

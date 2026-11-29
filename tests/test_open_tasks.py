@@ -216,6 +216,25 @@ CASES = {
     "clock": ("def pack(sizes, capacity, seed):\n    t = time.perf_counter()\n    return [0, 1, 0, 1, 2, 2]", "crash"),
     "clock imported": ("from time import time as now\ndef pack(sizes, capacity, seed):\n    now()\n    return [0] * 6",
                        "crash"),
+    "clock in eval": ("def pack(sizes, capacity, seed):\n    eval('time.perf_counter()')\n"
+                      "    return [0, 1, 0, 1, 2, 2]", "crash"),
+    "clock in exec": ("def pack(sizes, capacity, seed):\n    exec('import time\\ntime.time()')\n"
+                      "    return [0, 1, 0, 1, 2, 2]", "crash"),
+    "present local time": ("def pack(sizes, capacity, seed):\n    time.localtime()\n    return [0, 1, 0, 1, 2, 2]",
+                           "crash"),
+    "present time formatted": ("def pack(sizes, capacity, seed):\n    time.strftime('%S')\n"
+                               "    return [0, 1, 0, 1, 2, 2]", "crash"),
+    "given time formatted": ("def pack(sizes, capacity, seed):\n    time.strftime('%Y', time.gmtime(0))\n"
+                             "    time.ctime(0)\n    return [0, 1, 0, 1, 2, 2]", "ok"),
+    "CPU-time account": ("import resource\ndef pack(sizes, capacity, seed):\n"
+                         "    resource.getrusage(resource.RUSAGE_SELF)\n    return [0, 1, 0, 1, 2, 2]", "crash"),
+    "process times": ("def pack(sizes, capacity, seed):\n    os.times()\n    return [0, 1, 0, 1, 2, 2]", "crash"),
+    "CPU-time signal": ("import signal\ndef pack(sizes, capacity, seed):\n"
+                        "    signal.setitimer(signal.ITIMER_PROF, 0.5)\n    return [0, 1, 0, 1, 2, 2]", "crash"),
+    "alarm": ("from signal import alarm\ndef pack(sizes, capacity, seed):\n    alarm(1)\n"
+              "    return [0, 1, 0, 1, 2, 2]", "crash"),
+    "a library reads its clock": ("import logging\ndef pack(sizes, capacity, seed):\n"
+                                  "    logging.getLogger('p').warning('w')\n    return [0, 1, 0, 1, 2, 2]", "ok"),
     "unseeded": ("def pack(sizes, capacity, seed):\n    b = list(range(6))\n    random.Random().shuffle(b)\n"
                  "    return b", "nondeterministic"),
     "busy": ("def pack(sizes, capacity, seed):\n    while True:\n        pass", "late"),
@@ -288,7 +307,9 @@ def test_harness_outcomes(runner):
     assert results[-1]["status"] == "no program" and results[-1]["score"] == 0
     by = dict(zip(names, results))
     assert by["ok"]["score"] == pytest.approx(1.0) and by["ok"]["reproducible"]
-    assert "clock" in by["clock"]["instances"][0]["error"]
+    for n in ("clock", "clock in eval", "clock in exec", "present local time", "present time formatted",
+              "CPU-time account", "process times", "CPU-time signal", "alarm"):
+        assert "the clock is not available" in by[n]["instances"][0]["error"], (n, by[n])
     assert by["unseeded"]["reproducible"] is False and all(x["score"] == 0 for x in by["unseeded"]["instances"])
     assert by["children burn CPU"]["instances"][0]["cpu_s"] > 1.0  # every process's CPU time counts
     for n in IMPORTS:
