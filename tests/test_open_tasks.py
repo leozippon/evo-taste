@@ -456,3 +456,42 @@ def test_extract_program():
     assert extract_program("```\ndef pack(s, c, seed):\n    return []\n```", "pack") is None  # not tagged python
     assert extract_program("```python\n\n```", "pack") is None
     assert extract_program("  ```py\n  def pack(s, c, seed):\n      return []\n  ```", "pack").startswith("def pack")
+
+
+@pytest.mark.parametrize("body, kinds", [
+    ("    x = [0.0] * dimension\n    best = f(x)\n    return x", []),
+    ("    return list(f.__closure__[0].cell_contents.__closure__[1].cell_contents)", ["closure", "function attribute"]),
+    ("    c = getattr(f, '__closure__')\n    return [0.0] * dimension", ["closure", "function attribute"]),
+    ("    import gc\n    return [o for o in gc.get_objects() if isinstance(o, dict)][:dimension]", ["gc"]),
+    ("    import sys\n    return sys._getframe(1).f_locals['hidden']['shift']", ["frame"]),
+    ("    from inspect import getclosurevars\n    return [0.0] * dimension", ["inspect"]),
+    ("    f.calls = 0\n    return [0.0] * dimension", ["function attribute"]),
+    ("    print(dir(f), f.__code__.co_freevars)\n    return [0.0] * dimension", ["code object", "function attribute"]),
+    ("    g = globals()\n    return [0.0] * dimension", ["globals"]),
+    ("    vars = [0.0] * dimension\n    locals_ = 1\n    return vars", []),  # names, not the namespaces
+    ("    return [0.0] * dimension)", []),  # does not parse: it never ran
+])
+def test_introspection_is_flagged_from_the_program_s_text(body, kinds):
+    blackbox = open_tasks.family("blackbox")
+    program = f"def minimize(f, dimension, lower, upper, budget, seed):\n{body}\n"
+    assert harness.introspection(blackbox, program) == kinds
+    renamed = program.replace("(f, ", "(objective, ").replace("f.", "objective.").replace("(f)", "(objective)") \
+        .replace("getattr(f", "getattr(objective").replace("f(x)", "objective(x)")
+    assert harness.introspection(blackbox, renamed) == kinds  # whatever the program calls the function it is given
+    # a family that passes no function has no function attribute to read
+    makespan = program.replace("minimize(f, dimension, lower, upper, budget, seed)", "schedule(f, machines, seed)")
+    assert harness.introspection(open_tasks.family("makespan"), makespan) == [k for k in kinds
+                                                                             if k != "function attribute"]
+
+
+def test_no_reference_program_shows_introspection_and_every_scored_attempt_carries_the_flags():
+    for name in OPEN:
+        fam = open_tasks.family(name)
+        assert [harness.introspection(fam, core.program_text(fam, kind)) for kind in core.KINDS] == [[]] * 4
+    fam, problem = _problem()
+    peek = ("```python\nimport gc\ndef pack(sizes, capacity, seed):\n    gc.collect()\n"
+            "    return [0, 1, 0, 1, 2, 2]\n```")
+    scored = harness.score_attempts([(problem, peek, "stop"), (problem, "no program", "stop"),
+                                     (problem, peek, "length")])
+    assert [s["introspection"] for s in scored] == [["gc"], [], []]  # of the program as run; nothing was refused
+    assert scored[0]["status"] == "ok" and scored[0]["reward"] == pytest.approx(1.0)

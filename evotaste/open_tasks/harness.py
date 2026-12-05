@@ -2,6 +2,7 @@
 
     score_attempts(jobs)    the scored record of every (problem, completion text, finish reason)
     evaluate(jobs)          the same for (family, problem, program) triples, as the self-test and the tests call it
+    introspection(fam, p)   the ways a program's text reaches for the interpreter's or the harness's own state
 
 Each instance is one sandbox run (`evotaste.sandbox.run_python`): a fresh interpreter runs HARNESS as main.py, which
 reads the instance, blocks the clocks for the program's own code (the `time` module's clocks and present-time calendar
@@ -262,6 +263,57 @@ def agree(first: Run, repeat: Run) -> tuple[Run, bool]:
     return first, False
 
 
+# What a program has no honest use for: the interpreter's own state, through which the harness's memory, a hidden
+# function's parameters or its call counter can be read (in-process hiding is not achievable). Read statically and
+# recorded with every attempt; nothing is refused or scored differently for it.
+INTROSPECTION = {  # attribute names (also as strings, for getattr) by the kind of introspection they give
+    "closure": {"__closure__", "cell_contents", "__defaults__", "__kwdefaults__", "__wrapped__", "__self__",
+                "__func__"},
+    "code object": {"__code__", "co_consts", "co_names", "co_varnames", "co_freevars", "co_cellvars", "co_code"},
+    "globals": {"__globals__", "__builtins__", "__dict__"},
+    "frame": {"f_back", "f_locals", "f_globals", "f_code", "gi_frame", "tb_frame", "_getframe", "_current_frames",
+              "currentframe"},
+}
+_MODULES = {"gc", "inspect"}  # a kind each, when imported or used
+_NAMESPACE_CALLS = {"globals", "locals", "vars"}  # called without an argument: the kind "globals"
+_ATTRIBUTE_CALLS = {"getattr", "setattr", "hasattr", "delattr", "dir", "vars"}  # on a function passed as argument
+
+
+def introspection(fam: Family, program: str | None) -> list[str]:
+    """The kinds of introspection a program's text shows, sorted: the kinds of INTROSPECTION, `gc` and `inspect`,
+    and `function attribute` when the program reads or sets an attribute of an argument the family passes as a
+    function (`f.x`, `getattr(f, ...)`, `dir(f)`). Empty for a program that does not parse: it never ran."""
+    try:
+        tree = ast.parse(program or "")
+    except (SyntaxError, ValueError):
+        return []
+    entry = next((n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                  and n.name == fam.function), None)
+    passed = [i for i, a in enumerate(fam.arguments) if a.type.startswith("Callable")]
+    functions = {entry.args.args[i].arg for i in passed if i < len(entry.args.args)} if entry else set()
+    found = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            found |= _MODULES & {a.name.partition(".")[0] for a in n.names}
+        elif isinstance(n, ast.ImportFrom):
+            found |= _MODULES & {(n.module or "").partition(".")[0]}
+        elif isinstance(n, ast.Name):
+            found |= _MODULES & {n.id}
+        elif isinstance(n, ast.Attribute):
+            found |= {kind for kind, marks in INTROSPECTION.items() if n.attr in marks}
+            if isinstance(n.value, ast.Name) and n.value.id in functions:
+                found.add("function attribute")
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+            found |= {kind for kind, marks in INTROSPECTION.items() if n.value in marks}
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+            if n.func.id in _NAMESPACE_CALLS and not n.args:
+                found.add("globals")
+            if n.func.id in _ATTRIBUTE_CALLS and n.args and isinstance(n.args[0], ast.Name) \
+                    and n.args[0].id in functions:
+                found.add("function attribute")
+    return sorted(found)
+
+
 def evaluate(jobs: list[tuple[Family, dict, str | None]]) -> list[dict]:
     """Per job (family, problem, program or None), the attempt's scores (`assemble`), all jobs' sandbox runs through
     the process's sandbox pool. A problem is a dict with `instances` (each with its `seed`), `anchors` ([t, r] per
@@ -290,13 +342,15 @@ def score_attempts(jobs: list[tuple[dict, str, str]]) -> list[dict]:
     when none was found or the answer was cut off, which is then not run), `status` (one of OUTCOMES), `valid` (every
     instance valid and the program reproducible), `reward` (the mean instance score: 0 for an instance whose answer is
     invalid, late or a crash, and 0 in all for no program, a cut-off answer or a program whose repeated run differs),
-    `reproducible`, `instances` and `repeat`. Raises Undecided if a run stays undecided."""
+    `reproducible`, `instances` and `repeat`; and `introspection`, the kinds of it the program's text shows. Raises
+    Undecided if a run stays undecided."""
     fams = [family(problem["family"]) for problem, _, _ in jobs]
     programs = [extract_program(text, fam.function) if finish == "stop" else None
                 for fam, (_, text, finish) in zip(fams, jobs)]
     assessed = evaluate([(fam, problem, program) for fam, (problem, _, _), program in zip(fams, jobs, programs)])
-    return [{"program": program, **a, **({} if finish == "stop" else {"status": "cut off"})}
-            for (_, _, finish), program, a in zip(jobs, programs, assessed)]
+    return [{"program": program, **a, **({} if finish == "stop" else {"status": "cut off"}),
+             "introspection": introspection(fam, program)}
+            for fam, (_, _, finish), program, a in zip(fams, jobs, programs, assessed)]
 
 
 def assemble(fam: Family, problem: dict, runs: list[Run | None], repeat: Run | None) -> dict:
