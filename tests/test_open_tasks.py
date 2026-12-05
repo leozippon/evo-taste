@@ -236,17 +236,14 @@ def test_statements_state_the_task_and_name_no_method(name):
 
 
 def test_the_stream_is_deterministic_in_equal_family_shares_and_never_draws_a_fixed_setting(monkeypatch):
-    jobs = [problems.stream_jobs(7, step, 32, 32) for step in range(5)]
-    assert jobs == [problems.stream_jobs(7, step, 32, 32) for step in range(5)]  # a pure function of seed and step
-    assert problems.stream_jobs(8, 0, 32, 32) != jobs[0]
+    jobs = [problems.stream_jobs(7, step, 32) for step in range(5)]
+    assert jobs == [problems.stream_jobs(7, step, 32) for step in range(5)]  # a pure function of seed and step
+    assert problems.stream_jobs(8, 0, 32) != jobs[0]
     shares = collections.Counter(j[1] for step in jobs for j in step)
     assert shares == {name: 32 for name in TRAINING}  # equal over every five steps
     for step in jobs:
         per_step = collections.Counter(j[1] for j in step).values()
         assert max(per_step) - min(per_step) <= 1
-    # a member that takes more problems per step sees the others' first
-    wide = problems.stream_jobs(7, 3, 32, 96)
-    assert wide[:32] == jobs[3] and len({j[0] for j in wide}) == 96
     for name in TRAINING:  # many draws, none of them a fixed setting
         rng = random.Random(name)
         assert all(problems.draw_setting(name, rng) not in open_tasks.family(name).settings.values()
@@ -264,25 +261,25 @@ def test_the_fixed_set_holds_every_fixed_setting_of_every_registered_family():
 
 
 def test_a_run_s_problems_are_built_once_and_read_from_its_directory(tmp_path, monkeypatch):
-    monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2, 2))  # two cheap ones
+    monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2))  # two cheap ones
     monkeypatch.setattr(problems, "WORKERS", 2)
-    problems.prepare(tmp_path, 5, 7, 2, 2, 3)  # two steps of width 3: bin-packing, makespan, p-median
+    monkeypatch.setattr(problems, "families", lambda role=None: ["bin-packing", "makespan"])  # planted optima: cheap
+    problems.prepare(tmp_path, 5, 7, 2, 3)  # two steps of three problems
     fixed = problems.fixed(tmp_path)
     assert [p["family"] for p in fixed] == ["bin-packing", "makespan"]
-    batch = problems.stream(tmp_path, 1, 2)
-    assert [(p["id"], p["setting"]) for p in batch] == [("p-median/train-1-0", None), ("set-cover/train-1-1", None)]
-    for p in [*fixed, *problems.stream(tmp_path, 0, 3)]:
+    batch = problems.stream(tmp_path, 1)
+    assert [(p["id"], p["setting"]) for p in batch] == [("makespan/train-1-0", None), ("bin-packing/train-1-1", None),
+                                                        ("makespan/train-1-2", None)]
+    for p in [*fixed, *problems.stream(tmp_path, 0)]:
         assert len(p["instances"]) == len(p["anchors"]) == 4 and (p["time_limit_s"], p["memory_mb"]) == (2, 1024)
         fam = open_tasks.family(p["family"])
         assert p["question"] == problems.question(fam, p["params"])
         assert all(core.gap(fam, t, r) > 0 for t, r in p["anchors"])
-    with pytest.raises(RuntimeError, match="holds 3 problems"):
-        problems.stream(tmp_path, 0, 4)
     with pytest.raises(RuntimeError, match="missing"):
-        problems.stream(tmp_path, 2, 1)
+        problems.stream(tmp_path, 2)
     before = {p: p.read_bytes() for p in tmp_path.rglob("*.jsonl.gz")}
     monkeypatch.setattr(problems, "build", lambda jobs: pytest.fail("built again"))
-    problems.prepare(tmp_path, 5, 7, 2, 2, 3)  # what exists is the run's and is kept
+    problems.prepare(tmp_path, 5, 7, 2, 3)  # what exists is the run's and is kept
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*.jsonl.gz")}
 
 

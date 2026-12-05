@@ -26,7 +26,8 @@ import yaml
 
 from evotaste import config
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
-from evotaste.member import Member, Run, attempt_records, probe_requests, rollout_records, summarize
+from evotaste.member import (FAULTS, Member, Run, attempt_records, load_state, probe_requests, rollout_records,
+                             summarize)
 from evotaste.open_tasks import problems
 from evotaste.open_tasks.harness import SCORING
 from evotaste.records import atomic_write, now, read_json, write_json, write_jsonl_gz
@@ -86,7 +87,7 @@ def prepare(config_path: Path, overrides: dict) -> None:
     last and marks the run as prepared; a prepare that was interrupted continues where it stopped."""
     run = Run(freeze(config_path))
     cfg = run.cfg
-    problems.prepare(run.dir, cfg.fixed_seed, cfg.seed, cfg.steps, cfg.training.problems, cfg.width)
+    problems.prepare(run.dir, cfg.fixed_seed, cfg.seed, cfg.training.steps, cfg.training.problems)
     if not (run.dir / "base" / "probe_summary.json").exists():
         with serving(run_server(run, overrides, "prepare"), cfg.name) as sampler:
             samples = sampler.generate(probe_requests(cfg.profile.path, run, "base"))
@@ -155,6 +156,18 @@ def probe(run: Run, members: list[Member]) -> None:
         m.finish_probe(samples)
 
 
+def update(m: Member, *step) -> bool:
+    """`m.update` on its step; whether the step was made. A fault of the member's own (member.FAULTS) is not the
+    worker's: the member tries the step once more or, at its second fault in a row, has failed, and the worker goes
+    on with the others."""
+    try:
+        m.update(*step)
+    except FAULTS as e:
+        m.step_failed(e)
+        return False
+    return True
+
+
 def step_overlapped(run: Run, members: list[Member], checkpoint_every: int,
                     sampler_thread: concurrent.futures.ThreadPoolExecutor) -> list[Member]:
     """Steps of a two-card worker, as a two-stage pipeline with one member in each stage: one member's generation and
@@ -163,8 +176,9 @@ def step_overlapped(run: Run, members: list[Member], checkpoint_every: int,
     worker's: it is prepared here (the problems, and requests against the member's latest published adapter, with its
     own seeds) only after the member's previous update is done, and `Member.update` then learns from it; only the
     member's own state enters, so the order in which members take their turns does not matter. A light checkpoint
-    follows a step when due. Once a member is due for a probe or has finished its course, no further step is started:
-    the steps in flight are completed and the members due for a probe returned."""
+    follows a step when due. A member whose step could not be made takes its turn again, unless it has failed. Once a
+    member is due for a probe, no further step is started: the steps in flight are completed and the members due for
+    a probe returned."""
     ready, due, stop = list(members), [], False
 
     def launch(m: Member):
@@ -187,7 +201,10 @@ def step_overlapped(run: Run, members: list[Member], checkpoint_every: int,
         m, batch, samples, scored, generate_s = future.result()
         future = launch(ready.pop(0)) if ready and not stop else None
         t0 = time.perf_counter()
-        m.update(batch, samples, scored, generate_s, 1)
+        if not update(m, batch, samples, scored, generate_s, 1):
+            if not m.finished:
+                ready.append(m)
+            continue
         log.info("step: %s@%d (rollouts %.0f s, then %.0f s on the trainer%s)", m.id, m.state.step, generate_s,
                  time.perf_counter() - t0, " while the next member's were generated" if future else "")
         if m.probe_due():
@@ -204,7 +221,8 @@ def advance(run: Run, ids: list[str], checkpoint_every: int | None = None, overl
     """Advance the members to the end of their courses: a new member is probed as the base model it still is, then
     steps follow, all members' rollouts in one generation and their updates one after the other, or with `overlap`
     (two-card workers) through `step_overlapped`. Every probe writes a checkpoint; a light checkpoint (no probe) is
-    written every `checkpoint_every` steps besides."""
+    written every `checkpoint_every` steps besides. A member that fails (member.Member.fail) stops, and the others go
+    on."""
     checkpoint_every = checkpoint_every or run.cfg.probes.every
     members = [Member(run, member_id) for member_id in ids]
     for m in members:
@@ -224,15 +242,18 @@ def advance(run: Run, ids: list[str], checkpoint_every: int | None = None, overl
                 if due:
                     probe(run, due)
             elif stepping:
+                # in lockstep: members behind the others (a step tried again, an older checkpoint) catch up first
+                stepping = [m for m in stepping if m.state.step == min(x.state.step for x in stepping)]
                 batches = {m.id: m.step_problems() for m in stepping}
                 per_member, seconds = generate_for(run, stepping, lambda m: m.rollout_requests(batches[m.id]))
-                for m, samples in zip(stepping, per_member):
-                    m.update(batches[m.id], samples, rollout_records(batches[m.id], samples), seconds, len(stepping))
-                log.info("step: %s (rollouts %.0f s)", ", ".join(f"{m.id}@{m.state.step}" for m in stepping), seconds)
-                due = [m for m in stepping if m.probe_due()]
+                made = [m for m, samples in zip(stepping, per_member)
+                        if update(m, batches[m.id], samples, rollout_records(batches[m.id], samples), seconds,
+                                  len(stepping))]
+                log.info("step: %s (rollouts %.0f s)", ", ".join(f"{m.id}@{m.state.step}" for m in made), seconds)
+                due = [m for m in made if m.probe_due()]
                 if due:
                     probe(run, due)
-                for m in stepping:
+                for m in made:
                     if m not in due and m.checkpoint_due(checkpoint_every):
                         m.light_checkpoint()
             for m in live:
@@ -289,7 +310,8 @@ def run_worker(run_dir: Path, ids: list[str], checkpoint_every: int | None, over
                 log.error("CUDA out of memory in pid %d; GPU memory now (find this pid's GPU):\n%s", os.getpid(),
                           gpu_processes())
                 raise
-        log.info("all members finished")
+        log.info("all members finished: %s", ", ".join(f"{m} {s.status}" for m in ids
+                                                       if (s := load_state(run.dir, m)) is not None))
     finally:
         for f in locks:
             f.close()

@@ -18,7 +18,7 @@ from tests.conftest import TINY_PROFILE, make_policy
 CONFIG = {"name": "r", "model": "tiny", "seed": 3, "fixed_seed": 5,
           "training": {"steps": 2, "problems": 2, "rollouts": 4, "max_tokens": 12, "lr": 1e-3, "length": {"free": 6}},
           "probes": {"every": 1, "max_tokens": 12},
-          "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "overrides": {"problems": 3}}]}
+          "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "role": "baseline", "overrides": {"rollouts": 8}}]}
 
 
 @pytest.fixture
@@ -31,7 +31,7 @@ def workdir(tmp_path, monkeypatch, base_model):
     (tmp_path / "r.yaml").write_text(yaml.safe_dump(CONFIG, sort_keys=False))
     monkeypatch.setattr(worker, "Run", engine_fakes.FakeRun)
     monkeypatch.setattr(worker, "revision", lambda name: "rev")
-    monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2, 2))
+    monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2))
     monkeypatch.setattr(problems, "build", lambda jobs: (engine_fakes.stub_problem(j[0], j[1]) for j in jobs))
     monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
     served = []
@@ -53,10 +53,10 @@ def test_prepare_freezes_the_config_builds_the_problems_and_probes_the_base_mode
     assert frozen == {**CONFIG, "profile": TINY_PROFILE}  # the config with its model's profile written into it
     assert read_json(run_dir / "prepared.json") | {"time": 0} == {"time": 0, "revision": "rev", "scoring": SCORING}
     assert len(problems.fixed(run_dir)) == 2
-    # the stream: every step of the longest course, as wide as the widest member takes
+    # the stream: every step of the course, the same problems for every member
     assert sorted(p.name for p in (run_dir / "problems" / "stream").iterdir()) == ["step_000000.jsonl.gz",
                                                                                    "step_000001.jsonl.gz"]
-    assert len(problems.stream(run_dir, 1, 3)) == 3
+    assert len(problems.stream(run_dir, 1)) == 2
     base = read_jsonl_gz(run_dir / "base" / "probe.jsonl.gz")
     assert [r["problem"] for r in base] == [p["id"] for p in problems.fixed(run_dir)] and base[0]["step"] is None
     assert read_json(run_dir / "base" / "probe_summary.json")["n"] == 2 and served == ["r"]
@@ -95,7 +95,7 @@ def test_an_interrupted_prepare_continues_and_a_worker_waits_for_it(workdir, mon
     monkeypatch.setattr(problems, "write_jsonl_gz", real_write)
     built.clear()
     worker.prepare(tmp_path / "r.yaml", {})
-    assert [b.split("/")[1] for b in built] == ["train-1-0", "train-1-1", "train-1-2"]  # only what was missing
+    assert [b.split("/")[1] for b in built] == ["train-1-0", "train-1-1"]  # only what was missing
     assert (tmp_path / "runs" / "r" / "base" / "probe_summary.json").exists()
 
 

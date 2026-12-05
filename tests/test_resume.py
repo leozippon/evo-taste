@@ -218,7 +218,7 @@ def test_update_retried_after_oom_is_the_uninterrupted_update(base_model, monkey
 
 # -- a worker killed and started again -----------------------------------------------------------------------------
 
-MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "overrides": {"lr": 5e-4, "problems": 2}}]
+MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "role": "baseline", "overrides": {"lr": 5e-4, "rollouts": 6}}]
 
 
 @pytest.fixture(scope="module")
@@ -231,14 +231,23 @@ def uninterrupted(tmp_path_factory, base_model):
         return engine_fakes.outcome(run.dir), run.sampler.calls
 
 
+def _records(gz: bytes) -> list:
+    import gzip
+    import json
+
+    return [json.loads(line) for line in gzip.decompress(gz).decode().splitlines()]
+
+
 def test_a_run_leaves_what_its_config_says(uninterrupted):
     out, calls = uninterrupted
     assert calls == 7  # probes at steps 0, 2 and 4, four steps
-    for m, problems, lr_steps in (("a", 3, 4), ("b", 2, 4)):
+    for m, rollouts in (("a", 4), ("b", 6)):  # the same three problems a step, each member's own attempts at them
         assert out[m]["state"]["status"] == "done" and out[m]["state"]["step"] == 4
+        assert out[m]["state"]["failure"] is None
         assert [p["step"] for p in out[m]["state"]["probes"]] == [0, 2, 4]
         assert [h["step"] for h in out[m]["history"]] == [0, 1, 2, 3] and all(
-            h["problems"] == problems for h in out[m]["history"])
+            h["problems"] == 3 for h in out[m]["history"])
+        assert len(_records(out[m]["files"]["rollouts/step_000003.jsonl.gz"])) == 3 * rollouts
         files = sorted(out[m]["files"])
         assert [f for f in files if f.endswith("optimizer.pt")] == ["checkpoints/step_000004/optimizer.pt"]
         assert sorted({f.split("/")[1] for f in files if f.startswith("checkpoints/")}) == [

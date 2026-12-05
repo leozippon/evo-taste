@@ -131,7 +131,8 @@ def stub_scores(jobs: list[tuple[dict, str, str]]) -> list[dict]:
     for _, text, finish in jobs:
         level = int(text.split()[0]) % 5 if finish == "stop" else 0
         out.append({"program": text if finish == "stop" else None, "status": "ok" if level else "invalid",
-                    "valid": level > 0, "reproducible": True, "reward": level / 4, "instances": [], "repeat": None})
+                    "valid": level > 0, "reproducible": True, "reward": level / 4, "instances": [], "repeat": None,
+                    "introspection": []})
     return out
 
 
@@ -141,32 +142,36 @@ def stub_problem(uid: str, name: str) -> dict:
             "anchors": [], "time_limit_s": 2, "memory_mb": 1024}
 
 
-def write_run(tmp_path: Path, data: dict, fixed: list[dict], stream: list[list[dict]]) -> Path:
-    """runs/<name>/ under tmp_path as `worker prepare` leaves it before the base probe: the frozen config with the
-    tiny model's profile, prepared.json, the given fixed problems and the given problems of each stream step."""
+def write_run(tmp_path: Path, data: dict, fixed: list[dict], stream: list[list[dict]],
+              base_training: float = 0.2) -> Path:
+    """runs/<name>/ under tmp_path as `worker prepare` leaves it: the frozen config with the tiny model's profile,
+    prepared.json, the given fixed problems and the given problems of each stream step, and a base probe summary
+    with the given score on the training families (what the failure rule halves)."""
     run_dir = tmp_path / "runs" / data["name"]
     run_dir.mkdir(parents=True)
     (run_dir / "config.yaml").write_text(yaml.safe_dump({"model": MODEL, "seed": 0, "fixed_seed": 0,
                                                          "profile": TINY_PROFILE, **data}))
     write_json(run_dir / "prepared.json", {"time": "t", "revision": "r", "scoring": SCORING})
     write_jsonl_gz(run_dir / "problems" / "fixed.jsonl.gz", fixed)
+    write_json(run_dir / "base" / "probe_summary.json", {"score_by_role": {"training": base_training,
+                                                                        "selection": base_training}})
     for t, batch in enumerate(stream):
         write_jsonl_gz(run_dir / "problems" / "stream" / f"step_{t:06d}.jsonl.gz", batch)
     return run_dir
 
 
-def stub_run_dir(tmp_path: Path, name: str, members: list[dict], steps: int = 4, every: int = 2, width: int = 3,
-                 **sections) -> Path:
-    """A run for the stub scorer: `steps` steps of `width` problems, probes every `every` steps on four fixed
-    problems of two training and two selection families."""
+def stub_run_dir(tmp_path: Path, name: str, members: list[dict], steps: int = 4, every: int = 2,
+                 base_training: float = 0.2, **sections) -> Path:
+    """A run for the stub scorer: `steps` steps of three problems, probes every `every` steps on four fixed problems
+    of two training and two selection families."""
     fixed = [stub_problem(f"{f}/fixed-{i}", f) for i, f in enumerate(("makespan", "knapsack", "set-cover", "max-cut"))]
-    stream = [[stub_problem(f"{f}/train-{t}-{j}", f) for j, f in zip(range(width), ("makespan", "set-cover") * width)]
+    stream = [[stub_problem(f"{f}/train-{t}-{j}", f) for j, f in enumerate(("makespan", "set-cover", "makespan"))]
               for t in range(steps)]
-    data = {"name": name, "training": {"steps": steps, "problems": min(width, 3), "rollouts": 4, "max_tokens": 12,
+    data = {"name": name, "training": {"steps": steps, "problems": 3, "rollouts": 4, "max_tokens": 12,
                                        "lr": 1e-3, "length": {"free": 6, "slope": 0.25}},
             "probes": {"every": every, "max_tokens": 12}, "trainer": {"check_tokens": 20, "check_rollouts": 4},
             "members": members, **sections}
-    return write_run(tmp_path, data, fixed, stream)
+    return write_run(tmp_path, data, fixed, stream, base_training)
 
 
 class KilledSampler(FakeSampler):
@@ -230,7 +235,7 @@ def real_run_dir(tmp_path: Path, cards: int = 1) -> Path:
     fixed = [problems.build_problem((f"{name}/{setting}", name, setting, family(name).settings[setting], "test",
                                      ("test", name)))
              for name, setting in (("bin-packing", "n90-100to700"), ("blackbox", "ellipsoid-d5-b2000"))]
-    stream = [[problems.build_problem(job) for job in problems.stream_jobs(0, 0, 2, 2)]]  # bin-packing and makespan
+    stream = [[problems.build_problem(job) for job in problems.stream_jobs(0, 0, 2)]]  # bin-packing and makespan
     return write_run(tmp_path, {
         "name": "real", "profile": {**TINY_PROFILE, "cards": cards},
         "training": {"steps": 1, "problems": 2, "rollouts": 4, "max_tokens": 12, "lr": 1e-3,
@@ -245,7 +250,7 @@ def program_run(run_dir: Path, base_model, shm: Path) -> FakeRun:
 
     run = FakeRun(run_dir)
     run.policy = make_policy(base_model)
-    asked = [*run.fixed, *problems.stream(run.dir, 0, 2)]
+    asked = [*run.fixed, *problems.stream(run.dir, 0)]
     run.sampler = ProgramSampler(make_policy(base_model), shm, {tuple(run.prompt(p["question"])): p["family"]
                                                                 for p in asked})
     return run

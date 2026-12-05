@@ -27,7 +27,6 @@ from pathlib import Path
 from evotaste.open_tasks import families, family, problems
 from evotaste.open_tasks.core import BANDS, KINDS, program_text
 from evotaste.open_tasks.harness import evaluate
-from evotaste.records import read_jsonl_gz
 from evotaste.seeds import stable_seed
 
 SEED = "selftest"  # the development seed: no run's problems come from it
@@ -104,7 +103,7 @@ def main(argv=None) -> None:
     else:
         built = [*problems.fixed(args.run)]
         for t in range(args.steps):
-            built += problems.stream(args.run, t, len(read_jsonl_gz(problems.step_path(args.run, t))))
+            built += problems.stream(args.run, t)
         built = [p for p in built if p["family"] in names]
     sys.exit(1 if run(built) else 0)
 

@@ -41,7 +41,7 @@ def evaluator(trained, tmp_path, monkeypatch, base_model):
     monkeypatch.setattr(evaluate, "serving", serving)
 
     def run(adapters="base,a@2,b@2", samples=2, shard="0/1", tag=None, chunk=2):
-        evaluate.evaluate(trained, adapters.split(","), samples, shard, tag, chunk, {})
+        evaluate.run_evaluation(trained, adapters.split(","), samples, shard, tag, chunk, {})
         return evaluate.tag_dir(trained, tag or f"x{samples}")
     return run, serving, samplers
 
@@ -111,3 +111,24 @@ def test_a_tag_is_one_grid_and_labels_name_kept_adapters(evaluator, trained, mon
     monkeypatch.setattr(evaluate, "SCORING", evaluate.SCORING + 1)
     with pytest.raises(SystemExit, match="scoring version"):
         evaluate.read(trained, "whole")
+
+
+def test_the_population_at_a_step_is_every_member_s_last_kept_adapter_by_then(tmp_path, base_model, monkeypatch):
+    """A member that failed earlier takes part with what it has; one that has nothing yet stops the command."""
+    from tests.test_failure import faulty
+
+    monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+    members = [*MEMBERS, {"id": "w", "seed": 3, "role": "baseline", "overrides": {"rollouts": 6}}]
+    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", members)
+    faulty(monkeypatch, "b", 3, times=99)  # b fails at step 3, after its probe at step 2
+    engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+    run = engine_fakes.FakeRun(run_dir)
+    with pytest.raises(SystemExit, match="no kept adapter of w yet"):
+        evaluate.expand_adapters(run, ["population@4"])
+    engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["w"])
+    assert evaluate.expand_adapters(run, ["base", "population@4"]) == ["base", "a@4", "b@2", "w@4"]
+    assert evaluate.expand_adapters(run, ["population@3", "a@2"]) == ["a@2", "b@2", "w@2"]  # baselines included
+    assert evaluate.expand_adapters(run, ["population@0"]) == ["a@0", "b@0", "w@0"]
+    assert evaluate.resolve_adapter(run, "b").name == "step_000002"  # its last kept adapter, not where it stopped
+    with pytest.raises(SystemExit, match="no kept adapter"):
+        evaluate.resolve_adapter(run, "b@3")

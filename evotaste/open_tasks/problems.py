@@ -7,12 +7,11 @@ program's value and the reference value of the score) and the limits of a run of
 `memory_mb`). Everything in it is a pure function of seeds and of the family's code.
 
   fixed set   every fixed setting (FAMILY.settings) of every registered training and selection family, with
-              instances from the run's `problems.seed`: the same problems for every run with that seed
+              instances from the run's `fixed_seed`: the same problems for every run with that seed
   stream      problem j of step t is of training family F[(t * per_step + j) mod |F|] (families in equal shares, F
               sorted, per_step the run's problems per step), with a setting drawn from the family's ranges (its
               module's `draw`), redrawn while it is one of the fixed settings, and fresh instances, all from seeds of
-              (the run's seed, t, j) alone: every member sees the same problems at a step, and a member that takes more
-              problems per step sees the others' first
+              (the run's seed, t, j) alone: every member sees the same problems at a step
 
 Anchors cost CPU (the reference is often the family's strong program with several times its search), so `prepare`
 builds everything a run needs once, into runs/<name>/problems/, where workers and evaluations only read. Host-side
@@ -104,11 +103,11 @@ def draw_setting(name: str, rng: random.Random) -> dict:
             return params
 
 
-def stream_jobs(seed: int, step: int, per_step: int, width: int) -> list[tuple]:
-    """The build jobs of the first `width` problems of a step, for a run of `per_step` problems per step."""
+def stream_jobs(seed: int, step: int, per_step: int) -> list[tuple]:
+    """The build jobs of a step's problems."""
     fams = families("training")
     jobs = []
-    for j in range(width):
+    for j in range(per_step):
         name = fams[(step * per_step + j) % len(fams)]
         params = draw_setting(name, random.Random(stable_seed("open-tasks-train-setting", seed, step, j)))
         jobs.append((f"{name}/train-{step}-{j}", name, None, params, "open-tasks-train", (seed, step, j)))
@@ -123,9 +122,9 @@ def step_path(run_dir: Path, step: int) -> Path:
     return Path(run_dir) / DIR / "stream" / f"step_{step:06d}.jsonl.gz"
 
 
-def prepare(run_dir: Path, fixed_seed: int, stream_seed: int, steps: int, per_step: int, width: int) -> None:
-    """Build what the run directory lacks: the fixed set, and the first `width` problems of each of `steps` steps
-    (a file per step, written atomically when complete). Existing files are the run's problems and are kept."""
+def prepare(run_dir: Path, fixed_seed: int, stream_seed: int, steps: int, per_step: int) -> None:
+    """Build what the run directory lacks: the fixed set, and the problems of each of `steps` steps (a file per step,
+    written atomically when complete). Existing files are the run's problems and are kept."""
     if not fixed_path(run_dir).exists():
         jobs = fixed_jobs(fixed_seed)
         log.info("building the fixed set: %d problems of %d families", len(jobs), len({j[1] for j in jobs}))
@@ -133,10 +132,10 @@ def prepare(run_dir: Path, fixed_seed: int, stream_seed: int, steps: int, per_st
     todo = [t for t in range(steps) if not step_path(run_dir, t).exists()]
     if not todo:
         return
-    log.info("building the training stream: %d steps of %d problems", len(todo), width)
-    problems = build([job for t in todo for job in stream_jobs(stream_seed, t, per_step, width)])
+    log.info("building the training stream: %d steps of %d problems", len(todo), per_step)
+    problems = build([job for t in todo for job in stream_jobs(stream_seed, t, per_step)])
     for t in todo:  # a build that is interrupted keeps its finished steps
-        write_jsonl_gz(step_path(run_dir, t), list(itertools.islice(problems, width)))
+        write_jsonl_gz(step_path(run_dir, t), list(itertools.islice(problems, per_step)))
         log.info("training stream step %d written", t)
 
 
@@ -150,16 +149,9 @@ def fixed(run_dir: Path) -> tuple[dict, ...]:
 
 
 @functools.lru_cache(maxsize=2)  # the members of a worker take the same step one after another
-def _step(run_dir: Path, step: int) -> tuple[dict, ...]:
+def stream(run_dir: Path, step: int) -> tuple[dict, ...]:
+    """The problems of a step of the run's training stream."""
     path = step_path(run_dir, step)
     if not path.exists():
         raise RuntimeError(f"{path} is missing: `worker prepare` builds the stream for the members' courses")
     return tuple(read_jsonl_gz(path))
-
-
-def stream(run_dir: Path, step: int, n: int) -> list[dict]:
-    """The first `n` problems of a step of the run's training stream."""
-    problems = _step(Path(run_dir), step)
-    if len(problems) < n:
-        raise RuntimeError(f"{step_path(run_dir, step)} holds {len(problems)} problems, {n} asked for")
-    return list(problems[:n])

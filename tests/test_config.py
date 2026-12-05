@@ -11,7 +11,7 @@ from tests.conftest import TINY_PROFILE
 BASE = {"name": "t", "model": "tiny", "seed": 0, "fixed_seed": 1, "profile": TINY_PROFILE,
         "training": {"steps": 300, "problems": 24, "lr": 5e-5}, "probes": {"every": 25},
         "members": [{"id": "m00", "seed": 1}, {"id": "m01", "seed": 2, "overrides": {"lr": 2.5e-5}},
-                    {"id": "wide", "seed": 3, "overrides": {"problems": 96, "length": {"slope": 0.5}}}]}
+                    {"id": "wide", "seed": 3, "role": "baseline", "overrides": {"rollouts": 16}}]}
 
 
 def parse(**change):
@@ -36,12 +36,12 @@ def test_defaults_and_the_profile_s_settings():
     assert (own.trainer.token_budget, own.trainer.shared_prefix) == (4096, False)
 
 
-def test_a_member_s_overrides_replace_keys_of_training_and_nested_sections_merge():
+def test_a_member_has_a_role_and_may_have_its_own_learning_rate_or_attempts_per_problem():
     cfg = parse()
     plain, slow, wide = (cfg.training_of(m) for m in cfg.members)
     assert plain == cfg.training and slow == config.Training(300, 24, 2.5e-5)
-    assert wide.problems == 96 and wide.length == config.Length(2048, 0.5) and wide.lr == 5e-5
-    assert cfg.steps == 300 and cfg.width == 96  # what the stream must hold: the longest course, the widest step
+    assert wide == config.Training(300, 24, 5e-5, rollouts=16)  # the same steps of the same problems, more attempts
+    assert [m.role for m in cfg.members] == ["member", "member", "baseline"]
     assert cfg.member("m01").seed == 2
     with pytest.raises(KeyError):
         cfg.member("nobody")
@@ -61,8 +61,10 @@ def test_a_member_s_overrides_replace_keys_of_training_and_nested_sections_merge
     ({"members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 1}]}, "seeds must be distinct"),
     ({"members": [{"id": "a@1", "seed": 1}]}, "letters, digits"),
     ({"members": [{"id": "base", "seed": 1}]}, "not the names base and population"),
-    ({"members": [{"id": "a", "seed": 1, "overrides": {"seeding": {}}}]}, "unknown keys"),
+    ({"members": [{"id": "a", "seed": 1, "overrides": {"problems": 96}}]}, "overrides .'problems'. are not among"),
+    ({"members": [{"id": "a", "seed": 1, "overrides": {"steps": 10, "length": {}}}]}, "are not among"),
     ({"members": [{"id": "a", "seed": 1, "overrides": {"rollouts": 1}}]}, "member a: rollouts"),
+    ({"members": [{"id": "a", "seed": 1, "role": "control"}]}, "role must be one of"),
     ({"members": [{"id": "a", "seed": 1, "parent": {"member": "b", "step": 1}}]}, "unknown keys"),
     ({"trainer": {"token_budget": 0}}, "token_budget"),
 ])

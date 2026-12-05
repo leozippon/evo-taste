@@ -17,6 +17,8 @@ from pathlib import Path
 import yaml
 
 LOADERS = ("standard", "fp8")
+ROLES = ("member", "baseline")
+OVERRIDABLE = ("lr", "rollouts")  # the keys of `training` a member may have of its own
 MODELS_FILE = Path("configs/models.yaml")  # relative to the repository root, where every command runs
 _ID = re.compile(r"^[A-Za-z0-9_-]+$")  # '@' separates a member from a step or an adapter version
 
@@ -94,8 +96,8 @@ class Length:
 
 @dataclass(frozen=True)
 class Training:
-    """A member's course: `steps` updates, each on `rollouts` attempts at each of the step's first `problems`
-    problems of the training stream."""
+    """A member's course: `steps` updates, each on `rollouts` attempts at each of the step's `problems` problems of
+    the training stream. Every member takes the same steps of the same problems."""
     steps: int
     problems: int
     lr: float
@@ -114,7 +116,10 @@ class Probes:
 class MemberSpec:
     id: str
     seed: int  # LoRA initialisation and every sampling seed
-    overrides: dict = field(default_factory=dict)  # keys of `training` this member replaces (e.g. lr)
+    # member: of the population, ranked by the harvest; baseline: trained, probed and evaluated like a member and
+    # never ranked
+    role: str = "member"
+    overrides: dict = field(default_factory=dict)  # its own learning rate (lr) or attempts per problem (rollouts)
 
 
 @dataclass(frozen=True)
@@ -140,21 +145,11 @@ class RunConfig:
         raise KeyError(f"member {member_id!r} not in run {self.name}")
 
     def training_of(self, spec: MemberSpec) -> Training:
-        """The member's course: the run's `training` with the member's overrides, `length` merged key by key."""
-        data = dataclasses.asdict(self.training)
-        for k, v in spec.overrides.items():
-            data[k] = {**data[k], **v} if isinstance(data.get(k), dict) and isinstance(v, dict) else v
-        return _build(Training, data, f"member {spec.id}: overrides")
-
-    @property
-    def steps(self) -> int:
-        """Steps of the training stream the run needs: the longest course."""
-        return max(self.training_of(m).steps for m in self.members)
-
-    @property
-    def width(self) -> int:
-        """Problems of a stream step the run needs: the most any member takes."""
-        return max(self.training_of(m).problems for m in self.members)
+        """The member's course: the run's `training` with the member's overrides."""
+        unknown = sorted(set(spec.overrides) - set(OVERRIDABLE))
+        if unknown:
+            raise ValueError(f"member {spec.id}: overrides {unknown} are not among {list(OVERRIDABLE)}")
+        return _build(Training, {**dataclasses.asdict(self.training), **spec.overrides}, f"member {spec.id}: overrides")
 
 
 def _convert(tp, value, where: str):
@@ -273,6 +268,8 @@ def parse(data: dict) -> RunConfig:
         if not _ID.match(m.id) or m.id in ("base", "population"):
             raise ValueError(f"member {m.id}: use letters, digits, '_' and '-' only, and not the names base and "
                              "population")
+        if m.role not in ROLES:
+            raise ValueError(f"member {m.id}: role must be one of {ROLES}")
         _check_training(f"member {m.id}", cfg.training_of(m))  # also validates the overrides
     if cfg.probes.every < 1 or cfg.probes.max_tokens < 1:
         raise ValueError("config.probes: every and max_tokens must be >= 1")

@@ -37,6 +37,10 @@ HEAD_CHUNK = 1024  # completion positions per chunk of sampled-token log-probabi
 ADVANTAGE_SCALE = 0.5  # an attempt's weight: (return - the mean return of its problem's attempts) / ADVANTAGE_SCALE
 
 
+class NonFiniteError(RuntimeError):
+    """An update whose loss or gradient is not finite: nothing was changed, and the step cannot be made."""
+
+
 @dataclass
 class Sequence:
     prompt: list[int]
@@ -313,7 +317,9 @@ class Policy:
     def _step(self, member: MemberWeights, opt: torch.optim.AdamW) -> dict:
         """Clip, step, and copy the new weights and optimizer state out to the member (only now is it changed)."""
         params = list(self.params.values())
-        grad_norm = torch.nn.utils.clip_grad_norm_(params, self.cfg.max_grad_norm, error_if_nonfinite=True)
+        grad_norm = torch.nn.utils.clip_grad_norm_(params, self.cfg.max_grad_norm)
+        if not torch.isfinite(grad_norm):
+            raise NonFiniteError(f"the gradient norm is {float(grad_norm)}")
         opt.step()
         opt.zero_grad(set_to_none=True)
         member.lora = {n: p.detach().to("cpu", copy=True) for n, p in self.params.items()}
@@ -345,6 +351,8 @@ class Policy:
             for i, seq_lp in by_sequence(batch, lp).items():
                 loss = loss - active[i].weight * seq_lp.sum()
             loss = loss / tokens
+            if not torch.isfinite(loss):
+                raise NonFiniteError(f"the loss is {loss.item()}")
             total += loss.item()
             loss.backward()
         return {"loss": total, **self._step(member, opt), **stats, "micro_batches": len(batches),

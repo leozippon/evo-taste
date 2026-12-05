@@ -3,14 +3,15 @@
   python -m evotaste.evaluate run runs/<name> --adapters base,m00@300,population@300 --samples 8 [--shard i/n]
       [--tag T] [--chunk 32] [server overrides]
 
-Adapters: `base` (the adapter-free model), a member (its last checkpoint), `<member>@<step>` (the adapter kept at a
-probe step) or `population@<step>` (every member at that step). Every adapter attempts every fixed problem `samples`
-times; an attempt's seed is a function of the adapter's content and the problem, the same in every shard and under any
-label of the same adapter.
+Adapters: `base` (the adapter-free model), `<member>@<step>` (the adapter kept at a probe step), a member alone (its
+last kept adapter) or `population@<step>` (every member's last kept adapter at or before that step, so that a member
+that failed earlier takes part with what it has). Every adapter attempts every problem `samples` times; an attempt's
+seed is a function of the adapter's content and the problem, the same in every shard and under any label of the same
+adapter.
 
 An evaluation is a stage (evotaste.stages) in runs/<name>/eval/<tag>/: its jobs are the (adapter, problem) pairs,
 generated and scored chunk by chunk, so a killed evaluation loses the chunks in flight and the same command resumes
-it, and `--shard i/n` on several cards takes the chunks i mod n. The manifest holds the run's fixed set and scoring
+it, and `--shard i/n` on several cards takes the chunks i mod n. The manifest holds the problems' hash and the scoring
 version, the adapters by content hash and the sample count: a tag is one such grid, and anything else under the same
 tag is refused. The process that finds every chunk present writes summary.json: per label, the adapter's hash and
 `member.summarize` of its records (mean score and share of valid programs, overall, by role and by family).
@@ -37,30 +38,39 @@ log = logging.getLogger("evotaste.evaluate")
 CHUNK = 32  # (adapter, problem) pairs per chunk: the unit of resumption and sharding
 
 
+def kept_steps(run: Run, member_id: str) -> list[int]:
+    """The steps at which the member's adapter is kept: its committed probe steps."""
+    run.cfg.member(member_id)  # an unknown member fails here
+    state = load_state(run.dir, member_id)
+    return [] if state is None else [p["step"] for p in state.probes]
+
+
 def resolve_adapter(run: Run, label: str) -> Path | None:
     """The adapter directory of a label; None for the base model."""
     if label == "base":
         return None
     member_id, _, step = label.partition("@")
-    run.cfg.member(member_id)  # an unknown member fails here
-    state = load_state(run.dir, member_id)
-    if state is None or state.status == "new":
-        raise SystemExit(f"{label}: the member has no checkpoint")
-    path = run.dir / "members" / member_id / "checkpoints" / f"step_{int(step) if step else state.step:06d}"
-    if not (path / "adapter_model.safetensors").exists():
-        raise SystemExit(f"{label}: no adapter at {path} (adapters are kept at probe steps)")
-    return path
+    kept = kept_steps(run, member_id)
+    if not kept or (step and int(step) not in kept):
+        raise SystemExit(f"{label}: no kept adapter (those of {member_id}: steps {kept}; adapters are kept at probe "
+                         "steps)")
+    return run.dir / "members" / member_id / "checkpoints" / f"step_{int(step) if step else kept[-1]:06d}"
 
 
 def expand_adapters(run: Run, specs: list[str]) -> list[str]:
-    """`population@S` stands for `<member>@S` of every member of the run; other labels pass through, order kept, no
-    duplicates."""
+    """`population@S` stands for `<member>@<its last kept step at or before S>` of every member of the run, of either
+    role; other labels pass through, order kept, no duplicates."""
     out = []
     for spec in specs:
         name, _, at = spec.partition("@")
-        for label in [f"{m.id}@{int(at)}" for m in run.cfg.members] if name == "population" and at else [spec]:
-            if label not in out:
-                out.append(label)
+        labels = [spec]
+        if name == "population" and at:
+            last = {m.id: [s for s in kept_steps(run, m.id) if s <= int(at)] for m in run.cfg.members}
+            missing = sorted(m for m, steps in last.items() if not steps)
+            if missing:
+                raise SystemExit(f"{spec}: no kept adapter of {', '.join(missing)} yet")
+            labels = [f"{m}@{steps[-1]}" for m, steps in last.items()]
+        out += [label for label in labels if label not in out]
     return out
 
 
@@ -68,22 +78,21 @@ def tag_dir(run_dir: Path, tag: str) -> Path:
     return Path(run_dir) / "eval" / tag
 
 
-def evaluate(run_dir: Path, specs: list[str], samples: int, shard: str, tag: str | None, chunk: int,
-             overrides: dict) -> None:
-    run = Run(run_dir)
+def evaluate(run: Run, out: Path, tasks: list[dict], tasks_sha256: str, labels: list[str], samples: int, shard: str,
+             chunk: int, overrides: dict, **more) -> None:
+    """The evaluation stage `out`: every adapter of `labels` on every problem of `tasks`, `samples` times. `more`
+    joins the stage's settings."""
     if samples < 1 or chunk < 1:
-        raise SystemExit("--samples and --chunk must be at least 1")
-    labels = expand_adapters(run, specs)
+        raise SystemExit("samples and chunk must be at least 1")
     paths = {label: resolve_adapter(run, label) for label in labels}
     hashes = {label: None if path is None else adapter_sha256(path) for label, path in paths.items()}
-    out = tag_dir(run.dir, tag or f"x{samples}")
-    settings = {"run": run.cfg.name, "fixed_sha256": stages.sha256_file(problems.fixed_path(run.dir)),
-                "scoring": SCORING, "adapters": hashes, "samples": samples, "max_tokens": run.cfg.probes.max_tokens}
-    jobs = [(label, p) for label in labels for p in run.fixed]
+    settings = {"run": run.cfg.name, "problems_sha256": tasks_sha256, "scoring": SCORING, "adapters": hashes,
+                "samples": samples, "max_tokens": run.cfg.probes.max_tokens, **more}
+    jobs = [(label, p) for label in labels for p in tasks]
     stages.open_stage(out, settings, len(jobs), chunk)
     todo = stages.todo(out, shard)
     log.info("%s: %d problems x %d adapters x %d samples in %d-job chunks, shard %s: %d chunks to do, revision %s", out,
-             len(run.fixed), len(labels), samples, chunk, shard, len(todo), revision(run.cfg.name))
+             len(tasks), len(labels), samples, chunk, shard, len(todo), revision(run.cfg.name))
     if todo:
         with serving(run_server(run, overrides, f"eval-{out.name}"), run.cfg.name) as sampler:
             needed = dict.fromkeys(jobs[i][0] for c in todo for i in stages.jobs_of(out, c))
@@ -112,6 +121,15 @@ def evaluate(run_dir: Path, specs: list[str], samples: int, shard: str, tag: str
         log.info("summary written to %s", out / "summary.json")
 
 
+def run_evaluation(run_dir: Path, specs: list[str], samples: int, shard: str, tag: str | None, chunk: int,
+                   overrides: dict) -> None:
+    """`evaluate run`: the named adapters on the run's fixed problems."""
+    run = Run(run_dir)
+    evaluate(run, tag_dir(run.dir, tag or f"x{samples}"), list(run.fixed),
+             stages.sha256_file(problems.fixed_path(run.dir)), expand_adapters(run, specs), samples, shard, chunk,
+             overrides)
+
+
 def read(run_dir: Path, tag: str) -> tuple[dict, list[dict]]:
     """(summary, records) of a complete evaluation made under the current scoring version."""
     out = tag_dir(run_dir, tag)
@@ -130,7 +148,7 @@ def main(argv=None) -> None:
     e = sub.add_parser("run")
     e.add_argument("run_dir", type=Path)
     e.add_argument("--adapters", required=True, help="comma-separated: base, <member>, <member>@<step>, and "
-                                                     "population@<step> for every member at that step")
+                                                     "population@<step> for every member's last kept adapter by then")
     e.add_argument("--samples", type=int, default=1, help="attempts per adapter and problem")
     e.add_argument("--shard", default="0/1", help="i/n: this process makes the chunks whose index is i mod n")
     e.add_argument("--tag", help="output subdirectory of runs/<name>/eval/ (default x<samples>)")
@@ -138,8 +156,8 @@ def main(argv=None) -> None:
     server_options(e)
     args = ap.parse_args(argv)
     setup_logging(args.run_dir.name, f"eval-{args.tag or f'x{args.samples}'}")
-    logged(evaluate, args.run_dir, [x for x in args.adapters.split(",") if x], args.samples, args.shard, args.tag,
-           args.chunk, server_overrides(args))
+    logged(run_evaluation, args.run_dir, [x for x in args.adapters.split(",") if x], args.samples, args.shard,
+           args.tag, args.chunk, server_overrides(args))
 
 
 if __name__ == "__main__":

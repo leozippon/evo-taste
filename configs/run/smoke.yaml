@@ -1,6 +1,7 @@
-# Smoke run: the whole path on one card in under an hour (docs/dev/ENGINE_NOTES.md, "End-to-end check"). Two members
-# of the 4B for four steps, probes at steps 0, 2 and 4; the second member at half the learning rate, as a per-member
-# override. Schema: evotaste/config.py; every key not written here has the default given there.
+# Smoke run: the whole path on one card in about an hour (docs/dev/ENGINE_NOTES.md, "End-to-end check"). Two members
+# of the 4B for four steps, probes at steps 0, 2 and 4, the second member at half the learning rate, and a baseline
+# that makes twice the attempts at every problem and is never ranked. Schema: evotaste/config.py; every key not written
+# here has the default given there.
 name: smoke
 model: Qwen/Qwen3-4B-Instruct-2507
 seed: 2027              # the training stream
@@ -16,3 +17,4 @@ probes: {every: 2, max_tokens: 4096}
 members:
   - {id: s1, seed: 401}
   - {id: s2, seed: 402, overrides: {lr: 2.5e-5}}
+  - {id: wide, seed: 403, role: baseline, overrides: {rollouts: 8}}

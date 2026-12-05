@@ -25,7 +25,8 @@ from evotaste.prompts import check_template, prompt_ids
 from evotaste.records import append_jsonl, filter_jsonl, now, read_json, read_jsonl, write_json, write_jsonl_gz
 from evotaste.sampler import Request, Sample
 from evotaste.seeds import stable_seed
-from evotaste.trainer import MemberWeights, Sequence, advantages, gpu_processes, length_returns, load_optimizer
+from evotaste.trainer import (MemberWeights, NonFiniteError, Sequence, advantages, gpu_processes, length_returns,
+                              load_optimizer)
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +76,11 @@ def retry_on_oom(policy, what: str, fn):
 
 class ConsistencyError(RuntimeError):
     """The trainer does not reproduce the sampler's log-probabilities: wrong or stale adapter, or a prompt mismatch."""
+
+
+# What makes a step impossible for the member itself, as opposed to the machine: its update is tried once more on
+# fresh attempts, and a second such failure in a row is the member's (Member.step_failed).
+FAULTS = (ConsistencyError, NonFiniteError)
 
 
 class Run:
@@ -158,9 +164,10 @@ def probe_requests(model: str, run: Run, *seed_parts) -> list[Request]:
 class State:
     id: str
     seed: int
-    status: str = "new"  # new (no checkpoint) | active | done
+    status: str = "new"  # new (no checkpoint) | active | done | failed
     step: int = 0  # updates completed (in state.json: at the last checkpoint)
     probes: list = field(default_factory=list)  # probe summaries up to the last checkpoint
+    failure: dict | None = None  # a failed member's {step, reason}
 
 
 def load_state(run_dir: Path, member_id: str) -> State | None:
@@ -179,6 +186,7 @@ class Member:
             raise RuntimeError(f"{self.dir}: started with seed {self.state.seed}, the config says {self.spec.seed}")
         self.weights: MemberWeights | None = None
         self.version: str | None = None  # adapter version currently served for this member
+        self.fault: str | None = None  # why the current step could not be made at its first try, if so
 
     def __repr__(self):
         return f"Member({self.state.id}, step {self.state.step}, {self.state.status})"
@@ -189,7 +197,8 @@ class Member:
 
     @property
     def finished(self) -> bool:
-        return self.state.status == "done"
+        """Its course is over: completed, or failed. A failed member is never advanced again."""
+        return self.state.status in ("done", "failed")
 
     def checkpoint_dir(self, step: int) -> Path:
         return self.dir / "checkpoints" / f"step_{step:06d}"
@@ -239,8 +248,8 @@ class Member:
 
     # -- a step --------------------------------------------------------------------------------------------------
     def step_problems(self) -> list[dict]:
-        """The member's batch at its current step: the first `problems` of the step of the run's training stream."""
-        return problems.stream(self.run.dir, self.state.step, self.training.problems)
+        """The member's batch at its current step: the step of the run's training stream, every member's alike."""
+        return list(problems.stream(self.run.dir, self.state.step))
 
     def rollout_requests(self, batch: list[dict]) -> list[Request]:
         return [Request(self.version, self.run.prompt(p["question"]), self.training.rollouts, self.training.max_tokens,
@@ -283,7 +292,26 @@ class Member:
                        "score_s": round(score_s, 3), "check_s": round(check_s, 3), "update_s": stats["update_s"],
                        "publish_s": round(sum(publish.values()), 3), "publish": publish,
                        "write_s": round(time.perf_counter() - t0, 3)}})
-        self.state.step = t + 1
+        self.state.step, self.fault = t + 1, None
+
+    def step_failed(self, error: Exception) -> None:
+        """The step's update could not be made (one of FAULTS; the member is as it was before it). The first time, the
+        adapter is published afresh, which rules out a serving fault, and the step will be tried again on freshly
+        generated attempts; a second failure in a row is the member's own: it has failed."""
+        if self.fault is None:
+            self.fault = f"{type(error).__name__}: {error}"
+            log.warning("%s step %d could not be made (%s); it will be tried once more", self.id, self.state.step,
+                        self.fault)
+            self.publish()
+        else:
+            self.fail(f"step {self.state.step} could not be made twice: {type(error).__name__}: {error}")
+
+    def fail(self, reason: str) -> None:
+        """The member has failed: it stops for good, recorded with the step and the reason, with the weights it has.
+        It is neither rescued nor replaced, and it stays in the population with its last kept adapter."""
+        self.state.status, self.state.failure = "failed", {"step": self.state.step, "reason": reason}
+        log.warning("%s failed at step %d: %s", self.id, self.state.step, reason)
+        self.commit()
 
     def consistency_check(self, seqs: list[Sequence], sampler_lps: list[list[float]], rollouts: int) -> dict:
         """Re-score part of the batch with the trainer; fail loudly unless it matches the sampler within the model
@@ -333,13 +361,23 @@ class Member:
         return probe_requests(self.version, self.run, self.state.seed, self.state.step)
 
     def finish_probe(self, samples: list[list[Sample]]) -> None:
-        """Record the probe at the current step, write the checkpoint and commit the state."""
+        """Record the probe at the current step, apply the failure rule, write the checkpoint (which keeps this
+        step's adapter) and commit the state. A member whose probe score on the training families is below half the
+        base model's at two consecutive probes has failed."""
         s = self.state.step
         records = [{"step": s, **r} for r in attempt_records([(p, g[0]) for p, g in zip(self.run.fixed, samples)])]
         write_jsonl_gz(self.dir / "probes" / f"step_{s:06d}.jsonl.gz", records)
         summary = {"step": s, "time": now(), **summarize(records)}
+        floor = 0.5 * self.run.base_probe["score_by_role"]["training"]
+        low = [p["step"] for p in (*self.state.probes[-1:], summary) if p["score_by_role"]["training"] < floor]
         self.state.probes.append(summary)
-        self.state.status = "done" if s >= self.training.steps else "active"
+        if len(low) == 2:
+            self.state.status = "failed"
+            self.state.failure = {"step": s, "reason": "probe score on the training families below half the base "
+                                                       f"model's ({floor:.3f}) at steps {low[0]} and {low[1]}"}
+            log.warning("%s failed at step %d: %s", self.id, s, self.state.failure["reason"])
+        else:
+            self.state.status = "done" if s >= self.training.steps else "active"
         self.commit()
         log.info("%s probe at step %d: score %s, valid %s", self.id, s,
                  {k: round(v, 3) for k, v in summary["score_by_role"].items()},

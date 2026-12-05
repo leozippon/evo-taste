@@ -29,13 +29,13 @@ say() { echo "$(date '+%F %T') $*" | tee -a "$log"; }
 
 worker_pid() { pgrep -u "$USER" -f "^python -m evotaste.worker run $run --members $1( |\$)" | head -1; }
 
-finished() {  # all members of the list are done
+finished() {  # every member of the list has completed its course or has failed (a failed member is never restarted)
   python3 - "$run" "$1" <<'EOF'
 import json, os, sys
 run, members = sys.argv[1], sys.argv[2].split(",")
 def done(m):
     p = os.path.join(run, "members", m, "state.json")
-    return os.path.exists(p) and json.load(open(p))["status"] == "done"
+    return os.path.exists(p) and json.load(open(p))["status"] in ("done", "failed")
 sys.exit(0 if all(done(m) for m in members) else 1)
 EOF
 }

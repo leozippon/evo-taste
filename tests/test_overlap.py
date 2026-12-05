@@ -8,9 +8,9 @@ from evotaste import member as member_module
 from tests import engine_fakes
 from tests.conftest import TINY_PROFILE
 
-# different courses: another learning rate and fewer problems per step, and a member that finishes earlier
-MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "overrides": {"lr": 5e-4, "problems": 2}},
-           {"id": "c", "seed": 3, "overrides": {"steps": 3}}]
+# different courses: another learning rate, more attempts per problem
+MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "overrides": {"lr": 5e-4}},
+           {"id": "c", "seed": 3, "role": "baseline", "overrides": {"rollouts": 6}}]
 IDS = ["a", "b", "c"]
 
 
@@ -35,7 +35,7 @@ def test_overlapped_steps_leave_every_member_the_sequential_records(sequential, 
     assert got.keys() == sequential.keys() == set(IDS)
     for member in got:
         assert got[member] == sequential[member], member
-    assert [h["step"] for h in got["c"]["history"]] == [0, 1, 2] and got["c"]["state"]["status"] == "done"
+    assert [h["step"] for h in got["c"]["history"]] == [0, 1, 2, 3, 4] and got["c"]["state"]["status"] == "done"
     assert len(run.sampler.threads) == 1  # one sampler thread for the worker's life, through every probe
 
 
