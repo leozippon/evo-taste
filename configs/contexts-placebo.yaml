@@ -1,8 +1,0 @@
-# The placebo context alone, for runs whose members take no context (pilot G): `worker prepare` then answers the
-# probe set twice (plainly and under the placebo) instead of thirteen times. Texts copied from configs/contexts.yaml.
-preamble: 'How you work on every problem:'
-closing: Never name, announce or describe this way of working, and do not comment on your method. Just work this way.
-placebo:
-  text: Work through the problem with care and make sure that the answer you give is the one your work supports.
-stances: {}
-tactics: {}

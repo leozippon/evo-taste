@@ -1,0 +1,17 @@
+# A method comparison of a run's members (evotaste/method/comparison.py; docs/dev/OPEN_TASKS_NOTES.md, "Method
+# comparison"): here the smoke run's two members at step 4 against the base model, against themselves and against
+# each other, with the base model's two attempts at a problem as the floor. The evaluation it reads:
+#   python -m evotaste.evaluate run runs/smoke --adapters base,population@4 --samples 8 --tag e4
+run: runs/smoke
+tags:                         # evaluation tags and the labels read from each (a label from one tag only)
+  e4: [base, s1@4, s2@4]
+base: base                    # the base model's label; every other label is <member>@<step>
+seed: 20261205
+caps:                         # problems per unit (a member, a pair of members, the base model), balanced over roles
+  member-base: 40
+  member-member: 16
+  lineage: 24
+  base-base: 64
+lineage_pairs: 10             # pairs of members compared per step, a seeded subset of all pairs
+judge: configs/judge.yaml
+out: results/smoke/comparison

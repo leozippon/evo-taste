@@ -1,24 +1,11 @@
 # Model profiles: everything that depends on the base model. Keys and how they are used: docs/dev/ENGINE_NOTES.md,
 # "Model profiles" (schema: evotaste/config.py `Profile`). A run config selects one by its `model`; `worker prepare`
 # writes the profile into the frozen run config, which every later command reads, so editing an entry here never
-# alters a prepared run. The engine refuses a model without a profile.
-
-Qwen/Qwen3-1.7B:
-  path: Qwen/Qwen3-1.7B
-  lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
-  packed_rows: true
-  adapter_prefix: model.layers.
-  loader: standard
-  thinking_switch: true
-  cards: 1
-  server_args: []
-  server: {kv_cache: 20G, gpu_memory_utilization: 0.65, max_num_seqs: 512, max_num_batched_tokens: 8192, max_loras: 8}
-  token_budget: 8192
-  allocator: null
-  check: {token_mean_abs: 0.04, seq_abs_per_token: 0.015}
+# alters a prepared run. The engine refuses a model without a profile. `path` is a directory of the machine's shared
+# model store: nothing is ever fetched from a hub, and a missing directory stops the command.
 
 Qwen/Qwen3-4B-Instruct-2507:
-  path: Qwen/Qwen3-4B-Instruct-2507
+  path: /Data/public/Qwen3-4B-Instruct-2507
   lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
   packed_rows: true
   adapter_prefix: model.layers.
@@ -35,7 +22,7 @@ Qwen/Qwen3-4B-Instruct-2507:
 # also wraps the DeltaNet projections and rows cannot be packed. vLLM's concurrency is limited by the recurrent state
 # (one cache block per running sequence and 16 DeltaNet layers): it refuses max_num_seqs above its block count.
 Qwen3.8-27B-FP8:
-  path: /Data2/lzp/models/Qwen3.8-27B-FP8
+  path: /Data/public/Qwen3.8-27B-FP8
   lora_targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj,
                  in_proj_qkv, in_proj_z, in_proj_b, in_proj_a, out_proj]
   packed_rows: false

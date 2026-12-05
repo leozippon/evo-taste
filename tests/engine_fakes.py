@@ -1,113 +1,51 @@
-"""Stand-ins for the task layer, the tokenizer and the vLLM sampler, so that the engine's whole member life cycle runs
-on the CPU with the tiny model of conftest.py. Task and Score carry exactly the contract's fields
-(docs/dev/ROUND2_SPEC.md, "Contract between packages"); prompts are token ids derived from the question and context."""
+"""Stand-ins for the tokenizer, the vLLM sampler and (where a test is not about scoring) the scorer, so that a
+member's whole life runs on the CPU with the tiny model of conftest.py."""
 
 from __future__ import annotations
 
-import hashlib
+import dataclasses
 import random
 import shutil
-from dataclasses import dataclass
-from functools import lru_cache
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
+import torch
 import yaml
 
-from evotaste import config
+from evotaste import worker
 from evotaste.member import Run
+from evotaste.open_tasks import family
+from evotaste.open_tasks.core import program_text
+from evotaste.open_tasks.harness import SCORING
+from evotaste.prompts import THINK_OFF
+from evotaste.records import read_json, read_jsonl, write_json, write_jsonl_gz
 from evotaste.sampler import Sample
-from evotaste.tasks import stable_seed
+from evotaste.seeds import stable_seed
 from evotaste.trainer import MemberWeights, Sequence
-from tests.conftest import TINY_PROFILE, VOCAB
+from tests.conftest import TINY_PROFILE, VOCAB, make_policy
 
-ROOT = Path(__file__).resolve().parents[1]
 MODEL = "tiny"
 EOT = VOCAB - 1  # the fake end-of-turn token
 
 
-@dataclass(frozen=True)
-class Task:
-    uid: str
-    family: str
-    domain: str
-    kind: str
-    question: str
-    gold: str
-    wrapper: str
-    stratum: str | None
-
-
-@dataclass(frozen=True)
-class Score:
-    reward: float
-    correct_any: bool
-    complied: bool
-    channel: str | None
-    truncated: bool
-    extracted: str | None
-    error: str | None
-
-
-def score_many(jobs, timeout=None):
-    """Reward 1 iff the completion stopped and its first token is even; complied iff it has at least two tokens."""
-    out = []
-    for _task, text, finish in jobs:
-        ids = [int(x) for x in text.split()]
-        correct = ids[0] % 2 == 0
-        out.append(Score(float(correct and finish == "stop"), correct, len(ids) > 1, "direct", finish != "stop",
-                         text.split()[0], None))
-    return out
-
-
-def task(prefix: str, j: int, domain: str = "math", wrapper: str = "box") -> Task:
-    return Task(f"{prefix}/{j}", f"{domain}_{j % 2}", domain, "open", f"{prefix} question {j}", "0", wrapper, "sweet")
-
-
-class Streams:
-    def __init__(self):
-        self.probe_tasks = [task("probe", j, ("math", "code", "logic")[j % 3], ("box", "answer_tag")[j % 2])
-                            for j in range(6)]
-
-    def train_batch(self, step, prompts):
-        return [task(f"train/{step}", j, ("math", "code")[j % 2]) for j in range(prompts)]
-
-    def seed_batch(self, i, n, domains=None):
-        return [task(f"seed/{i}", j, (domains or ("math", "logic"))[j % len(domains or ("math", "logic"))])
-                for j in range(n)]
-
-
 class FakeTokenizer:
-    """Token ids that are multiples of 3 have no letter or digit in their text (layout), the end-of-turn id none at
-    all; every other id reads as a word."""
+    """A chat template that closes an empty think block, and 4 to 8 token ids that are a function of the text."""
 
-    def __len__(self):
-        return VOCAB
+    def apply_chat_template(self, messages, tokenize, add_generation_prompt, enable_thinking):
+        return "\n".join(m["content"] for m in messages) + THINK_OFF
 
-    def decode(self, ids, skip_special_tokens=False):
-        return "".join("" if i == EOT and skip_special_tokens else "<|eot|>" if i == EOT else
-                       " **\n" if i % 3 == 0 else f" w{i}" for i in ids)
+    def __call__(self, text, add_special_tokens):
+        rng = random.Random(stable_seed("prompt", text))
+        return SimpleNamespace(input_ids=[rng.randrange(VOCAB - 1) for _ in range(rng.randint(4, 8))])
 
 
 class FakeRun(Run):
-    """Run with the stand-in task layer: prompts are 4-8 token ids of the question, the context's ids before them."""
+    """A run with the stand-in tokenizer; everything else is the real Run."""
 
-    def __init__(self, run_dir):
-        self.dir = Path(run_dir)
-        self.cfg = config.load(self.dir / "config.yaml")
-        self.contexts = config.load_contexts(self.cfg.contexts)
-        self.tokenizer = FakeTokenizer()
-        self.streams = Streams()
-        self.probe_tasks = self.streams.probe_tasks
-        self.policy = None
-        self.sampler = None
-        self.prompt = lru_cache(maxsize=None)(self._prompt)
-
-    def _prompt(self, question, context=None):
-        rng = random.Random(stable_seed("prompt", question))
-        ids = [rng.randrange(VOCAB - 1) for _ in range(rng.randint(4, 8))]
-        if context is not None:
-            ids = [rng.randrange(VOCAB - 1) for _ in range(3)] + [stable_seed(context) % (VOCAB - 1)] + ids
-        return ids
+    def load_tokenizer(self):
+        return FakeTokenizer()
 
 
 class FakeSampler:
@@ -120,6 +58,7 @@ class FakeSampler:
         self.current: dict[str, str] = {}
         self.counter = 0
         self.requests = []
+        self.lock = threading.Lock()  # one model for every caller: a stage generates two chunks at a time
 
     def publish(self, member, save):
         self.counter += 1
@@ -154,37 +93,159 @@ class FakeSampler:
                 n = rng.randint(1, r.max_tokens)
                 ids = [rng.randrange(VOCAB - 1) for _ in range(n)] + ([EOT] if n < r.max_tokens else [])
                 seq = [Sequence(r.prompt, ids)]
-                lps = (self.policy.base_logprobs(seq) if r.model == MODEL else
-                       self.policy.logprobs(self.versions[r.model], seq))[0].tolist()
+                with self.lock:
+                    lps = (self.policy.base_logprobs(seq) if r.model == MODEL else
+                           self.policy.logprobs(self.versions[r.model], seq))[0].tolist()
                 group.append(Sample(" ".join(map(str, ids)), ids, "stop" if ids[-1] == EOT else "length", lps))
             out.append(group)
         return out
 
 
-def frozen_run(tmp_path: Path, data: dict, name: str = "config.yaml") -> Path:
-    """runs/<name>/ as `worker.freeze` makes it from a config file in tmp_path, which must be the working directory,
-    with stand-in suites and strata files and a copy of the real contexts file."""
-    from evotaste import worker
-
-    if not (tmp_path / "contexts.yaml").exists():
-        shutil.copyfile(ROOT / "configs" / "contexts.yaml", tmp_path / "contexts.yaml")
-        (tmp_path / "suites.yaml").write_text("suites: {}\n")
-        (tmp_path / "strata.tsv").write_text("uid\tpasses\tsamples\n")
-        (tmp_path / "configs").mkdir()
-        (tmp_path / "configs" / "models.yaml").write_text(yaml.safe_dump({MODEL: TINY_PROFILE}))
-    sha = hashlib.sha256((tmp_path / "strata.tsv").read_bytes()).hexdigest()
-    path = tmp_path / name
-    path.write_text(yaml.safe_dump({"model": MODEL, "seed": 0, "suites": "suites.yaml", "contexts": "contexts.yaml",
-                                    "strata": {"path": "strata.tsv", "sha256": sha}, **data}, sort_keys=False))
-    return worker.freeze(path)
+def answer(name: str, kind: str | None) -> str:
+    """A response whose program is a reference program of the family; without one for kind None."""
+    return f"Here it is.\n```python\n{program_text(family(name), kind)}```" if kind else "No program."
 
 
-def write_run(tmp_path: Path, data: dict) -> Path:
-    """runs/<name>/ with the given config, as prepared (with the tiny model's profile), and a copy of the real
-    contexts file."""
+class ProgramSampler(FakeSampler):
+    """Token ids and log-probabilities as the stand-in sampler draws them; the text is a reference program of the
+    prompt's family, by the sample's seed (standard, trivial, invalid, or no program), and every answer stopped."""
+
+    def __init__(self, policy, root, family_of: dict):
+        super().__init__(policy, root)
+        self.family_of = family_of  # prompt ids -> family
+
+    def generate(self, requests):
+        out = super().generate(requests)
+        for r, group in zip(requests, out):
+            name = self.family_of[tuple(r.prompt)]
+            for k, s in enumerate(group):
+                kind = ["standard", "trivial", "invalid", None][(r.seed + k) % 4]
+                group[k] = dataclasses.replace(s, text=answer(name, kind), finish_reason="stop")
+        return out
+
+
+def stub_scores(jobs: list[tuple[dict, str, str]]) -> list[dict]:
+    """In place of harness.score_attempts where a test is not about scoring: a graded reward from the answer's first
+    token (0, 0.25, .., 1; 0 and invalid for an answer that was cut off), no sandbox."""
+    out = []
+    for _, text, finish in jobs:
+        level = int(text.split()[0]) % 5 if finish == "stop" else 0
+        out.append({"program": text if finish == "stop" else None, "status": "ok" if level else "invalid",
+                    "valid": level > 0, "reproducible": True, "reward": level / 4, "instances": [], "repeat": None})
+    return out
+
+
+def stub_problem(uid: str, name: str) -> dict:
+    """A problem that only a stub scorer can score: an id, a registered family (for its role) and a question."""
+    return {"id": uid, "family": name, "setting": None, "params": {}, "question": f"question {uid}", "instances": [],
+            "anchors": [], "time_limit_s": 2, "memory_mb": 1024}
+
+
+def write_run(tmp_path: Path, data: dict, fixed: list[dict], stream: list[list[dict]]) -> Path:
+    """runs/<name>/ under tmp_path as `worker prepare` leaves it before the base probe: the frozen config with the
+    tiny model's profile, prepared.json, the given fixed problems and the given problems of each stream step."""
     run_dir = tmp_path / "runs" / data["name"]
     run_dir.mkdir(parents=True)
-    shutil.copyfile(ROOT / "configs" / "contexts.yaml", run_dir / "contexts.yaml")
-    (run_dir / "config.yaml").write_text(yaml.safe_dump({"model": MODEL, "seed": 0, "profile": TINY_PROFILE, **data,
-                                                         "contexts": str(run_dir / "contexts.yaml")}))
+    (run_dir / "config.yaml").write_text(yaml.safe_dump({"model": MODEL, "seed": 0, "fixed_seed": 0,
+                                                         "profile": TINY_PROFILE, **data}))
+    write_json(run_dir / "prepared.json", {"time": "t", "revision": "r", "scoring": SCORING})
+    write_jsonl_gz(run_dir / "problems" / "fixed.jsonl.gz", fixed)
+    for t, batch in enumerate(stream):
+        write_jsonl_gz(run_dir / "problems" / "stream" / f"step_{t:06d}.jsonl.gz", batch)
     return run_dir
+
+
+def stub_run_dir(tmp_path: Path, name: str, members: list[dict], steps: int = 4, every: int = 2, width: int = 3,
+                 **sections) -> Path:
+    """A run for the stub scorer: `steps` steps of `width` problems, probes every `every` steps on four fixed
+    problems of two training and two selection families."""
+    fixed = [stub_problem(f"{f}/fixed-{i}", f) for i, f in enumerate(("makespan", "knapsack", "set-cover", "max-cut"))]
+    stream = [[stub_problem(f"{f}/train-{t}-{j}", f) for j, f in zip(range(width), ("makespan", "set-cover") * width)]
+              for t in range(steps)]
+    data = {"name": name, "training": {"steps": steps, "problems": min(width, 3), "rollouts": 4, "max_tokens": 12,
+                                       "lr": 1e-3, "length": {"free": 6, "slope": 0.25}},
+            "probes": {"every": every, "max_tokens": 12}, "trainer": {"check_tokens": 20, "check_rollouts": 4},
+            "members": members, **sections}
+    return write_run(tmp_path, data, fixed, stream)
+
+
+class KilledSampler(FakeSampler):
+    """The stand-in sampler with its own copy of the model, as a worker that can die meets it: the `fail_at`-th
+    generation raises, and a generation for a member in `slow` takes longer. `threads` are the threads that generated
+    besides the main one."""
+
+    def __init__(self, policy, root, fail_at=None, slow=()):
+        super().__init__(policy, root)
+        self.calls, self.fail_at, self.slow, self.threads = 0, fail_at, set(slow), set()
+
+    def generate(self, requests):
+        self.calls += 1
+        if threading.current_thread() is not threading.main_thread():
+            self.threads.add(threading.current_thread())
+        if self.calls == self.fail_at:
+            raise RuntimeError("killed")
+        if any(r.model.split("@")[0] in self.slow for r in requests):
+            time.sleep(0.3)
+        return super().generate(requests)
+
+
+def advance(run_dir: Path, base_model, shm: Path, ids: list[str], fail_at=None, slow=(), **kw) -> FakeRun:
+    """A worker process on the run directory: its state from disk, no adapter served yet."""
+    run = FakeRun(run_dir)
+    run.policy = make_policy(base_model)
+    run.sampler = KilledSampler(make_policy(base_model), shm, fail_at, slow)
+    worker.advance(run, ids, **kw)
+    return run
+
+
+def outcome(run_dir: Path) -> dict:
+    """Everything a run's members leave that does not depend on when, in which process or in which order of turns it
+    was made: states, history without times and adapter-version names, and every file's content."""
+    def content(path):
+        def plain(x):
+            if isinstance(x, torch.Tensor):
+                return x.tolist()
+            if isinstance(x, dict):
+                return {k: plain(v) for k, v in x.items()}
+            return [plain(v) for v in x] if isinstance(x, (list, tuple)) else x
+        return plain(torch.load(path, weights_only=True)) if path.suffix == ".pt" else path.read_bytes()
+
+    out = {}
+    for d in sorted((run_dir / "members").iterdir()):
+        history = [{k: v for k, v in r.items() if k not in ("time", "timing", "version", "update_s")}
+                   for r in read_jsonl(d / "history.jsonl")]
+        state = read_json(d / "state.json")
+        state["probes"] = [{k: v for k, v in p.items() if k != "time"} for p in state["probes"]]
+        out[d.name] = {"state": state, "history": history,
+                       "files": {str(p.relative_to(d)): content(p) for p in sorted(d.rglob("*"))
+                                 if p.is_file() and p.suffix != ".jsonl" and p.name != "state.json"}}
+    return out
+
+
+def real_run_dir(tmp_path: Path, cards: int = 1) -> Path:
+    """A two-member run of one step with real problems, for the real harness: the fixed set is a training family's
+    problem and a selection family's, the stream step two problems with planted optima (cheap to build)."""
+    from evotaste.open_tasks import problems
+
+    fixed = [problems.build_problem((f"{name}/{setting}", name, setting, family(name).settings[setting], "test",
+                                     ("test", name)))
+             for name, setting in (("bin-packing", "n90-100to700"), ("blackbox", "ellipsoid-d5-b2000"))]
+    stream = [[problems.build_problem(job) for job in problems.stream_jobs(0, 0, 2, 2)]]  # bin-packing and makespan
+    return write_run(tmp_path, {
+        "name": "real", "profile": {**TINY_PROFILE, "cards": cards},
+        "training": {"steps": 1, "problems": 2, "rollouts": 4, "max_tokens": 12, "lr": 1e-3,
+                     "length": {"free": 6, "slope": 0.25}},
+        "probes": {"every": 1, "max_tokens": 12}, "trainer": {"check_tokens": 20, "check_rollouts": 4},
+        "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]}, fixed, stream)
+
+
+def program_run(run_dir: Path, base_model, shm: Path) -> FakeRun:
+    """A worker process on a run with real problems, whose sampler answers with reference programs."""
+    from evotaste.open_tasks import problems
+
+    run = FakeRun(run_dir)
+    run.policy = make_policy(base_model)
+    asked = [*run.fixed, *problems.stream(run.dir, 0, 2)]
+    run.sampler = ProgramSampler(make_policy(base_model), shm, {tuple(run.prompt(p["question"])): p["family"]
+                                                                for p in asked})
+    return run

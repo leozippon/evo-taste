@@ -1,5 +1,7 @@
 """vLLM server lifecycle, concurrent generation, and adapter versions (docs/dev/INFRA_NOTES.md).
 
+    with serving(Server(...), name) as sampler:    a server of its own for the block, and its client
+
 Every adapter version gets a new name and a new directory; the previous version is unloaded and its directory
 removed. Requests address adapters by exact version name, so a request can never run on stale weights.
 """
@@ -7,6 +9,7 @@ removed. Requests address adapters by exact version name, so a request can never
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ctypes
 import logging
 import os
@@ -40,10 +43,9 @@ def _die_with_parent():  # runs in the child before exec: SIGTERM it when the wo
 
 
 class Server:
-    """A vLLM OpenAI-compatible server on the visible GPU(s), or on `gpu` alone (the first card of a two-card worker),
-    owned by this process. `max_lora_rank` None serves the base model without adapter support; `extra_args` are
-    further `vllm serve` flags (tensor parallelism, a language-model-only switch, a reasoning parser), passed as
-    given."""
+    """A vLLM OpenAI-compatible server of the model directory `model` on the visible GPU(s), or on `gpu` alone (the
+    first card of a two-card worker), owned by this process. `max_lora_rank` None serves the base model without
+    adapter support; `extra_args` are further `vllm serve` flags (the profile's), passed as given."""
 
     def __init__(self, model: str, server_cfg, max_lora_rank: int | None, log_path: Path, *,
                  max_model_len: int = 8192, extra_args: tuple[str, ...] = (), gpu: str | None = None):
@@ -139,6 +141,23 @@ class Sample:
     @property
     def logprob(self) -> float:
         return float(sum(self.token_logprobs))
+
+
+@contextlib.contextmanager
+def serving(server: Server, name: str, meanwhile=lambda: None):
+    """Start `server`, run `meanwhile()` while it starts (loading the trainer's model, say), and yield its Sampler
+    (handoff directory /dev/shm/evotaste/<name>/); on leaving, the adapters are retired and the server stopped."""
+    server.start()
+    sampler = None
+    try:
+        meanwhile()
+        server.wait_ready()
+        sampler = Sampler(server.url, server.model, name)
+        yield sampler
+    finally:
+        if sampler:
+            sampler.close()
+        server.stop()
 
 
 class Sampler:

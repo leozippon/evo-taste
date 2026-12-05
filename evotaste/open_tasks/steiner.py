@@ -131,6 +131,20 @@ SETTINGS = {
     "geometric-n300-k5-t30": {"graph": "geometric", "n": 300, "neighbours": 5, "terminals": 30},
 }
 
+
+def draw(rng: random.Random) -> dict:
+    """A setting for the training stream, from ranges around the fixed settings: wider in size and in the continuous
+    parameters, on the shapes the notes above keep in the standard program's band."""
+    shape = rng.randrange(3)
+    if shape == 0:
+        n = rng.randint(150, 500)
+        return {"graph": "random", "n": n, "edges": round(n * rng.uniform(2, 2.5)),
+                "terminals": rng.randint(20, min(125, n // 4)), "weight": rng.choice([10, 100])}
+    if shape == 1:
+        return {"graph": "grid", "side": rng.randint(12, 20), "terminals": rng.randint(15, 40), "weight": 100}
+    return {"graph": "geometric", "n": rng.randint(200, 400), "neighbours": rng.choice([4, 5, 6]),
+            "terminals": rng.randint(20, 40)}
+
 FAMILY = Family(
     name="steiner-tree", module="steiner", function="connect",
     arguments=(Argument("n", "int", "the number of vertices, numbered 0 to n - 1"),

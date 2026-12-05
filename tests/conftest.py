@@ -8,6 +8,9 @@ from transformers import Qwen3Config, Qwen3ForCausalLM
 from evotaste.config import Lora, Trainer, parse_profile
 from evotaste.trainer import Policy, Sequence
 
+# The tiny model needs no more, and the machine is shared: with torch's default of one thread per core, several test
+# processes stall one another.
+torch.set_num_threads(4)
 VOCAB = 97
 # The model profile of the tiny model, as an entry of configs/models.yaml would give it (runs embed it in their config)
 TINY_PROFILE = {"path": "tiny", "lora_targets": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj",

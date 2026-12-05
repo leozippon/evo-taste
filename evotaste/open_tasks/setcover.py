@@ -72,6 +72,19 @@ SETTINGS = {
     "n500-s1000-d2-c20": {"n": 500, "sets": 1000, "density": 0.02, "cost": 20},
 }
 
+
+def draw(rng: random.Random) -> dict:
+    """A setting for the training stream, from ranges around the fixed settings: wider in size and in the continuous
+    parameters, on the shapes the notes above keep in the standard program's band."""
+    shape = rng.randrange(3)
+    if shape == 0:
+        return {"n": rng.randint(100, 150), "sets": rng.randint(500, 750), "density": 0.05, "cost": 100}
+    if shape == 1:
+        return {"n": rng.randint(200, 500), "sets": rng.randint(1000, 2000), "density": 0.02,
+                "cost": rng.choice([20, 100, 1000])}
+    return {"n": rng.randint(250, 350), "sets": rng.randint(1250, 1750), "density": rng.choice([0.03, 0.04]),
+            "cost": 100}
+
 FAMILY = Family(
     name="set-cover", module="setcover", function="cover",
     arguments=(Argument("n", "int", "the number of elements, numbered 0 to n - 1"),

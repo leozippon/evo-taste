@@ -73,7 +73,7 @@ def load_causal_lm(path: str | Path, device: str | torch.device):
     from transformers import AutoConfig, AutoModelForCausalLM
 
     path = Path(path)
-    config = AutoConfig.from_pretrained(path)
+    config = AutoConfig.from_pretrained(path, local_files_only=True)
     q = getattr(config, "quantization_config", None) or {}
     if (q.get("quant_method"), q.get("fmt"), list(q.get("weight_block_size") or [])) != ("fp8", "e4m3", [BLOCK, BLOCK]):
         raise ValueError(f"{path}: expected block-{BLOCK} e4m3 FP8 weights, the config says {q}")

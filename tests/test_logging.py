@@ -5,15 +5,15 @@ import signal
 
 import pytest
 
-from evotaste import worker
+from evotaste import cli
 
 
 @pytest.fixture
 def log_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(worker, "_STOP_SIGNAL", None)
+    monkeypatch.setattr(cli, "_STOP_SIGNAL", None)
     handlers = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
-    path = worker.setup_logging("r", "test")
+    path = cli.setup_logging("r", "test")
     yield path
     for s, h in handlers.items():
         signal.signal(s, h)
@@ -25,17 +25,17 @@ def test_exception_traceback_is_logged(log_file):
         raise ValueError("boom in the middle of a step")
 
     with pytest.raises(ValueError):
-        worker.logged(crash)
+        cli.logged(crash)
     text = log_file.read_text()
     assert "terminated by an exception" in text and "Traceback" in text and "ValueError: boom" in text
 
 
 def test_stop_signal_is_logged_as_such(log_file):
     def stopped():
-        worker._stop(signal.SIGTERM, None)
+        cli._stop(signal.SIGTERM, None)
 
     with pytest.raises(SystemExit) as e:
-        worker.logged(stopped)
+        cli.logged(stopped)
     assert e.value.code == 128 + signal.SIGTERM
     text = log_file.read_text()
     assert "received SIGTERM" in text and "stopped by SIGTERM" in text and "Traceback" not in text
@@ -46,5 +46,5 @@ def test_refusal_is_logged(log_file):
         raise SystemExit("runs/x is not prepared")
 
     with pytest.raises(SystemExit):
-        worker.logged(refuse)
+        cli.logged(refuse)
     assert "exiting: runs/x is not prepared" in log_file.read_text()

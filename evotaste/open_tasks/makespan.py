@@ -59,6 +59,21 @@ SETTINGS = {  # two to six jobs per machine: with more, LPT is within 1% of the 
     "n149-m50": {"machines": 50, "length": 1000, "pieces": [2, 4], "lo": 100, "hi": 700},
 }
 
+
+def draw(rng: random.Random) -> dict:
+    """A setting for the training stream, from ranges around the fixed settings: wider in size and in the continuous
+    parameters, on the shapes the notes above keep in the standard program's band (so not length 10000 cut in 3 to 5
+    jobs of 500 to 5000, where LPT scores 0.75 to 0.83)."""
+    shape = rng.randrange(4)
+    if shape == 0:
+        return {"machines": rng.randint(5, 50), "length": 1000, "pieces": [2, 4], "lo": 100,
+                "hi": rng.randint(600, 800)}
+    if shape == 1:
+        return {"machines": rng.randint(5, 40), "length": 1000, "pieces": [3, 5], "lo": 100, "hi": 500}
+    if shape == 2:
+        return {"machines": rng.randint(10, 30), "length": 1000, "pieces": [3, 6], "lo": 50, "hi": 500}
+    return {"machines": rng.randint(15, 40), "length": 10000, "pieces": [2, 4], "lo": 1000, "hi": 7000}
+
 FAMILY = Family(
     name="makespan", module="makespan", function="schedule",
     arguments=(Argument("durations", "list[int]", "the durations of the jobs, positive integers"),

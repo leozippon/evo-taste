@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from evotaste import config
-from evotaste.member import ConsistencyError, Lineage, Member, check_sample
+from evotaste.member import ConsistencyError, Member, check_sample
 from evotaste.trainer import Sequence
 from tests.conftest import TINY_PROFILE
 
@@ -38,12 +38,14 @@ def check(planted_fn, tmp_path):
     sampler = [[-rng.random() for _ in range(LENGTH)] for _ in range(n)]
     noise = [torch.tensor([rng.gauss(0, 0.006) for _ in range(LENGTH)]) for _ in range(n)]
     planted = [noise[i] + planted_fn(i) for i in range(n)]
-    cfg = config.parse({"name": "t", "model": "m", "seed": 0, "profile": TINY_PROFILE, "amplification": {"rollouts": K},
-                        "seeding": {"method": "none"}, "strata": {"path": "strata.tsv", "sha256": "0" * 64},
-                        "members": [{"id": "m0", "seed": 1}]}, set())
-    run = SimpleNamespace(dir=tmp_path, cfg=cfg, policy=StubPolicy(sampler, planted))
-    member = Member(run, Lineage("m0", "m0", 0, None, 1, status="active"))
-    return member.consistency_check(seqs, sampler, K)
+    run = SimpleNamespace(dir=tmp_path, cfg=_config(TINY_PROFILE), policy=StubPolicy(sampler, planted))
+    return Member(run, "m0").consistency_check(seqs, sampler, K)
+
+
+def _config(profile):
+    return config.parse({"name": "t", "model": "m", "seed": 0, "fixed_seed": 0, "profile": profile,
+                         "training": {"steps": 1, "problems": PROMPTS, "rollouts": K, "lr": 1e-4},
+                         "probes": {"every": 1}, "members": [{"id": "m0", "seed": 1}]})
 
 
 def one_token(i, nats=3.0):
@@ -97,12 +99,9 @@ def served_check(tmp_path, gap, deviation, check):
     seqs = [Sequence([i], [rng.randrange(1000) for _ in range(LENGTH)], 0.0) for i in range(n)]
     sampler = [[-rng.random() for _ in range(LENGTH)] for _ in range(n)]
     gaps = [torch.tensor([rng.gauss(0, 0.006) for _ in range(LENGTH)]) + gap for _ in range(n)]
-    cfg = config.parse({"name": "t", "model": "m", "seed": 0, "profile": {**TINY_PROFILE, "check": check},
-                        "amplification": {"rollouts": K}, "seeding": {"method": "none"},
-                        "strata": {"path": "strata.tsv", "sha256": "0" * 64}, "members": [{"id": "m0", "seed": 1}]},
-                       set())
-    run = SimpleNamespace(dir=tmp_path, cfg=cfg, policy=ServedPolicy(sampler, gaps, deviation))
-    return Member(run, Lineage("m0", "m0", 0, None, 1, status="active")).consistency_check(seqs, sampler, K)
+    run = SimpleNamespace(dir=tmp_path, cfg=_config({**TINY_PROFILE, "check": check}),
+                          policy=ServedPolicy(sampler, gaps, deviation))
+    return Member(run, "m0").consistency_check(seqs, sampler, K)
 
 
 def test_limits_grow_with_the_member_s_deviation_but_still_catch_a_swap(tmp_path):

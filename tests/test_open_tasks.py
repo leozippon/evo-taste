@@ -1,51 +1,93 @@
-"""Open tasks: the split and its refusal of held-back families, the scorers' validity checks under attack, the score
-map, the statements, the sandbox harness (clock, determinism, CPU time, crashes, untrusted return values), program
-extraction and the pair builder. The bands of the reference programs on every census problem are checked by the
-self-test (python -m evotaste.open_tasks.selftest configs/open-tasks.yaml), which takes some minutes."""
+"""Open tasks: the roles and the blind refusal, the scorers' validity checks under attack, the score map, the
+statements, the problems of a run (fixed set and stream), and the harness in the real sandbox (clock, libraries,
+determinism, CPU time, crashes, untrusted return values, every case that scores zero). The bands of the reference
+programs on every setting are checked by the self-test (python -m evotaste.open_tasks.selftest), which takes minutes."""
 
+import collections
 import json
 import math
+import random
 import re
 
 import pytest
-import yaml
 
 from evotaste import open_tasks
-from evotaste.open_tasks import census, core
+from evotaste.open_tasks import core, harness, problems, selftest
 from evotaste.open_tasks.core import Invalid, score
-from evotaste.open_tasks.harness import Runner, extract_program
+from evotaste.open_tasks.harness import extract_program
+from tests.engine_fakes import answer
 
-OPEN = ("bin-packing", "blackbox", "knapsack", "makespan", "max-cut", "p-median", "set-cover", "steiner-tree")
-HELD = ("colouring", "cvrp", "strip-packing", "tsp")
+TRAINING = ["bin-packing", "makespan", "p-median", "set-cover", "steiner-tree"]
+SELECTION = ["blackbox", "knapsack", "max-cut"]
+OPEN = sorted(TRAINING + SELECTION)
+BLIND = ["closest-string", "colouring", "cvrp", "strip-packing", "tsp", "weighted-tardiness"]
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# The split
+# Roles and the blind line
 
 
-def test_the_recorded_split_is_the_seeded_draw():
-    s = yaml.safe_load(open_tasks.SPLIT_FILE.read_text())
-    assert open_tasks.draw(s["families"], s["seed"], s["held"]) == list(HELD) == s["held_back"]
-    assert open_tasks.open_families() == OPEN
-    assert open_tasks.draw(s["families"], s["seed"] + 1, s["held"]) != list(HELD)  # the seed decides
+def test_every_role_is_a_seeded_draw_of_a_committed_file():
+    roles = open_tasks.roles()
+    by_role = {r: sorted(n for n, x in roles.items() if x == r) for r in ("training", "selection", "blind")}
+    assert by_role["blind"] == BLIND and len(roles) == 24
+    assert (len(by_role["training"]), len(by_role["selection"])) == (12, 6)
+    assert set(TRAINING) <= set(by_role["training"]) and set(SELECTION) <= set(by_role["selection"])
+    assert open_tasks.families("training") == TRAINING and open_tasks.families("selection") == SELECTION
+    assert open_tasks.families() == OPEN  # the registered ones; never a blind one
+    with pytest.raises(ValueError):
+        open_tasks.families("blind")
 
 
-@pytest.mark.parametrize("name", HELD)
-def test_every_entry_point_refuses_a_held_back_family(name, tmp_path):
-    with pytest.raises(open_tasks.HeldBack):
+@pytest.mark.parametrize("file, old, new", [
+    ("SPLIT_FILE", "held_back: [colouring, cvrp,", "held_back: [bin-packing, cvrp,"),  # a blind family opened
+    ("ROLES_FILE", "training: [bin-packing,", "training: [blackbox,"),  # a selection family trained on
+    ("ROLES_2_FILE", "blind: [closest-string, weighted-tardiness]", "blind: [closest-string, max-sat]"),
+    ("ROLES_2_FILE", "seed: 20261205", "seed: 20261206"),
+])
+def test_a_draw_file_that_does_not_record_its_draw_is_refused(tmp_path, monkeypatch, file, old, new):
+    text = getattr(open_tasks, file).read_text()
+    assert old in text
+    (tmp_path / "tampered.yaml").write_text(text.replace(old, new))
+    monkeypatch.setattr(open_tasks, file, tmp_path / "tampered.yaml")
+    open_tasks.roles.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="not the seeded draw"):
+            open_tasks.roles()
+    finally:
+        monkeypatch.undo()
+        open_tasks.roles.cache_clear()
+
+
+@pytest.mark.parametrize("name", BLIND)
+def test_every_entry_point_refuses_a_blind_family(name, monkeypatch):
+    with pytest.raises(open_tasks.Blind):
         open_tasks.family(name)
-    cfg = yaml.safe_load(open("configs/open-tasks.yaml"))
-    path = tmp_path / "c.yaml"
-    path.write_text(yaml.safe_dump(cfg | {"families": [*cfg["families"], name]}))
-    with pytest.raises(open_tasks.HeldBack):
-        census.load_config(path)
-    with pytest.raises(open_tasks.HeldBack):
-        census.load_config("configs/open-tasks.yaml", "bin-packing," + name)
+    with pytest.raises(open_tasks.Blind):
+        open_tasks.module(name)
+    # even with code registered for it, nothing is built, drawn, scored or self-tested
+    monkeypatch.setitem(open_tasks.MODULES, name, "makespan")
+    assert name not in open_tasks.families() and name not in open_tasks.families("training")
+    with pytest.raises(open_tasks.Blind):
+        problems.build_problem((f"{name}/x", name, "x", {}, "open-tasks", (0, name, "x")))
+    with pytest.raises(open_tasks.Blind):
+        problems.fixed_jobs(0, [name])
+    with pytest.raises(ValueError, match="not a training family"):
+        problems.draw_setting(name, random.Random(0))
+    with pytest.raises(open_tasks.Blind):
+        harness.score_attempts([({"family": name}, answer("makespan", "trivial"), "stop")])
+    with pytest.raises(open_tasks.Blind):
+        selftest.main(["--families", name])
 
 
-def test_unknown_family_is_refused():
+def test_an_unknown_or_unregistered_family_is_refused():
     with pytest.raises(KeyError):
         open_tasks.family("sudoku")
+    assert open_tasks.roles()["max-sat"] == "training"  # drawn, but its code is not registered
+    with pytest.raises(KeyError):
+        open_tasks.family("max-sat")
+    with pytest.raises(ValueError, match="not a training family"):
+        problems.draw_setting("knapsack", random.Random(0))  # a selection family is never trained on
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -55,9 +97,9 @@ COMMON = [None, {"a": 1}, "0 1 2", 3, 2.5, True]  # not a list at all
 
 
 def _invalid(fam, instance, answers):
-    for answer in answers:
+    for candidate in answers:
         with pytest.raises(Invalid):
-            fam.value(instance, answer)
+            fam.value(instance, candidate)
 
 
 def test_bin_packing_validity():
@@ -181,28 +223,78 @@ METHOD_WORDS = re.compile(r"greedy|heuristic|local search|anneal|tabu|genetic|ev
 @pytest.mark.parametrize("name", OPEN)
 def test_statements_state_the_task_and_name_no_method(name):
     fam = open_tasks.family(name)
-    for params in fam.settings.values():
-        text = census.question(fam, params, 4, 2, 1024)
+    drawn = [problems.draw_setting(name, random.Random(k)) for k in range(20)] if name in TRAINING else []
+    for params in [*fam.settings.values(), *drawn]:
+        text = problems.question(fam, params)
         assert core.signature(fam) in text and "4 hidden instances" in text and "2 seconds of CPU time" in text
         assert f"It must define the function `{fam.function}`." in text
         assert not METHOD_WORDS.search(text), METHOD_WORDS.search(text)
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# The problems of a run
+
+
+def test_the_stream_is_deterministic_in_equal_family_shares_and_never_draws_a_fixed_setting(monkeypatch):
+    jobs = [problems.stream_jobs(7, step, 32, 32) for step in range(5)]
+    assert jobs == [problems.stream_jobs(7, step, 32, 32) for step in range(5)]  # a pure function of seed and step
+    assert problems.stream_jobs(8, 0, 32, 32) != jobs[0]
+    shares = collections.Counter(j[1] for step in jobs for j in step)
+    assert shares == {name: 32 for name in TRAINING}  # equal over every five steps
+    for step in jobs:
+        per_step = collections.Counter(j[1] for j in step).values()
+        assert max(per_step) - min(per_step) <= 1
+    # a member that takes more problems per step sees the others' first
+    wide = problems.stream_jobs(7, 3, 32, 96)
+    assert wide[:32] == jobs[3] and len({j[0] for j in wide}) == 96
+    for name in TRAINING:  # many draws, none of them a fixed setting
+        rng = random.Random(name)
+        assert all(problems.draw_setting(name, rng) not in open_tasks.family(name).settings.values()
+                   for _ in range(2000))
+    fixed = next(iter(open_tasks.family("makespan").settings.values()))
+    draws = iter([fixed, fixed, {**fixed, "machines": fixed["machines"] + 1}])
+    monkeypatch.setattr(open_tasks.module("makespan"), "draw", lambda rng: dict(next(draws)))
+    assert problems.draw_setting("makespan", random.Random(0)) == {**fixed, "machines": fixed["machines"] + 1}
+
+
+def test_the_fixed_set_holds_every_fixed_setting_of_every_registered_family():
+    jobs = problems.fixed_jobs(1)
+    assert [j[0] for j in jobs] == [f"{name}/{s}" for name in OPEN for s in open_tasks.family(name).settings]
+    assert len(jobs) == 64 and problems.fixed_jobs(2) != jobs and problems.fixed_jobs(1) == jobs
+
+
+def test_a_run_s_problems_are_built_once_and_read_from_its_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2, 2))  # two cheap ones
+    monkeypatch.setattr(problems, "WORKERS", 2)
+    problems.prepare(tmp_path, 5, 7, 2, 2, 3)  # two steps of width 3: bin-packing, makespan, p-median
+    fixed = problems.fixed(tmp_path)
+    assert [p["family"] for p in fixed] == ["bin-packing", "makespan"]
+    batch = problems.stream(tmp_path, 1, 2)
+    assert [(p["id"], p["setting"]) for p in batch] == [("p-median/train-1-0", None), ("set-cover/train-1-1", None)]
+    for p in [*fixed, *problems.stream(tmp_path, 0, 3)]:
+        assert len(p["instances"]) == len(p["anchors"]) == 4 and (p["time_limit_s"], p["memory_mb"]) == (2, 1024)
+        fam = open_tasks.family(p["family"])
+        assert p["question"] == problems.question(fam, p["params"])
+        assert all(core.gap(fam, t, r) > 0 for t, r in p["anchors"])
+    with pytest.raises(RuntimeError, match="holds 3 problems"):
+        problems.stream(tmp_path, 0, 4)
+    with pytest.raises(RuntimeError, match="missing"):
+        problems.stream(tmp_path, 2, 1)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*.jsonl.gz")}
+    monkeypatch.setattr(problems, "build", lambda jobs: pytest.fail("built again"))
+    problems.prepare(tmp_path, 5, 7, 2, 2, 3)  # what exists is the run's and is kept
+    assert before == {p: p.read_bytes() for p in tmp_path.rglob("*.jsonl.gz")}
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # The sandbox harness (real sandbox runs, one CPU second each)
-
-
-@pytest.fixture(scope="module")
-def runner():
-    r = Runner(4, 1.0, 1024)
-    yield r
-    r.close()
 
 
 def _problem():
     fam = open_tasks.family("bin-packing")
     inst = {"sizes": [6, 5, 4, 5, 6, 4], "capacity": 10, "optimum": 3}  # the trivial answer uses 4 bins
-    return fam, {"instances": [{"instance": inst, "seed": 5}], "anchors": [[core.trivial_value(fam, inst, 5), 3.0]]}
+    return fam, {"family": "bin-packing", "instances": [{"instance": inst, "seed": 5}],
+                 "anchors": [[core.trivial_value(fam, inst, 5), 3.0]], "time_limit_s": 1.0, "memory_mb": 1024}
 
 
 HEADER = "import os, random, sys, time\nimport numpy as np\n"
@@ -265,15 +357,16 @@ CASES = {
     "forges a list": ("def pack(sizes, capacity, seed):\n    os.write(3, b'[1, 2]')\n    os._exit(0)", "crash"),
 }
 # The statement's libraries: the standard library, NumPy and SciPy; anything else is missing, however it is imported.
+FOREIGN = ("networkx", "numba", "sympy", "torch", "yaml")  # installed in the environment the sandbox binds
 VALID = "    return [0, 1, 0, 1, 2, 2]"
 IMPORTS = {
     **{f"imports {lib}": (f"import {lib}\ndef pack(sizes, capacity, seed):\n{VALID}", "crash")
-       for lib in ("networkx", "sklearn", "numba", "sympy", "torch")},
+       for lib in FOREIGN},
     "imports a submodule": ("from networkx.algorithms.approximation import steiner_tree\n"
                             f"def pack(sizes, capacity, seed):\n{VALID}", "crash"),
     "__import__": (f"def pack(sizes, capacity, seed):\n    __import__('networkx')\n{VALID}", "crash"),
     "importlib": ("import importlib\ndef pack(sizes, capacity, seed):\n"
-                  f"    importlib.import_module('sklearn.cluster')\n{VALID}", "crash"),
+                  f"    importlib.import_module('networkx.algorithms')\n{VALID}", "crash"),
     "exec": (f"def pack(sizes, capacity, seed):\n    exec('import sympy')\n{VALID}", "crash"),
     "through its own function": ("def helper():\n    import torch\n    return torch\n"
                                  f"def pack(sizes, capacity, seed):\n    helper()\n{VALID}", "crash"),
@@ -297,16 +390,16 @@ IMPORTS = {
 CASES |= IMPORTS
 
 
-def test_harness_outcomes(runner):
+def test_harness_outcomes():
     fam, problem = _problem()
     names = list(CASES)
-    results = runner.evaluate([(fam, problem, HEADER + CASES[n][0]) for n in names] + [(fam, problem, None)])
+    results = harness.evaluate([(fam, problem, HEADER + CASES[n][0]) for n in names] + [(fam, problem, None)])
     for n, r in zip(names, results):
         assert r["status"] == CASES[n][1], (n, r)
-        assert (r["score"] > 0) == (CASES[n][1] == "ok"), (n, r)
-    assert results[-1]["status"] == "no program" and results[-1]["score"] == 0
+        assert (r["reward"] > 0) == (CASES[n][1] == "ok"), (n, r)
+    assert results[-1]["status"] == "no program" and results[-1]["reward"] == 0
     by = dict(zip(names, results))
-    assert by["ok"]["score"] == pytest.approx(1.0) and by["ok"]["reproducible"]
+    assert by["ok"]["reward"] == pytest.approx(1.0) and by["ok"]["reproducible"]
     for n in ("clock", "clock in eval", "clock in exec", "present local time", "present time formatted",
               "CPU-time account", "process times", "CPU-time signal", "alarm"):
         assert "the clock is not available" in by[n]["instances"][0]["error"], (n, by[n])
@@ -319,29 +412,40 @@ def test_harness_outcomes(runner):
         assert by[n]["instances"][0]["error"].startswith("no answer"), (n, by[n])
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Reading finished stages made by earlier code
+def test_the_libraries_the_import_limit_refuses_are_really_there():
+    """The import cases mean something only while the environment holds those libraries."""
+    import importlib.util
+
+    assert all(importlib.util.find_spec(lib) for lib in FOREIGN)
 
 
-def test_reports_accept_only_listed_earlier_code(tmp_path, monkeypatch, caplog):
-    from evotaste import method
-    from evotaste.records import write_jsonl_gz
-
-    cfg = {"name": "t", "families": ["makespan"], "seed": 1, "instances": 4, "time_limit_s": 2, "memory_mb": 1024}
-    monkeypatch.setattr(census, "out_dir", lambda c: tmp_path)
-    earlier = "0" * 64
-    method.open_stage(tmp_path, census.manifest(cfg, "problems", None, census.codes() | {"problems": earlier}), 1, 1)
-    write_jsonl_gz(method.chunk_path(method.stage_dir(tmp_path, "problems", None), 0), [{"id": "p"}])
-    with pytest.raises(SystemExit):
-        census.read_problems(cfg, report=True)  # an earlier version not listed
-    monkeypatch.setitem(census.EARLIER, "problems", {earlier: "a test"})
-    assert census.read_problems(cfg, report=True) == [{"id": "p"}] and "read as made by earlier code" in caplog.text
-    with pytest.raises(SystemExit):
-        census.read_problems(cfg)  # a stage's own read stays exact
+CRASH = "```python\ndef pack(sizes, capacity, seed):\n    raise ValueError('no')\n```"
+LATE = "```python\ndef pack(sizes, capacity, seed):\n    while True:\n        pass\n```"
+INVALID = "```python\ndef pack(sizes, capacity, seed):\n    return [0] * len(sizes)\n```"  # every item in one bin
+NONDETERMINISTIC = ("```python\nimport os\n\ndef pack(sizes, capacity, seed):\n    order = list(range(len(sizes)))\n"
+                    "    k = os.urandom(1)[0] % len(sizes)\n    return order[k:] + order[:k]\n```")
 
 
-# ---------------------------------------------------------------------------------------------------------------
-# Program extraction and pairs
+def test_the_reward_is_the_mean_instance_score_and_every_failure_scores_zero():
+    p = problems.build_problem(("bin-packing/test", "bin-packing", "n90-100to700",
+                                open_tasks.family("bin-packing").settings["n90-100to700"], "test", ("t",)))
+    jobs = [(p, answer("bin-packing", "standard"), "stop"), (p, answer("bin-packing", "trivial"), "stop"),
+            (p, answer("bin-packing", "standard"), "length"), (p, "I would pack greedily.", "stop"),
+            (p, CRASH, "stop"), (p, LATE, "stop"), (p, INVALID, "stop"), (p, NONDETERMINISTIC, "stop")]
+    scored = harness.score_attempts(jobs)
+    assert [s["status"] for s in scored] == ["ok", "ok", "cut off", "no program", "crash", "late", "invalid",
+                                             "nondeterministic"]
+    assert set(harness.OUTCOMES) == {s["status"] for s in scored}  # every outcome there is
+    standard, trivial = scored[0], scored[1]
+    assert standard["reward"] == pytest.approx(sum(x["score"] for x in standard["instances"]) / 4)
+    assert 0.6 <= standard["reward"] <= 0.8 and trivial["reward"] == pytest.approx(0.3)
+    assert standard["valid"] and standard["program"] == core.program_text(open_tasks.family("bin-packing"), "standard")
+    for s in scored[2:]:
+        assert s["reward"] == 0.0 and not s["valid"]
+    assert [s["program"] is not None for s in scored[2:]] == [False, False, True, True, True, True]
+    assert scored[2]["instances"] == []  # a cut-off answer is not run, whatever program it holds
+    nondet = scored[7]
+    assert nondet["reproducible"] is False and all(x["status"] == "ok" for x in nondet["instances"])
 
 
 def test_extract_program():
@@ -350,100 +454,8 @@ def test_extract_program():
     two = "```python\ndef pack(s, c, seed):\n    return []\n```\nUse:\n```python\nprint(pack([1], 2, 0))\n```"
     assert "def pack" in extract_program(two, "pack") and "print(pack" in extract_program(two, "pack")
     assert extract_program("```python\ndef pack(s, c, seed):\n    return []", "pack") is None  # unclosed
+    assert extract_program(one + "\n```python\ndef pack(", "pack") is None  # the last block is unclosed
     assert extract_program("no code at all", "pack") is None
-
-
-def _attempt(label, problem, k, valid, score_, program="def f(x, seed):\n    return x\n"):
-    return {"model": label, "problem": problem, "sample": k, "valid": valid, "score": score_, "program": program}
-
-
-def test_pairs():
-    greedy = "def f(x, seed):\n    return sorted(x)\n"
-    search = "import random\ndef f(x, seed):\n    r = random.Random(seed)\n    while r.random() < 0.9:\n" \
-             "        x = sorted(x)\n    return x\n"
-    attempts = {
-        "4b": {"a/1": [_attempt("4b", "a/1", k, k != 3, 0.5 + 0.01 * k, greedy if k < 6 else search)
-                       for k in range(8)],
-               "a/2": [_attempt("4b", "a/2", 0, True, 0.4)]},
-        "27b": {"a/1": [_attempt("27b", "a/1", k, k >= 6, 0.9) for k in range(8)]},
-    }
-    pairs = census.build_pairs(["4b", "27b"], ["a/1", "a/2"], attempts, 1, 2, 3, [["4b", "27b"]])
-    assert pairs == census.build_pairs(["4b", "27b"], ["a/1", "a/2"], attempts, 1, 2, 3, [["4b", "27b"]])
-    kinds = {}
-    for p in pairs:
-        kinds.setdefault(p["kind"], []).append(p)
-    spont = [p for p in kinds["spontaneous"] if p["a"]["model"] == "4b"]
-    sides = [s["sample"] for p in spont for s in (p["a"], p["b"])]
-    assert len(spont) == 2 and len(set(sides)) == 4 and 3 not in sides  # disjoint, valid attempts only
-    assert len([p for p in kinds["spontaneous"] if p["a"]["model"] == "27b"]) == 1  # two valid attempts: one pair
-    (bm,) = kinds["best-modal"]  # the 27b's two attempts tie, so its best is its modal one: no pair
-    assert {bm["a"]["sample"], bm["b"]["sample"]} == {7, census.best_and_modal(attempts["4b"]["a/1"])[1]}
-    assert census.best_and_modal(attempts["4b"]["a/1"])[1] < 6  # the modal attempt is one of the six greedy ones
-    (cross,) = kinds["cross"]
-    assert {(s["model"], s["sample"]) for s in (cross["a"], cross["b"])} == {("4b", 0), ("27b", 6)}
-    assert len(kinds["repeat"]) == 3 and all(p["a"] == next(q for q in pairs if q["id"] == p["of"])["b"]
-                                             for p in kinds["repeat"])
-    assert all(p["domain"] == "a" for p in pairs)
-
-
-def test_analysis_on_fabricated_records():
-    """Every figure of the report from a fabricated census, and a few that can be counted by hand."""
-    import random
-
-    from evotaste.analysis import open_tasks as analysis
-
-    rng = random.Random(3)
-    problems = [{"id": f"{f}/s{k}", "family": f} for f in ("alpha", "beta") for k in range(3)]
-    programs = ["def f(x, seed):\n    return sorted(x)\n",
-                "import random\ndef f(x, seed):\n    r = random.Random(seed)\n    for _ in range(9):\n"
-                "        r.shuffle(x)\n    return x\n"]
-    statuses = ["ok"] * 5 + ["crash", "cut off", "invalid"]
-    attempts = {}
-    for label in ("4b", "27b"):
-        attempts[label] = []
-        for p in problems:
-            for k in range(8):
-                status = statuses[k] if label == "4b" else "ok"
-                attempts[label].append({"problem": p["id"], "family": p["family"], "model": label, "sample": k,
-                                        "status": status, "valid": status == "ok", "completion_tokens": 100 + k,
-                                        "score": round(rng.uniform(0.5, 1.0), 3) if status == "ok" else 0.0,
-                                        "program": programs[k % 2]})
-    by = {lbl: {} for lbl in attempts}
-    for lbl, rs in attempts.items():
-        for r in rs:
-            by[lbl].setdefault(r["problem"], []).append(r)
-    pairs = census.build_pairs(["4b", "27b"], [p["id"] for p in problems], by, 1, 2, 4, [["4b", "27b"]])
-    judged = [p | {"parsed": True, "relation": rng.choice(["same", "same", "variant", "different"]),
-                   "approach_a": rng.choice(["Greedy by ratio, then swap local search", "Simulated annealing"]),
-                   "approach_b": "Greedy first fit decreasing"} for p in pairs]
-    cfg = {"pairs": {"subjects": ["4b", "27b"], "cross": [["4b", "27b"]]}, "name": "fake"}
-    fg = analysis.figures(cfg, {"problems": problems, "attempts": attempts, "judged": judged}, 50)
-    four = fg["attempts"]["4b"]["all"]
-    assert four["attempts"] == 48 and four["ok"]["value"] == pytest.approx(5 / 8)
-    assert four["crash"]["value"] == pytest.approx(1 / 8) and four["cut off"]["value"] == pytest.approx(1 / 8)
-    assert fg["attempts"]["27b"]["alpha"]["ok"]["value"] == 1.0
-    assert four["best_of_attempts"]["value"] >= four["mean_of_attempts"]["value"]
-    spont = [p for p in judged if p["kind"] == "spontaneous" and p["a"]["model"] == "4b"]
-    assert fg["variation"]["4b"]["all"]["pairs"] == len(spont) == 12  # two disjoint pairs of 5 valid, 6 problems
-    assert fg["variation"]["4b"]["all"]["different"]["value"] == pytest.approx(
-        sum(p["relation"] == "different" for p in spont) / 12, abs=1e-4)
-    assert fg["best_modal"]["27b"]["all"]["problems"] == 6
-    assert fg["cross"]["4b+27b"]["all"]["pairs"] == 6
-    assert fg["judge"]["repeats"]["pairs"] == 4
-    s = fg["strategies"]["alpha"]
-    assert s["groups"]["greedy or constructive rule"] >= 1 and s["attempts"] == len(
-        {(p[x]["model"], p["uid"], p[x]["sample"]) for p in judged if p["domain"] == "alpha" and p["kind"] != "repeat"
-         for x in ("a", "b")})
-    text = analysis.report(fg)
-    assert "method variation" in text and "strategies seen" in text and "across models 4b and 27b" in text
-
-
-@pytest.mark.parametrize("reply, ok", [
-    ('{"approach_a": "greedy", "approach_b": "tabu", "relation": "different"}', True),
-    ('{"approach_b": "tabu", "approach_a": "greedy", "relation": "different"}', False),
-    ('{"approach_a": "", "approach_b": "tabu", "relation": "same"}', False),
-    ('{"approach_a": "g", "approach_b": "t", "relation": "similar"}', False),
-    ('```json\n{"approach_a": "g", "approach_b": "t", "relation": "same"}\n```', False),
-])
-def test_parse_verdict(reply, ok):
-    assert (census.parse_verdict(reply) is not None) == ok
+    assert extract_program("```\ndef pack(s, c, seed):\n    return []\n```", "pack") is None  # not tagged python
+    assert extract_program("```python\n\n```", "pack") is None
+    assert extract_program("  ```py\n  def pack(s, c, seed):\n      return []\n  ```", "pack").startswith("def pack")

@@ -64,6 +64,20 @@ SETTINGS = {
     "mixed-n400-p15": {"n": 400, "p": 15, "uniform": 0.5, "clusters": 10, "spread": 500},
 }
 
+
+def draw(rng: random.Random) -> dict:
+    """A setting for the training stream, from ranges around the fixed settings: wider in size and in the continuous
+    parameters, on the shapes the notes above keep in the standard program's band."""
+    shape = rng.randrange(3)
+    if shape == 0:
+        n = rng.randint(100, 400)
+        return {"n": n, "p": rng.randint(5, min(50, n // 6)), "uniform": 1, "clusters": 1, "spread": 0}
+    if shape == 1:
+        return {"n": rng.randint(200, 400), "p": rng.randint(5, 40), "uniform": 0, "clusters": rng.randint(8, 20),
+                "spread": rng.randint(400, 800)}
+    return {"n": rng.randint(300, 400), "p": rng.randint(10, 25), "uniform": 0.5, "clusters": rng.randint(8, 12),
+            "spread": rng.randint(400, 600)}
+
 FAMILY = Family(
     name="p-median", module="pmedian", function="centres",
     arguments=(Argument("points", "list[list[int]]", "the points, each as [x, y] with integer coordinates"),

@@ -1,4 +1,4 @@
-"""Small file helpers shared by the worker and the evaluator. Whole files are written atomically (temp + rename)."""
+"""Small file helpers. Whole files are written atomically (temp + rename)."""
 
 from __future__ import annotations
 
@@ -32,7 +32,9 @@ def read_json(path: Path):
 
 
 def write_jsonl_gz(path: Path, records) -> None:
-    atomic_write(path, gzip.compress("".join(json.dumps(r) + "\n" for r in records).encode(), compresslevel=6))
+    """One JSON line per record, gzipped without a timestamp: the same records give the same bytes."""
+    data = "".join(json.dumps(r) + "\n" for r in records).encode()
+    atomic_write(path, gzip.compress(data, compresslevel=6, mtime=0))
 
 
 def read_jsonl_gz(path: Path) -> list[dict]:

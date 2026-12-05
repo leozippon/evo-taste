@@ -1,0 +1,36 @@
+# The judge of the method comparisons (evotaste/method/judge.py; notes docs/dev/OPEN_TASKS_NOTES.md): a plain model
+# that names the method of each of two programs written for one problem and relates them. Every comparison's judge
+# stage records this whole file and refuses verdicts made under another version of it, so that verdicts mean the same.
+model: Qwen3.8-27B-FP8    # a profile of configs/models.yaml: its weights, server flags and settings
+max_tokens: 256         # per reply; a reply that does not parse is asked for once more with twice this
+solution_tokens: 1500   # each program cut to this many judge tokens, two thirds from its start, one third from its end
+chunk_pairs: 256
+reader_sample: 120      # pairs for independent readers, spread over kind, label, family and verdict
+system: You compare programs written for optimisation problems and judge whether they compute their answers by the same method.
+method: >-
+  The method is the algorithmic strategy that produces the returned solution: the rule that constructs a solution (for example a greedy rule and the order it follows, a random choice, or a fixed pattern), the kind of improvement or search that follows it, if any (for example a local search and the moves it tries, simulated annealing, tabu search, random restarts, a population or evolutionary method, a mathematical-programming solver, or an exhaustive or branch-and-bound search), whether it is exact or heuristic, and whether it is randomised. Parameter values (iteration counts, temperatures, tolerances, population sizes), tie-breaking, how the code is organised, data structures that do not change what is computed, and names are not the method.
+relations: |-
+  - "same": the same construction rule and the same kind of improvement or search (or none in both); the programs differ only in parameter values, tie-breaking, code organisation, data structures or names.
+  - "variant": the same main strategy with one material difference, for example the same construction followed by a local search with other moves, the same search with or without restarts, or the same greedy rule ordered by another key.
+  - "different": a different construction rule or a different kind of search, for example a construction alone against a construction followed by a search, a local search against simulated annealing or a solver, or two unrelated construction rules.
+prompt: |-
+  Below are an optimisation problem that asks for a program, and two programs written for it. Decide whether the two compute their answers by the same method.
+
+  What counts as the method: {method}
+
+  The relation between the two programs is one of:
+  {relations}
+
+  <problem>
+  {problem}
+  </problem>
+
+  <program_a>
+  {a}
+  </program_a>
+
+  <program_b>
+  {b}
+  </program_b>
+
+  Judge only the method each program actually implements, not its quality, its comments or its style. Reply with a JSON object with three keys in this order: "approach_a", the method of program A in at most 15 words; "approach_b", the same for program B; and "relation", one of "same", "variant" or "different". Name both approaches before you decide the relation.

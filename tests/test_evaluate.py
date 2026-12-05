@@ -1,82 +1,113 @@
-"""Evaluation summaries: one adapter per label, and the full (family, instance, sample) grid, or no summary; the layout
-tokens of the deviation tables."""
+"""Evaluation on a run's fixed problems: the grid of a tag, its shards, a kill and the resume, the summary by role."""
 
-from types import SimpleNamespace
+import contextlib
 
 import pytest
 
-from evotaste.evaluate import IncompleteEvaluation, eval_params, layout_mask, same_params, summarize
+from evotaste import evaluate, member as member_module, stages
+from evotaste.records import read_json
+from tests import engine_fakes
+from tests.conftest import make_policy
+
+MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]
 
 
-def Task(uid, family, kind):  # the fields summarize reads
-    return SimpleNamespace(uid=uid, family=family, kind=kind)
+@pytest.fixture(scope="module")
+def trained(tmp_path_factory, base_model):
+    """A run of two members trained for two steps with the stub scorer, probed (adapters kept) at steps 0 and 2."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+        tmp_path = tmp_path_factory.mktemp("eval")
+        run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS, steps=2)
+        engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+        return run_dir
 
 
-TASKS = [Task(f"fam/0/{i}", "fam", "procedural") for i in range(3)] + [Task("gsm8k_train/1", "gsm8k_train", "open")]
+@pytest.fixture
+def evaluator(trained, tmp_path, monkeypatch, base_model):
+    """evaluate.evaluate on the trained run with stand-ins for the tokenizer, the scorer and the server; the sampler
+    it serves dies at its `fail_at`-th generation."""
+    monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+    monkeypatch.setattr(evaluate, "Run", engine_fakes.FakeRun)
+    monkeypatch.setattr(evaluate, "run_server", lambda run, overrides, label: None)
+    monkeypatch.setattr(evaluate, "revision", lambda name: "rev")
+    samplers = []
+
+    @contextlib.contextmanager
+    def serving(server, name):
+        samplers.append(engine_fakes.KilledSampler(make_policy(base_model), tmp_path / "shm", serving.fail_at))
+        yield samplers[-1]
+    serving.fail_at = None
+    monkeypatch.setattr(evaluate, "serving", serving)
+
+    def run(adapters="base,a@2,b@2", samples=2, shard="0/1", tag=None, chunk=2):
+        evaluate.evaluate(trained, adapters.split(","), samples, shard, tag, chunk, {})
+        return evaluate.tag_dir(trained, tag or f"x{samples}")
+    return run, serving, samplers
 
 
-def records(label="m0", sha="h", samples=2, drop=0):
-    rs = [{"adapter": label, "adapter_sha256": sha, "family": t.family, "uid": t.uid, "sample": i,
-           "reward": float(i == 0), "complied": True, "correct_any": i == 0, "truncated": False,
-           "completion_tokens": 5} for t in TASKS for i in range(samples)]
-    return rs[:len(rs) - drop]
+def grid(records):
+    return sorted((r["adapter"], r["problem"], r["sample"]) for r in records)
 
 
-def test_complete_grid_is_summarized():
-    s = summarize(records() + records("base", None), TASKS, 2)
-    assert s["m0"]["n"] == 8 and s["m0"]["macro"] == 0.5 and s["m0"]["by_family"]["gsm8k_train"] == 0.5
-    assert s["base"]["adapter_sha256"] is None and s["m0"]["complied"] == 1.0 and s["m0"]["correct_any"] == 0.5
+def test_shards_make_the_grid_once_and_the_summary_is_by_role(evaluator, trained):
+    run, _, _ = evaluator
+    out = run(shard="0/2", tag="sharded")
+    assert not (out / "summary.json").exists() and stages.todo(out) == [1, 3, 5]  # 3 adapters x 4 problems, chunks of 2
+    run(shard="1/2", tag="sharded")
+    summary, records = evaluate.read(trained, "sharded")
+    fixed = [p["id"] for p in engine_fakes.FakeRun(trained).fixed]
+    assert grid(records) == sorted((a, p, k) for a in ("base", "a@2", "b@2") for p in fixed for k in range(2))
+    # an attempt's seed is the adapter's content and the problem: one process makes the same records as two shards
+    whole = run(tag="whole")
+    assert stages.read_stage(whole, read_json(whole / "manifest.json")["settings"]) == records
+    by = summary["adapters"]
+    assert list(by) == ["base", "a@2", "b@2"] and by["base"]["adapter_sha256"] is None
+    assert by["a@2"]["adapter_sha256"] != by["b@2"]["adapter_sha256"] and by["a@2"]["n"] == 8
+    assert set(by["a@2"]["score_by_role"]) == set(by["a@2"]["valid_by_role"]) == {"training", "selection"}
+    mine = [r for r in records if r["adapter"] == "a@2"]
+    assert by["a@2"]["score"] == pytest.approx(sum(r["reward"] for r in mine) / 8)
+    assert by["a@2"]["valid_by_role"]["selection"] == pytest.approx(
+        sum(r["valid"] for r in mine if r["role"] == "selection") / 4)
+    assert (summary["samples"], summary["scoring"]) == (2, evaluate.SCORING)
 
 
-def test_incomplete_grid_is_not_summarized():
-    with pytest.raises(IncompleteEvaluation, match="m0: 7 of 8"):
-        summarize(records(drop=1) + records("base", None), TASKS, 2)
+def test_a_killed_evaluation_resumes_and_makes_only_what_is_missing(evaluator, trained):
+    run, serving, samplers = evaluator
+    serving.fail_at = 4
+    with pytest.raises(RuntimeError, match="killed"):
+        run(tag="killed")
+    out = evaluate.tag_dir(trained, "killed")
+    left = stages.todo(out)
+    assert 0 < len(left) < 6 and not (out / "summary.json").exists()
+    with pytest.raises(SystemExit, match="not a complete evaluation"):
+        evaluate.read(trained, "killed")
+    serving.fail_at = None
+    run(tag="killed")
+    assert samplers[-1].calls == len(left)
+    # and serves only the adapters the missing chunks need (four problems per adapter, two per chunk)
+    assert {v.rsplit("@", 1)[0] for v in samplers[-1].versions} == {("base", "a@2", "b@2")[c // 2] for c in left} - {
+        "base"}
+    assert evaluate.read(trained, "killed")[1] == evaluate.read(trained, "whole")[1]
+    run(tag="killed")  # complete: nothing is served again
+    assert len(samplers) == 2
 
 
-def test_one_adapter_per_label():
-    mixed = records()
-    mixed[-1] = {**mixed[-1], "adapter_sha256": "other"}  # a shard that resolved m0 to another checkpoint
-    with pytest.raises(ValueError, match="2 different adapters"):
-        summarize(mixed, TASKS, 2)
-
-
-def test_no_duplicates_or_foreign_records():
-    with pytest.raises(ValueError, match="duplicate"):
-        summarize(records() + records()[:1], TASKS, 2)
-    with pytest.raises(ValueError, match="outside"):
-        summarize(records(samples=3), TASKS, 2)
-
-
-def test_external_sources_can_have_more_items_than_families():
-    tasks = TASKS + [Task(f"gsm8k_train/{i}", "gsm8k_train", "open") for i in range(2, 6)]  # 3 per family, 5 items
-    full = [{"adapter": "m0", "adapter_sha256": "h", "family": t.family, "uid": t.uid, "sample": 0, "reward": 1.0,
-             "complied": True, "correct_any": True, "truncated": False, "completion_tokens": 5} for t in tasks]
-    assert summarize(full, tasks, 1)["m0"]["n_by_family"] == {"fam": 3, "gsm8k_train": 5}
-    with pytest.raises(IncompleteEvaluation, match="m0: 7 of 8"):
-        summarize(full[:-1], tasks, 1)
-
-
-def test_layout_tokens_of_the_real_tokenizer():
-    """Layout tokens have no letter or digit in their text: whitespace, punctuation, markup, the end-of-turn token."""
-    from transformers import AutoTokenizer
-
-    tok = AutoTokenizer.from_pretrained("Qwen/Qwen3-1.7B")
-    mask = layout_mask(tok)
-    assert len(mask) == len(tok) and 0.03 < float(mask.float().mean()) < 0.15
-    for text, layout in (("\n\n", True), ("**", True), (" ", True), ("##", True), ("```", True), (".\n", True),
-                         (" $$", True), (" the", False), ("2", False), ("x", False), (" Step", False)):
-        ids = tok.encode(text, add_special_tokens=False)
-        assert len(ids) == 1 and bool(mask[ids[0]]) == layout, text
-    assert mask[tok.convert_tokens_to_ids("<|im_end|>")]
-
-
-def test_per_source_params_and_tag():
-    params, tag = eval_params("selection", 50, 1, None)
-    assert tag == "n50x1" and params["per_source"] == 50  # default: behaviour and tag as before
-    params, tag = eval_params("selection", 50, 1, 500)
-    assert tag == "n50x1s500" and params["per_source"] == 500
-    old = {"suite": "selection", "per_family": 50, "samples": 1}  # params.json written before per_source existed
-    assert same_params(old, eval_params("selection", 50, 1, None)[0])
-    assert not same_params(old, eval_params("selection", 50, 1, 500)[0])
-    with pytest.raises(SystemExit):
-        eval_params("selection", 50, 1, 0)
+def test_a_tag_is_one_grid_and_labels_name_kept_adapters(evaluator, trained, monkeypatch):
+    run, _, samplers = evaluator
+    for change in ({"samples": 3}, {"adapters": "base,a@2"}, {"chunk": 4}):
+        with pytest.raises(SystemExit, match="other settings|recorded"):
+            run(tag="whole", **change)
+    assert not samplers  # refused before any server
+    run_obj = engine_fakes.FakeRun(trained)
+    assert evaluate.expand_adapters(run_obj, ["base", "population@2", "a@2"]) == ["base", "a@2", "b@2"]
+    assert evaluate.resolve_adapter(run_obj, "base") is None
+    assert evaluate.resolve_adapter(run_obj, "a") == evaluate.resolve_adapter(run_obj, "a@2")  # its last checkpoint
+    with pytest.raises(SystemExit, match="adapters are kept at probe steps"):
+        evaluate.resolve_adapter(run_obj, "a@1")
+    with pytest.raises(KeyError):
+        evaluate.resolve_adapter(run_obj, "nobody@2")
+    # records of another scoring version are never read as these
+    monkeypatch.setattr(evaluate, "SCORING", evaluate.SCORING + 1)
+    with pytest.raises(SystemExit, match="scoring version"):
+        evaluate.read(trained, "whole")

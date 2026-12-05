@@ -3,10 +3,11 @@
 #
 #   scripts/supervise_run.sh runs/<name>
 #
-# Reads three small files under logs/<name>/ on every pass, so they can be edited while it runs:
+# Reads small files under logs/<name>/ on every pass, so they can be edited while it runs:
 #   lists          one comma-separated member list per line; each list is one worker
-#   gpus           GPU indices this run may use, space-separated; a worker whose model profile needs two cards takes
-#                  pairs written as one entry, e.g. `2,7 0,6` (server on the first card, trainer on the second)
+#   gpus           the GPU indices this run may use, space-separated (required: no other card is ever taken); a worker
+#                  whose model profile needs two cards takes pairs written as one entry, e.g. `2,7 0,6` (server on the
+#                  first card, trainer on the second)
 #   worker-args    extra arguments for `worker run` (optional), e.g. --checkpoint-every 5
 #   need-free-mib  optional; free memory a card must have before a worker is started on it (default 40000)
 #   upgrade-after  optional; workers started before this file was last touched are stopped right after their
@@ -28,26 +29,13 @@ say() { echo "$(date '+%F %T') $*" | tee -a "$log"; }
 
 worker_pid() { pgrep -u "$USER" -f "^python -m evotaste.worker run $run --members $1( |\$)" | head -1; }
 
-finished() {  # all members of the list are done (or their slot is exhausted)
+finished() {  # all members of the list are done
   python3 - "$run" "$1" <<'EOF'
 import json, os, sys
 run, members = sys.argv[1], sys.argv[2].split(",")
 def done(m):
-    # follow replacements: the slot is finished when its current lineage is done or culled without a successor
-    cur = m
-    while True:
-        p = os.path.join(run, "members", cur, "state.json")
-        if not os.path.exists(p):
-            return False
-        s = json.load(open(p))
-        if s["status"] == "done":
-            return True
-        if s["status"] == "culled":
-            if not s.get("replaced_by"):
-                return True
-            cur = s["replaced_by"]
-            continue
-        return False
+    p = os.path.join(run, "members", m, "state.json")
+    return os.path.exists(p) and json.load(open(p))["status"] == "done"
 sys.exit(0 if all(done(m) for m in members) else 1)
 EOF
 }
@@ -94,6 +82,9 @@ stop_worker() {  # the worker defers SIGTERM while its server starts, so fall ba
   kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null
 }
 
+for f in lists gpus; do  # the cards are never guessed
+  [ -s "$dir/$f" ] || { echo "$dir/$f is missing or empty: write the member lists and the cards this run may use" >&2; exit 1; }
+done
 say "supervisor started for $run"
 while true; do
   while read -r members; do

@@ -80,6 +80,23 @@ SETTINGS = {
     "n319-100to500": {"capacity": 1000, "bins": 80, "pieces": [3, 5], "lo": 100, "hi": 500, "slack": 10},
 }
 
+
+def draw(rng: random.Random) -> dict:
+    """A setting for the training stream, from ranges around the fixed settings: wider in size and in the continuous
+    parameters, on the shapes the notes above keep in the standard program's band."""
+    shape = rng.randrange(4)
+    if shape == 0:
+        return {"capacity": 1000, "bins": rng.randint(30, 60), "pieces": [2, 4], "lo": rng.randint(100, 150),
+                "hi": rng.randint(650, 700), "slack": rng.randint(10, 20)}
+    if shape == 1:
+        return {"capacity": 1000, "bins": rng.randint(40, 80), "pieces": [3, 5], "lo": 100, "hi": 500,
+                "slack": rng.randint(10, 15)}
+    if shape == 2:
+        return {"capacity": 1000, "bins": rng.randint(40, 60), "pieces": [3, 4], "lo": 150, "hi": 450,
+                "slack": rng.randint(8, 12)}
+    return {"capacity": 10000, "bins": rng.randint(30, 50), "pieces": [4, 6], "lo": 800, "hi": 3500,
+            "slack": rng.randint(80, 120)}
+
 FAMILY = Family(
     name="bin-packing", module="binpacking", function="pack",
     arguments=(Argument("sizes", "list[int]", "the sizes of the items, positive integers"),

@@ -1,13 +1,18 @@
-"""Open tasks (docs/dev/OPEN_TASKS_SPEC.md; notes in docs/dev/OPEN_TASKS_NOTES.md): problems that ask for a program
-and have no single correct answer. A program is run in the sandbox on hidden instances and scored by the quality of
-what it returns.
+"""Open tasks: problems that ask for a program and have no single correct answer. A program is run in the sandbox on
+hidden instances and scored by the quality of what it returns (docs/design/open-tasks.md; docs/dev/OPEN_TASKS_NOTES.md).
 
-    family(name) -> Family     an open family (core.Family); a held-back family is refused (HeldBack)
-    open_families()            the names of the open families
+    roles()               family -> "training" | "selection" | "blind", for every family of the committed draws
+    family(name)          a registered family (core.Family); a blind family is refused (Blind)
+    module(name)          its module (a training family's also has `draw`, a setting from its ranges)
+    families(role=None)   the registered families of a role, or of training and selection together
 
-The families and their split into open and held-back families are fixed in configs/open-tasks-split.yaml by a seeded
-draw; `split()` checks that the file records exactly that draw. Only open families have code, and every entry point
-(the census, the self-test) reaches a family through `family`, so nothing can be run on a held-back one.
+Every family's role comes from three committed draw files, each made by a seeded draw before the code of its families
+existed and never edited; `roles` composes them and refuses to answer unless each file records exactly its draw.
+Training families feed the training stream and the fixed problems, selection families the fixed problems only. Nothing
+is generated, built, loaded or scored for a blind family: every entry point reaches a family through `family` or
+`module`, which refuse one.
+
+A family is one module exposing FAMILY, with its reference programs under programs/<module>/; MODULES registers it.
 """
 
 from __future__ import annotations
@@ -19,44 +24,82 @@ from pathlib import Path
 
 import yaml
 
-from evotaste.tasks import stable_seed
+from evotaste.seeds import stable_seed
 
-SPLIT_FILE = Path(__file__).resolve().parents[2] / "configs" / "open-tasks-split.yaml"
+CONFIGS = Path(__file__).resolve().parents[2] / "configs"
+SPLIT_FILE = CONFIGS / "open-tasks-split.yaml"  # twelve families: four held back (blind), eight open
+ROLES_FILE = CONFIGS / "open-tasks-roles.yaml"  # the eight open ones: three selection, five training
+ROLES_2_FILE = CONFIGS / "open-tasks-roles-2.yaml"  # twelve further ones: two blind, three selection, seven training
 MODULES = {"bin-packing": "binpacking", "blackbox": "blackbox", "knapsack": "knapsack", "makespan": "makespan",
            "max-cut": "maxcut", "p-median": "pmedian", "set-cover": "setcover", "steiner-tree": "steiner"}
 
 
-class HeldBack(Exception):
-    """A held-back family: nothing may be run on it."""
+class Blind(Exception):
+    """A blind family: nothing may be run on it."""
 
 
-def draw(names, seed: int, held: int) -> list[str]:
-    """The held-back families of the split: a seeded sample of the sorted names."""
-    return sorted(random.Random(stable_seed("open-tasks-split", seed)).sample(sorted(names), held))
+def _sample(key: str, seed: int, names, k: int) -> list[str]:
+    return random.Random(stable_seed(key, seed)).sample(sorted(names), k)
 
 
 @functools.cache
-def split() -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """(open, held back) as recorded in the split file, refused unless the record is the seeded draw itself."""
-    s = yaml.safe_load(SPLIT_FILE.read_text())
-    held = draw(s["families"], s["seed"], s["held"])
-    opened = sorted(set(s["families"]) - set(held))
-    if s["held_back"] != held or s["open"] != opened:
-        raise RuntimeError(f"{SPLIT_FILE}: the recorded split is not the seeded draw ({held} held back)")
-    if sorted(MODULES) != opened:
-        raise RuntimeError(f"open families with code {sorted(MODULES)} are not the open families {opened}")
-    return tuple(opened), tuple(held)
+def roles() -> dict[str, str]:
+    """family -> role, from the three draw files, each refused unless it records exactly its seeded draw (stated in
+    its header)."""
+    def load(path: Path, drawn) -> dict:  # drawn(recorded): what the file must record under which keys
+        recorded = yaml.safe_load(path.read_text())
+        wrong = [k for k, v in drawn(recorded).items() if recorded[k] != v]
+        if wrong:
+            raise RuntimeError(f"{path}: the recorded {', '.join(wrong)} are not the seeded draw")
+        return recorded
+
+    def split(s):
+        held = sorted(_sample("open-tasks-split", s["seed"], s["families"], s["held"]))
+        return {"held_back": held, "open": sorted(set(s["families"]) - set(held))}
+
+    first = load(SPLIT_FILE, split)
+
+    def open_roles(r):
+        selection = sorted(_sample("open-tasks-roles", r["seed"], first["open"], r["selection_count"]))
+        return {"selection": selection, "training": sorted(set(first["open"]) - set(selection))}
+
+    second = load(ROLES_FILE, open_roles)
+
+    def further(r):
+        order = _sample("open-tasks-roles-2", r["seed"], r["families"], len(r["families"]))
+        return {"blind": sorted(order[:2]), "selection": sorted(order[2:5]), "training": sorted(order[5:])}
+
+    third = load(ROLES_2_FILE, further)
+    out: dict[str, str] = {}
+    for role, names in (("blind", first["held_back"]), ("selection", second["selection"]),
+                        ("training", second["training"]), ("blind", third["blind"]),
+                        ("selection", third["selection"]), ("training", third["training"])):
+        for name in names:
+            if name in out:
+                raise RuntimeError(f"{name} has a role in two draw files")
+            out[name] = role
+    stray = sorted(set(MODULES) - set(out))
+    if stray:
+        raise RuntimeError(f"registered families without a drawn role: {stray}")
+    return out
 
 
-def open_families() -> tuple[str, ...]:
-    return split()[0]
+def module(name: str):
+    """The module of the registered family `name`. Refuses a blind family and an unknown or unregistered name."""
+    if roles().get(name) == "blind":
+        raise Blind(f"{name} is a blind family ({SPLIT_FILE.name}, {ROLES_2_FILE.name}): nothing may be run on it")
+    if name not in MODULES:
+        raise KeyError(f"unknown open-task family {name!r}; the registered families are {', '.join(families())}")
+    return importlib.import_module(f"evotaste.open_tasks.{MODULES[name]}")
 
 
 def family(name: str):
-    """The open family `name` (core.Family). Refuses a held-back family and an unknown name."""
-    opened, held = split()
-    if name in held:
-        raise HeldBack(f"{name} is a held-back family (configs/open-tasks-split.yaml): nothing may be run on it")
-    if name not in opened:
-        raise KeyError(f"unknown open-task family {name!r}; the open families are {', '.join(opened)}")
-    return importlib.import_module(f"evotaste.open_tasks.{MODULES[name]}").FAMILY
+    """The registered family `name` (core.Family), with the refusals of `module`."""
+    return module(name).FAMILY
+
+
+def families(role: str | None = None) -> list[str]:
+    """The registered families of `role` ("training" or "selection"), or of both; never a blind one."""
+    if role not in (None, "training", "selection"):
+        raise ValueError(f"families of role {role!r} are not listed (training, selection, or both)")
+    return sorted(n for n in MODULES if roles()[n] == role or (role is None and roles()[n] != "blind"))

@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from evotaste.verify import sandbox, supervisor
-from evotaste.verify.sandbox import EXIT_S, FILE_BYTES, TMPFS_BYTES, WALL_FACTOR, Sandbox, run_python
+from evotaste.sandbox import host as sandbox, supervisor
+from evotaste.sandbox.host import EXIT_S, FILE_BYTES, TMPFS_BYTES, WALL_FACTOR, Sandbox, run_python
 
 REPO = Path(__file__).resolve().parents[1]
 PROCESSES = "import os\nprint(sorted(int(p) for p in os.listdir('/proc') if p.isdigit()) == [1, os.getpid()])"
@@ -146,7 +146,7 @@ def test_killing_the_caller_kills_the_sandbox():
     marker = f"evotaste-{uuid.uuid4().hex}"
     inner = (f"import os, sys; os.execv(sys.executable, [sys.executable, '-c', 'import time; time.sleep(60)', "
              f"{marker!r}])")
-    caller = subprocess.Popen([sys.executable, "-c", "import sys; from evotaste.verify.sandbox import run_python; "
+    caller = subprocess.Popen([sys.executable, "-c", "import sys; from evotaste.sandbox import run_python; "
                                "run_python(sys.argv[1], timeout_s=60, memory_mb=256)", inner])
     deadline = time.monotonic() + 30
     while marker not in subprocess.run(["pgrep", "-af", marker], capture_output=True, text=True).stdout:
@@ -178,10 +178,11 @@ def test_cpu_time_limit_kills_a_busy_process():
 
 
 def test_setup_of_a_sandbox_does_not_count_against_its_first_job():
-    """bwrap's setup is serialized machine-wide: 48 new sandboxes queue for it, but no job may time out for that."""
-    with ThreadPoolExecutor(48) as pool:
+    """bwrap's setup is serialized machine-wide: a whole pool of new sandboxes queues for it, but no job may time out
+    for that."""
+    with ThreadPoolExecutor(sandbox.WORKERS) as pool:
         results = list(pool.map(lambda _: run("import time\ntime.sleep(1.5)\nprint('done')", timeout_s=0.6),
-                                range(48)))
+                                range(sandbox.WORKERS)))
     assert all(r.ok and r.stdout == "done\n" for r in results), [r for r in results if not r.ok][:2]
 
 

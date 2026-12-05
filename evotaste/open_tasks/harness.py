@@ -1,20 +1,22 @@
 """Running a program on hidden instances in the sandbox and scoring what it returns.
 
-Each instance is one sandbox run (`evotaste.verify.run_python`, the code verifier's runner, used as it is): a fresh
-interpreter runs HARNESS as main.py, which reads the instance, blocks the clocks for the program's own code (the
-`time` module's clocks and present-time calendar functions, CPU-time accounts and timer signals), lets nothing
-but the standard library, NumPy and SciPy be imported (the statement's libraries), imports the program (solution.py),
-seeds the global generators of `random` and `numpy.random`, calls the function and writes its return value as JSON to
-the real standard output (the program's own output goes to standard error). Nothing of the program runs in the host's
-interpreter; the host only reads the JSON value and checks it against its own copy of the instance, so a program that
-changes its arguments changes nothing the scorer reads, and malformed output written in the harness's place is a crash.
-The harness also makes SciPy's HiGHS solvers single-threaded (their default thread pool exceeds the sandbox's
-task limit and aborts).
+    score_attempts(jobs)    the scored record of every (problem, completion text, finish reason)
+    evaluate(jobs)          the same for (family, problem, program) triples, as the self-test and the tests call it
 
-Time is CPU time, as in the code verifier: the run's CPU-time limit is the instance's limit (the kernel stops the
-process there), and a run whose processes together used more is late too. The wall clock only stops programs that
-sleep or block (a decided timeout); a run starved of CPU is repeated by the runner and, if it stays starved, is
-undecided, which the caller must not score: `evaluate` raises `Undecided` instead.
+Each instance is one sandbox run (`evotaste.sandbox.run_python`): a fresh interpreter runs HARNESS as main.py, which
+reads the instance, blocks the clocks for the program's own code (the `time` module's clocks and present-time calendar
+functions, CPU-time accounts and timer signals), lets nothing but the standard library, NumPy and SciPy be imported
+(the statement's libraries), imports the program (solution.py), seeds the global generators of `random` and
+`numpy.random`, calls the function and writes its return value as JSON to the real standard output (the program's own
+output goes to standard error). Nothing of the program runs in the host's interpreter; the host only reads the JSON
+value and checks it against its own copy of the instance, so a program that changes its arguments changes nothing the
+scorer reads, and malformed output written in the harness's place is a crash. The harness also makes SciPy's HiGHS
+solvers single-threaded (their default thread pool exceeds the sandbox's task limit and aborts).
+
+Time is CPU time: the run's CPU-time limit is the problem's limit (the kernel stops the process there), and a run
+whose processes together used more is late too. The wall clock only stops programs that sleep or block (a decided
+timeout); a run starved of CPU is repeated and, if it stays starved, is undecided, which is never scored: `evaluate`
+raises `Undecided` instead.
 
 Determinism: the first instance is run twice, in two fresh processes. If the two runs disagree (another answer, or one
 fails and the other does not, except that one run being late makes that instance late), the program is not
@@ -24,17 +26,29 @@ reproducible and every instance scores 0.
 from __future__ import annotations
 
 import ast
-import concurrent.futures
 import json
+import re
+import textwrap
 from dataclasses import dataclass
 
+from evotaste.open_tasks import family
 from evotaste.open_tasks.core import Family, Invalid, score
-from evotaste.verify import run_python
-from evotaste.verify.wrappers import Unclosed, python_blocks
+from evotaste.sandbox import pool, run_python
 
-# The outcomes of an attempt; "cut off" (the answer reached the token limit, so its program is not run) is set by the
-# census.
+# What a score means. Bump it with every change that can alter the score of a program or the problems built from a
+# seed (this file, the sandbox, core.py's score map and validity helpers, a family's generator, scorer or reference
+# programs). Prepared runs and evaluations record it, and records made under different versions are never mixed
+# (worker.adopt records a run's deliberate move to a later one).
+SCORING = 4
+# The outcomes of an attempt; "cut off": the answer reached the token limit, so its program is not run.
 OUTCOMES = ("ok", "cut off", "no program", "crash", "late", "invalid", "nondeterministic")
+# How a problem asks for its program, and what extract_program then takes.
+INSTRUCTION = "Give your complete solution as one fenced Python code block (```python ... ```)."
+PYTHON_TAGS = frozenset({"python", "py", "python3"})
+# A fenced block: an opening line ``` with an optional info string, the body, and a closing line ``` (both may be
+# indented). The body ends at the first closing line.
+_FENCE = re.compile(r"^[ \t]*```[ \t]*([^\n`]*?)[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S)
+_PYTHON_OPENING = re.compile(r"^[ \t]*```[ \t]*(?i:" + "|".join(sorted(PYTHON_TAGS)) + r")\b[^\n]*$", re.M)
 CPU_EXHAUSTED = 128 + 24  # exit status of a run stopped by SIGXCPU at its CPU-time limit
 KILLED = 128 + 9
 RETRIES = 2  # further tries of a run that came back undecided (each is itself up to three sandbox runs)
@@ -171,17 +185,26 @@ def defined_functions(program: str) -> set[str]:
     return {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
 
-def extract_program(text: str, function: str) -> str | None:
-    """The program of a response, as the code verifier takes it: the last closed Python block; if there are several
-    and the last does not define the function, all Python blocks in order (a solution followed by an example); None
-    when there is no closed block or the last opening fence is unclosed."""
-    blocks = python_blocks(text)
-    if isinstance(blocks, Unclosed) or not blocks or not blocks[-1].content.strip():
+def python_blocks(text: str) -> list[str] | None:
+    """The dedented bodies of the closed fenced blocks tagged python, py or python3, in order; None when a tagged
+    opening line follows the last of them (a block left unclosed)."""
+    blocks = [(textwrap.dedent(m.group(2)), m.end()) for m in _FENCE.finditer(text)
+              if (m.group(1).split() or [""])[0].lower() in PYTHON_TAGS]
+    if _PYTHON_OPENING.search(text, blocks[-1][1] if blocks else 0) is not None:
         return None
-    last = blocks[-1].content
-    if len(blocks) > 1 and function not in defined_functions(last):
-        return "\n\n".join(b.content for b in blocks)
-    return last
+    return [body for body, _ in blocks]
+
+
+def extract_program(text: str, function: str) -> str | None:
+    """The program of a response: the last closed Python block; if there are several and the last does not define the
+    function, all Python blocks in order (a solution followed by an example); None when there is no closed block, the
+    last one is empty or the last opening fence is unclosed."""
+    blocks = python_blocks(text)
+    if not blocks or not blocks[-1].strip():
+        return None
+    if len(blocks) > 1 and function not in defined_functions(blocks[-1]):
+        return "\n\n".join(blocks)
+    return blocks[-1]
 
 
 @dataclass(frozen=True)
@@ -239,42 +262,49 @@ def agree(first: Run, repeat: Run) -> tuple[Run, bool]:
     return first, False
 
 
-class Runner:
-    """Scores programs on problems' hidden instances, `workers` sandbox runs at a time (each worker thread keeps its
-    own sandbox)."""
-
-    def __init__(self, workers: int, time_limit_s: float, memory_mb: int):
-        self.limit_s, self.memory_mb = time_limit_s, memory_mb
-        self.pool = concurrent.futures.ThreadPoolExecutor(workers, thread_name_prefix="open-tasks-sandbox")
-
-    def close(self) -> None:
-        self.pool.shutdown(wait=True, cancel_futures=True)
-
-    def evaluate(self, jobs: list[tuple[Family, dict, str | None]]) -> list[dict]:
-        """Per job (family, problem, program or None), the attempt's scores. A problem is a dict with `instances`
-        (each with its `seed`) and `anchors` ([t, r] per instance). Raises Undecided if a run stays undecided."""
-        futures = {}
-        for j, (fam, problem, program) in enumerate(jobs):
-            if program is None:
-                continue
-            for i, inst in enumerate(problem["instances"]):
-                futures[(j, i, 0)] = self.pool.submit(run_once, fam, program, inst["instance"], inst["seed"],
-                                                      self.limit_s, self.memory_mb)
-            first = problem["instances"][0]
-            futures[(j, 0, 1)] = self.pool.submit(run_once, fam, program, first["instance"], first["seed"],
-                                                  self.limit_s, self.memory_mb)
+def evaluate(jobs: list[tuple[Family, dict, str | None]]) -> list[dict]:
+    """Per job (family, problem, program or None), the attempt's scores (`assemble`), all jobs' sandbox runs through
+    the process's sandbox pool. A problem is a dict with `instances` (each with its `seed`), `anchors` ([t, r] per
+    instance) and its limits (`time_limit_s`, `memory_mb`). Raises Undecided if a run stays undecided."""
+    futures = {}
+    for j, (fam, problem, program) in enumerate(jobs):
+        if program is None:
+            continue
+        limits = problem["time_limit_s"], problem["memory_mb"]
+        for i, inst in enumerate(problem["instances"]):
+            futures[(j, i, 0)] = pool().submit(run_once, fam, program, inst["instance"], inst["seed"], *limits)
+        first = problem["instances"][0]
+        futures[(j, 0, 1)] = pool().submit(run_once, fam, program, first["instance"], first["seed"], *limits)
+    try:
         runs = {key: f.result() for key, f in futures.items()}
-        return [assemble(fam, problem, [runs.get((j, i, 0)) for i in range(len(problem["instances"]))],
-                         runs.get((j, 0, 1)))
-                for j, (fam, problem, _) in enumerate(jobs)]
+    finally:  # an undecided run stops the scoring now, not after every queued run
+        for f in futures.values():
+            f.cancel()
+    return [assemble(fam, problem, [runs.get((j, i, 0)) for i in range(len(problem["instances"]))],
+                     runs.get((j, 0, 1)))
+            for j, (fam, problem, _) in enumerate(jobs)]
+
+
+def score_attempts(jobs: list[tuple[dict, str, str]]) -> list[dict]:
+    """Per (problem, completion text, finish reason), the scored part of an attempt's record: `program` (as run, None
+    when none was found or the answer was cut off, which is then not run), `status` (one of OUTCOMES), `valid` (every
+    instance valid and the program reproducible), `reward` (the mean instance score: 0 for an instance whose answer is
+    invalid, late or a crash, and 0 in all for no program, a cut-off answer or a program whose repeated run differs),
+    `reproducible`, `instances` and `repeat`. Raises Undecided if a run stays undecided."""
+    fams = [family(problem["family"]) for problem, _, _ in jobs]
+    programs = [extract_program(text, fam.function) if finish == "stop" else None
+                for fam, (_, text, finish) in zip(fams, jobs)]
+    assessed = evaluate([(fam, problem, program) for fam, (problem, _, _), program in zip(fams, jobs, programs)])
+    return [{"program": program, **a, **({} if finish == "stop" else {"status": "cut off"})}
+            for (_, _, finish), program, a in zip(jobs, programs, assessed)]
 
 
 def assemble(fam: Family, problem: dict, runs: list[Run | None], repeat: Run | None) -> dict:
     """The record of one attempt's scoring: per instance its status, value, score, CPU time and error; whether the
-    program was reproducible; the attempt's score (the mean over instances) and whether every instance was valid."""
+    program was reproducible; the attempt's reward (the mean instance score) and whether every instance was valid."""
     k = len(problem["instances"])
     if runs[0] is None:
-        return {"status": "no program", "valid": False, "reproducible": None, "score": 0.0, "instances": [],
+        return {"status": "no program", "valid": False, "reproducible": None, "reward": 0.0, "instances": [],
                 "repeat": None}
     first, reproducible = agree(runs[0], repeat)
     runs = [first, *runs[1:]]
@@ -287,5 +317,5 @@ def assemble(fam: Family, problem: dict, runs: list[Run | None], repeat: Run | N
     status = ("nondeterministic" if not reproducible else
               "ok" if all(s == "ok" for s in statuses) else next(s for s in statuses if s != "ok"))
     return {"status": status, "valid": status == "ok", "reproducible": reproducible,
-            "score": sum(x["score"] for x in out) / k, "instances": out,
+            "reward": sum(x["score"] for x in out) / k, "instances": out,
             "repeat": {"status": repeat.status, "cpu_s": round(repeat.cpu_s, 3), "error": repeat.error}}
