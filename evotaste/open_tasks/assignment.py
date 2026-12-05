@@ -4,9 +4,10 @@ Instances as in Chu and Beasley's type D, the hardest of their classes: resource
 falling as the needs rise (111 less the need, plus noise), and each agent's capacity 0.8 times the resource all jobs
 would need on it, divided by the number of agents. Their types C (costs independent of the needs) and E (costs inverse
 to the needs) were left out: there the regret heuristic is 20% (C) or 200% (E) above the reference, too close to the
-trivial answer for one score map. An instance on which the trivial program (each job, in order, to the agent with room
-where it needs the least resource) finds no valid answer is drawn again, so every instance has a valid answer (no draw
-of 1,200 over the ranges needed it). No optimum is known; the reference value is the strong program's on the host with
+trivial answer for one score map. An instance on which the trivial program's rule (each job, in order, to the agent
+with room where it needs the least resource) places not every job is drawn again, so every instance has a valid answer
+(no draw of 1,200 over the ranges needed it); the rule is written here, so that instances do not depend on the
+program's file. No optimum is known; the reference value is the strong program's on the host with
 REFERENCE_EFFORT times its search (its rounds extend the candidate-sized run, so it is never worse than the strong
 program itself).
 """
@@ -41,15 +42,25 @@ def _draw(rng: random.Random, p: dict) -> dict:
     return {"costs": costs, "resources": resources, "capacities": capacities}
 
 
+def _fits_in_order(instance: dict) -> bool:
+    """Whether giving each job, in order, to the agent with room where it needs the least resource (the lowest-numbered
+    of those) places every job: the trivial program's rule, kept here so that instances do not depend on that file."""
+    resources, left = instance["resources"], list(instance["capacities"])
+    for j in range(len(resources[0])):
+        fits = [i for i in range(len(left)) if resources[i][j] <= left[i]]
+        if not fits:
+            return False
+        i = min(fits, key=lambda i: resources[i][j])
+        left[i] -= resources[i][j]
+    return True
+
+
 def generate(p: dict, seed: int) -> dict:
     rng = random.Random(seed)
     while True:
         instance = _draw(rng, p)
-        try:
-            value(instance, host_call(FAMILY, "trivial", instance, 0))
+        if _fits_in_order(instance):
             return instance
-        except Invalid:
-            continue
 
 
 def describe(p: dict) -> str:
