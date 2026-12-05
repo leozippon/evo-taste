@@ -58,7 +58,7 @@ The client admits at most 512 requests at a time through a semaphore in front of
 
 ## Trainer and sampler
 
-The trainer re-scores what the sampler generated before every update (`docs/dev/ENGINE_NOTES.md`, the consistency check). What the limits rest on, for the 4B (22 November, a random adapter, 64 sequences of 300 tokens): vLLM against the bf16 trainer 0.0113 per token (mean signed difference +0.0008), against an fp32 reference 0.0086, bf16 against fp32 0.0100; with the adapter disabled on one side 0.083. vLLM is as close to the fp32 reference as the bf16 trainer is, and the control shows that the adapter is applied. The small positive mean is expected: tokens drawn from vLLM's distribution are on average ones vLLM scores slightly higher than an independent bf16 evaluation.
+The trainer re-scores what the sampler generated before every update (`docs/dev/ENGINE_NOTES.md`, the consistency check, with the limits and what they separate). The numerics behind the noise floor, for the 4B (22 November, a random adapter, 64 sequences of 300 tokens): vLLM against the bf16 trainer 0.0113 per token (mean signed difference +0.0008), against an fp32 reference 0.0086, bf16 against fp32 0.0100; with the adapter disabled on one side 0.083. vLLM is as close to the fp32 reference as the bf16 trainer is, and the control shows that the adapter is applied. The small positive mean is expected: tokens drawn from vLLM's distribution are on average ones vLLM scores slightly higher than an independent bf16 evaluation.
 
 Greedy text equality is not a test of which weights are served: in bf16, near-ties flip between a cold prefill and a prefix-cached one. Compare teacher-forced log-probabilities.
 
