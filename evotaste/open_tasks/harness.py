@@ -36,9 +36,9 @@ from evotaste.open_tasks.core import Family, Invalid, score
 from evotaste.sandbox import pool, run_python
 
 # What a score means. Bump it with every change that can alter the score of a program or the problems built from a
-# seed (this file, the sandbox, core.py's score map and validity helpers, a family's generator, scorer or reference
-# programs). Prepared runs and evaluations record it, and records made under different versions are never mixed
-# (worker.adopt records a run's deliberate move to a later one).
+# seed (this file, the sandbox, core.py's score map and validity helpers, a family's generator, scorer, reference
+# value or trivial and strong programs, which anchor its scores). Prepared runs and evaluations record it, and records
+# made under different versions are never mixed (worker.adopt records a run's deliberate move to a later one).
 SCORING = 4
 # The outcomes of an attempt; "cut off": the answer reached the token limit, so its program is not run.
 OUTCOMES = ("ok", "cut off", "no program", "crash", "late", "invalid", "nondeterministic")
