@@ -48,7 +48,7 @@ A member has failed when its probe score on the training families is below half 
 
 - The untrained base model.
 - The population itself: the median member, and the member that would be chosen by its score on the training families, which shows what choosing on unseen families adds.
-- One wide member, trained on four times as many problems per step for the same number of steps (*tentative*). It costs as much as four members and is set against the best of four members drawn at random from the population, averaged over draws. It is never ranked.
+- One wide member, which makes four times as many attempts at every problem for the same number of steps (*tentative*). It costs as much as four members and is set against the best of four members drawn at random from the population, averaged over draws. It is never ranked.
 
 ## Harvest rule
 
