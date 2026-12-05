@@ -266,9 +266,9 @@ def run_judge(cfg: dict, shard: str, overrides: dict) -> None:
     stages.open_stage(out / "judge", expected, len(pairs), j["chunk_pairs"])
     todo = stages.todo(out / "judge", shard)
     log.info("%s judge shard %s: %d pairs, %d chunks to do here, revision %s", out, shard, len(pairs), len(todo),
-             revision(f"comparison-{out.name}"))
+             revision(Path(cfg["run"]).name))
     if todo:
-        with serving(judge.server(j, Path("logs") / f"comparison-{out.name}", overrides), "judge") as sampler:
+        with serving(judge.server(j, Path("logs") / Path(cfg["run"]).name, overrides), "judge") as sampler:
             def generate(c: int):
                 idx = stages.jobs_of(out / "judge", c)
                 return judge.ask(sampler, j, model, [pairs[i] for i in idx], [built[i][0] for i in idx])
@@ -306,7 +306,8 @@ def main(argv=None) -> None:
     server_options(ap)
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
-    setup_logging(f"comparison-{Path(cfg['out']).name}", f"{args.stage}-{args.shard.replace('/', 'of')}")
+    # logs go where the run's other commands write theirs
+    setup_logging(Path(cfg["run"]).name, f"comparison-{args.stage}-{args.shard.replace('/', 'of')}")
     if args.stage == "pairs":
         logged(run_pairs, cfg)
     elif args.stage == "phases":
