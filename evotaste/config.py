@@ -39,9 +39,10 @@ class Server:
 @dataclass(frozen=True)
 class Check:
     """Limits of the policy-consistency check (member.Member.consistency_check) on the per-token mean |trainer -
-    sampler| log-probability and the summed |difference| per sequence over all tokens: each an absolute part plus a
-    part per nat of the member's |deviation| from the base model on the same rollouts, since a correctly served
-    adapter's numerical gap grows with the size of its effect."""
+    sampler| log-probability and the summed |difference| per sequence over all tokens: each an absolute part, the
+    noise between the two implementations with a margin, plus a part per nat of the member's |deviation| from the
+    base model on the same rollouts: a wrong adapter gaps by the distance between what was served and what was
+    meant, which is of the order of the deviation, so the limit can grow with it and lose nothing."""
     token_mean_abs: float
     seq_abs_per_token: float
     token_mean_abs_per_deviation: float = 0.0

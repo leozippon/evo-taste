@@ -89,7 +89,8 @@ def test_model_profiles():
     assert (small.cards, small.loader, small.packed_rows, small.thinking_switch) == (1, "standard", True, False)
     assert (large.cards, large.loader, large.packed_rows, large.thinking_switch) == (2, "fp8", False, True)
     assert "in_proj_qkv" in large.lora_targets and large.adapter_prefix == "model.language_model.layers."
-    assert large.check.seq_abs_per_token_per_deviation > 0 and small.check.seq_abs_per_token_per_deviation == 0
+    for profile in (small, large):  # a part per nat of deviation, far below a swapped adapter's whole deviation
+        assert 0 < profile.check.seq_abs_per_token_per_deviation <= 0.1 >= profile.check.token_mean_abs_per_deviation > 0
     with pytest.raises(ValueError, match="no profile for model"):
         config.load_profile("Qwen/Qwen3-1.7B")
     # a model that cannot pack rows refuses a run config that asks for it

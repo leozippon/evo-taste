@@ -16,7 +16,12 @@ Qwen/Qwen3-4B-Instruct-2507:
   server: {kv_cache: 12G, gpu_memory_utilization: 0.45, max_num_seqs: 512, max_num_batched_tokens: 8192, max_loras: 8}
   token_budget: 8192
   allocator: null
-  check: {token_mean_abs: 0.03, seq_abs_per_token: 0.004}
+  # Limits = absolute part + part per nat of |deviation| (the member's on the same rollouts). Measured on open-task
+  # attempts at deviations of 0 to 1.34 (docs/dev/ENGINE_NOTES.md, the consistency check): the right adapter gaps by
+  # 0.014 to 0.025 per token (to 0.029 on a check's sample of long answers) and by 0.001 to 0.0025 summed (to 0.005 on
+  # a sample of short answers), whatever its deviation; the base model in its place by 1 to 3 times the deviation
+  check: {token_mean_abs: 0.04, seq_abs_per_token: 0.004, token_mean_abs_per_deviation: 0.1,
+          seq_abs_per_token_per_deviation: 0.1}
 
 # Official FP8 checkpoint (block-128 e4m3). Hybrid: 48 Gated DeltaNet and 16 full-attention layers, so the adapter
 # also wraps the DeltaNet projections and rows cannot be packed. vLLM's concurrency is limited by the recurrent state
@@ -36,8 +41,8 @@ Qwen3.8-27B-FP8:
   server: {kv_cache: 8G, gpu_memory_utilization: 0.8, max_num_seqs: 128, max_num_batched_tokens: 8192, max_loras: 2}
   token_budget: 4096
   allocator: expandable_segments:True
-  # Limits = absolute part + part per nat of |deviation| (the member's on the same rollouts): a correctly served adapter
-  # gaps by the noise floor and about 0.7% of its deviation (summed) or 1.3% (per token); a swapped one by about its
-  # whole deviation (docs/dev/ENGINE_NOTES.md, the consistency check)
+  # Limits as above. With 8-bit weights a correctly served adapter gaps by the noise floor and about 0.7% of its
+  # deviation (summed) or 1.3% (per token); a swapped one by about its whole deviation (measured in November on
+  # single-answer problems, not again on open tasks)
   check: {token_mean_abs: 0.03, seq_abs_per_token: 0.003, token_mean_abs_per_deviation: 0.04,
           seq_abs_per_token_per_deviation: 0.025}
