@@ -58,15 +58,20 @@ def value(instance: dict, answer) -> float:
     return float(total)
 
 
+def scattered(p: dict) -> int:
+    """How many customers are placed uniformly (the first ones drawn; the others around the cluster centres)."""
+    return math.ceil(p["uniform"] * p["n"])
+
+
 def generate(p: dict, seed: int) -> dict:
     rng = random.Random(seed)
-    n = p["n"]
+    n, uniform = p["n"], scattered(p)
     depot = {"centre": [SIDE // 2, SIDE // 2], "corner": [0, 0],
              "random": [rng.randint(0, SIDE), rng.randint(0, SIDE)]}[p["depot"]]
     seeds = [(rng.uniform(0, SIDE), rng.uniform(0, SIDE)) for _ in range(p["clusters"])]
     customers = []
     for i in range(n):
-        if i < p["uniform"] * n:
+        if i < uniform:
             customers.append([rng.randint(0, SIDE), rng.randint(0, SIDE)])
         else:
             cx, cy = rng.choice(seeds)
@@ -90,7 +95,7 @@ def describe(p: dict) -> str:
                f"distribution with standard deviation {p['spread']} around a random one of them, rounded and clipped "
                f"to the square)")
     customers = (uniform if share == 1 else grouped if share == 0 else
-                 f"for {round(share * n)} of them {uniform}, for the others {grouped}")
+                 f"for {scattered(p)} of them {uniform}, for the others {grouped}")
     lo, hi = p["demand"]
     return (f"Each has {n} customers and the depot, at integer points in the square from (0, 0) to (1000, 1000): the "
             f"depot {depot}, the customers {customers}, in random order. Demands are integers drawn uniformly from "

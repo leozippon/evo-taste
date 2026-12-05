@@ -2,8 +2,9 @@
 weighted lateness (tardiness: how long a job finishes after its due date, 0 if on time) is least.
 
 Instances as in the OR-Library sets of Crauwels, Potts and Van Wassenhove: durations uniform in 1..100, weights uniform
-in 1..10, and due dates uniform in [P (1 - TF - RDD / 2), P (1 - TF + RDD / 2)] (at least 0), where P is the total
-duration, TF the tardiness factor and RDD the relative range of the due dates (the shapes kept are under SETTINGS). No
+in 1..10, and due dates uniform in [P (1 - TF - RDD / 2), P (1 - TF + RDD / 2)] (bounds rounded, at least 0; `window`),
+where P is the total duration, TF the tardiness factor and RDD the relative range of the due dates, both in hundredths
+(the shapes kept are under SETTINGS). No
 optimum is known; the reference value is the strong program's on the host with REFERENCE_EFFORT times its search (its
 rounds extend the candidate-sized run, so it is never worse than the strong program itself).
 """
@@ -27,24 +28,37 @@ def value(instance: dict, answer) -> float:
     return float(total)
 
 
+def multipliers(p: dict) -> tuple[int, int]:
+    """1 - TF - RDD / 2 and 1 - TF + RDD / 2 in thousandths, exactly (TF and RDD are given in hundredths)."""
+    tf, rdd = round(100 * p["tf"]), round(100 * p["rdd"])
+    if abs(100 * p["tf"] - tf) > 1e-9 or abs(100 * p["rdd"] - rdd) > 1e-9:
+        raise ValueError(f"TF and RDD must be given in hundredths, not {p['tf']} and {p['rdd']}")
+    return 1000 - 10 * tf - 5 * rdd, 1000 - 10 * tf + 5 * rdd
+
+
+def window(p: dict, total: int) -> tuple[int, int]:
+    """The bounds of the due dates for jobs of total duration `total`: `total` times each multiplier rounded to the
+    nearest integer, halves up, in integers; the lower one at least 0."""
+    a, b = multipliers(p)
+    return max(0, (2 * total * a + 1000) // 2000), (2 * total * b + 1000) // 2000
+
+
 def generate(p: dict, seed: int) -> dict:
     rng = random.Random(seed)
     n = p["n"]
     durations = [rng.randint(1, 100) for _ in range(n)]
     weights = [rng.randint(1, 10) for _ in range(n)]
-    total = sum(durations)
-    lo = max(0, round(total * (1 - p["tf"] - p["rdd"] / 2)))
-    hi = round(total * (1 - p["tf"] + p["rdd"] / 2))
+    lo, hi = window(p, sum(durations))
     due = [rng.randint(lo, hi) for _ in range(n)]
     return {"durations": durations, "due": due, "weights": weights}
 
 
 def describe(p: dict) -> str:
-    a, b = 1 - p["tf"] - p["rdd"] / 2, 1 - p["tf"] + p["rdd"] / 2
-    window = (f"from {a:.2g} P to {b:.2g} P" if a > 0 else f"from 0 to {b:.2g} P")
+    a, b = multipliers(p)
+    lower = f"{a / 1000:g} P" if a > 0 else "0"
     return (f"Each has {p['n']} jobs. Durations are integers drawn uniformly from 1 to 100 and weights integers drawn "
             f"uniformly from 1 to 10; with P the total duration of all jobs, every due date is an integer drawn "
-            f"uniformly {window} (bounds rounded to integers).")
+            f"uniformly from {lower} to {b / 1000:g} P (each bound rounded to the nearest integer, halves up).")
 
 
 def reference(instance: dict, seed: int) -> float:

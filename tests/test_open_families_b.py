@@ -13,6 +13,8 @@ import json
 import math
 import multiprocessing
 import random
+import re
+from fractions import Fraction
 
 import numpy as np
 import pytest
@@ -190,6 +192,90 @@ def test_draws_are_seeded_and_never_a_fixed_setting(name):
     assert drawn == [draw(random.Random(k)) for k in range(300)]
     assert not any(p in fixed for p in drawn)
     assert len({json.dumps(p, sort_keys=True) for p in drawn}) > 100  # ranges, not a handful of shapes
+
+
+class Recording(random.Random):
+    """A generator that records the bounds of the draws made from it, in order."""
+
+    def __init__(self, seed):
+        super().__init__(seed)
+        self.draws = []
+
+    def randint(self, a, b):
+        self.draws.append(("randint", a, b))
+        return super().randint(a, b)
+
+    def uniform(self, a, b):
+        self.draws.append(("uniform", a, b))
+        return super().uniform(a, b)
+
+    def gauss(self, mu=0.0, sigma=1.0):
+        self.draws.append(("gauss", sigma))
+        return super().gauss(mu, sigma)
+
+
+def _generated(monkeypatch, name, params, seed):
+    """The instance of `params` and `seed`, with the draws its generator made."""
+    made = []
+
+    def recording(s):
+        made.append(Recording(s))
+        return made[-1]
+
+    with monkeypatch.context() as m:
+        m.setattr(module(name).random, "Random", recording)
+        instance = family(name).generate(params, seed)
+    assert len(made) == 1
+    return instance, made[0].draws
+
+
+def _settings(name, draws=100):
+    return [*family(name).settings.values(), *(module(name).draw(random.Random(k)) for k in range(draws))]
+
+
+def _number(pattern, text):
+    match = re.search(pattern, text)
+    return match and int(match[1])
+
+
+def test_cvrp_descriptions_state_the_numbers_generated(monkeypatch):
+    for k, p in enumerate(_settings("cvrp")):
+        text = family("cvrp").describe(p)
+        inst, draws = _generated(monkeypatch, "cvrp", p, k)
+        n = len(inst["points"]) - 1
+        assert _number(r"Each has (\d+) customers", text) == n
+        assert all(0 <= v <= 1000 for point in inst["points"] for v in point)  # "from (0, 0) to (1000, 1000)"
+        if p["depot"] != "random":
+            assert f"depot at ({inst['points'][0][0]}, {inst['points'][0][1]})" in text
+        sigmas = [d[1] for d in draws if d[0] == "gauss"]  # two per customer placed around a centre
+        uniform = (_number(r"for (\d+) of them drawn uniformly", text)
+                   or (n if "the customers drawn uniformly" in text else 0))
+        assert n - len(sigmas) // 2 == uniform, text
+        if sigmas:
+            assert set(sigmas) == {_number(r"standard deviation (\d+)", text)}
+            assert len([d for d in draws if d[0] == "uniform"]) == 2 * _number(r"around (\d+) cluster centres", text)
+        lo, hi = map(int, re.search(r"Demands are integers drawn uniformly from (\d+) to (\d+)", text).groups())
+        assert [d for d in draws if d[0] == "randint" and d[1:] != (0, 1000)] == [("randint", lo, hi)] * n
+        route = _number(r"the capacity is (\d+) times the mean demand, rounded up", text)
+        assert inst["capacity"] == -(-route * sum(inst["demands"]) // n)
+
+
+def test_weighted_tardiness_descriptions_state_the_numbers_generated(monkeypatch):
+    def rounded(x):  # to the nearest integer, halves up
+        return math.floor(x + Fraction(1, 2))
+
+    for k, p in enumerate(_settings("weighted-tardiness")):
+        text = family("weighted-tardiness").describe(p)
+        inst, draws = _generated(monkeypatch, "weighted-tardiness", p, k)
+        n = _number(r"Each has (\d+) jobs", text)
+        assert n == len(inst["durations"]) and len(draws) == 3 * n
+        assert "Durations are integers drawn uniformly from 1 to 100" in text and "from 1 to 10;" in text
+        assert draws[:n] == [("randint", 1, 100)] * n and draws[n:2 * n] == [("randint", 1, 10)] * n
+        lower, upper = re.search(r"due date is an integer drawn uniformly from (0|[\d.]+ P) to ([\d.]+) P",
+                                 text).groups()
+        total = sum(inst["durations"])
+        lo = 0 if lower == "0" else max(0, rounded(total * Fraction(lower[:-2])))
+        assert draws[2 * n:] == [("randint", lo, rounded(total * Fraction(upper)))] * n, text
 
 
 # ---------------------------------------------------------------------------------------------------------------
