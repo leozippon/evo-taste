@@ -1,0 +1,24 @@
+# Twelve further open-task families and their roles, fixed by a seeded draw on 5 December 2026 before any statement,
+# generator or scorer of theirs was written. Blind families join the held-back ones of configs/open-tasks-split.yaml:
+# nothing may be run on them by any model until a harvest manifest is committed. Never edit this file.
+#
+# The draw: names = sorted(families); order = random.Random(tasks.stable_seed("open-tasks-roles-2", seed))
+# .sample(names, len(names)) under Python 3.12; blind = sorted(order[:2]), selection = sorted(order[2:5]),
+# training = sorted(order[5:]).
+seed: 20261205
+families:
+  bandwidth: number the vertices of a graph so that the largest difference between the numbers of adjacent vertices is least
+  closest-string: a string of given length whose largest Hamming distance to any of the given strings is least
+  facility-location: open facilities of given costs and assign every customer to an open one, at least opening plus assignment cost
+  flow-shop: order jobs that pass through the same machines in the same order so that the last job finishes as early as possible
+  generalised-assignment: assign every job to one agent within the agents' capacities, at least total cost
+  graph-partition: split the vertices of a weighted graph into k parts of nearly equal size so that the edges between parts weigh the least
+  independent-set: choose vertices of given weights, no two adjacent, of greatest total weight
+  job-shop: schedule jobs whose operations need given machines in a given order so that the last operation finishes as early as possible
+  linear-ordering: order the rows and columns of a matrix alike so that the entries above the diagonal sum to the most
+  max-sat: assign truth values to variables so that the satisfied weighted clauses weigh the most
+  quadratic-assignment: assign facilities to locations so that the sum of flow times distance over all pairs is least
+  weighted-tardiness: order jobs of given durations, due dates and weights on one machine so that the total weighted lateness is least
+blind: [closest-string, weighted-tardiness]
+selection: [facility-location, job-shop, linear-ordering]
+training: [bandwidth, flow-shop, generalised-assignment, graph-partition, independent-set, max-sat, quadratic-assignment]
