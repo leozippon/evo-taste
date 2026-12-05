@@ -1,80 +1,82 @@
-# EvoTaste experimental protocol
+# EvoTaste protocol: the long-horizon run
 
-This document fixes what the experiments are meant to decide and how, before results exist. Hyperparameters marked *tentative* may be changed by pilots up to the moment the main run starts; every change is recorded in the logbook. Nothing in the harvest rule or the blind comparisons may change after the first main-run adapter is trained.
+This document fixes what the long-horizon run is meant to decide and how, before any of it is trained. Values marked *tentative* may still be changed by a smoke run; they are frozen in the run's configuration when the run is prepared, and every change is recorded in the logbook. Nothing in the harvest rule or the blind comparisons may change after the first training step.
 
 ## Question
 
-Standard RL from verifiable rewards treats early lock-in and finite-rollout mode sharpening as defects of a single training run. EvoTaste asks whether the same dynamics, run independently in many copies of one model, act as a bias amplifier that occasionally produces a model with a sharp, coherent and transferable reasoning style — a model worth harvesting even if most of the population is mediocre.
+A copy of a model that learns for a long time only from its own attempts, with nothing pulling it back, should gradually come to work in its own way: what it happened to try and to be paid for shapes what it tries next. Most copies may stagnate, degrade or fail, and that is allowed. EvoTaste asks whether, among many such copies, the best one is a model worth having: better than the model they all started from on tasks none of them trained on, and better because of how it works.
 
-"Taste" is used here in an operational sense: a model-specific way of reasoning that is (a) sharp — the model's own outputs agree with each other in style, (b) coherent — the same style shows on task families of very different content, and (c) consequential — it changes which unseen problems the model solves.
+Taste is used in an operational sense. A member has Taste if its way of solving problems is its own (more alike across its own solutions than across members), coherent (it shows on families of problems very different from each other, including families it never trained on), and consequential (it goes with its scores on those unseen families).
 
 ## Hypotheses and what would refute them
 
 | | Claim | Refuted if |
 |---|---|---|
-| H1 Divergence | Independent members become more distinguishable from each other over training while each becomes more self-consistent; induced initial biases diverge further than seed noise alone. | Member identity cannot be recovered from responses on unseen families better than for the seed-only arm, or distinguishability decays during amplification. |
-| H2 Heavy tail | The spread of transfer performance across members exceeds evaluation noise and is larger for biased arms than for the seed-only arm. | Between-member variance on the selection suite is within evaluation noise, or no larger than in the seed-only arm. |
-| H3 Transfer | The member harvested on the selection suite beats, on the blind suite, the base model, the population median, and single-model RL given the population's whole compute. | The harvested member's blind advantage is within noise of any of these, or selection and blind scores are uncorrelated across members (winner's curse). |
-| H4 Taste mediates transfer | Members that share an induced bias end with similar styles and similar transfer; style explains blind performance beyond in-distribution fitness. | Lineages with the same induced bias are no more alike than unrelated lineages, or style carries no information about blind performance. |
+| H1 Gradual divergence | Lineages come to differ in method, and the difference grows with training time. | At the end, the share of the variation in method that lies between lineages is no larger than when lineage labels are shuffled, or it does not grow over the horizon. |
+| H2 Spread and failure | By the end, members differ in score on selection families by more than evaluation noise, with members on both sides of the base model. | The variance between members is within evaluation noise. |
+| H3 Harvest | The member ranked first on selection families beats the base model and the median member on blind families, and selection and blind scores are correlated across members. | The harvested member's blind advantage is within noise of either, or the rank correlation is not above zero. |
+| H4 Coherence | A member's method on training families predicts its method on selection and blind families, and method explains blind score beyond training score. | The rank correlations across members are not above zero, or method adds nothing to training score in explaining blind score. |
+| H5 Horizon | The harvest at the full horizon beats, on blind families, the harvest made by the same rule early in the run. | The late harvest is within noise of the early one, or below it. |
 
-A clean refutation is a result. The protocol is built so that each failure mode has a diagnostic that names it: biases washed out (H1), divergence without consequence (H2), selection on noise (H3), or cosmetic style (H4).
+A clean refutation is a result. H1 failing means long training does not individuate; H2, that it individuates without consequence; H3, that selection picks noise; H4, that what differs is not a way of working; H5, that the long horizon adds nothing a short run would not give.
 
 ## Units
 
-A *member* is one LoRA adapter on a frozen base model, trained only on its own rollouts. Members never exchange rollouts, gradients or weights. A *lineage* is a member together with its induced bias and seed. The *population* is the set of members that share one base model and one environment.
+A member is one low-rank adapter on a frozen base model, Qwen3-4B-Instruct-2507, trained only on its own attempts. Every member starts from the bare base model; members differ in their random seed and nothing else is done to make them differ, so that whatever bias a member ends with is its own. Members never exchange attempts, gradients or weights. The population is the set of members started; none is added or replaced.
 
-## Task suites
+## Tasks
 
-All procedural tasks come from generators with exact verifiers, so instances are unlimited and the unit of distribution shift is the task family. Families are excluded only for practical reasons — an unreliable verifier, an overlong prompt, a task the base model already solves almost always — and are then assigned to suites by a seeded draw, so that no suite is hand-picked. Families that are variants of one another are assigned together. Three whole categories are held out, one for selection and one for each blind vault, so that each of those suites also tests transfer to a kind of task never trained on; the remaining families are dealt across all four suites, stratified by category and by whether the base model can solve them at all. Families the base model cannot solve stay in every suite, including training: unlocking one is the kind of rare, self-reinforcing event the project looks for. The assignment lives in one configuration file, which is the single source for every script.
+The tasks are open tasks ([open-tasks.md](open-tasks.md)): a problem asks for a program, the program is run on hidden instances, and the reward is the quality of its results between 0 and 1. There are 24 families of problems, assigned by seeded draws made before their code was written to three roles:
 
-| Suite | Content | Used for |
+| Role | Families | Used for |
 |---|---|---|
-| Train | A broad mix of families at their default difficulty. Every member sees the same full mix and the same prompt stream. | Rollouts and updates. |
-| Train-test | Fresh instances of the train families. | In-distribution fitness, the collapse floor, forgetting. |
-| Selection | Families never trained on, plus a natural-language foundation probe. | The collapse floor, harvest ranking, all development decisions. |
-| Blind, vault 1 and vault 2 | Families disjoint from train and selection, plus external benchmarks never touched elsewhere. Each vault holds different families and different benchmark items. | Verification only. |
+| Training | 12 | Attempts and updates. Problems are generated afresh at every step, and all members see the same problems at a step. |
+| Selection | 6 | Probes during the run, the harvest ranking, all development decisions. Never trained on. |
+| Blind | 6 | Verification only. No model is run on them, and none sees their statements, until the harvest ranking is committed. |
+
+Fixed problems of the training and selection families, with parameter settings the training stream never draws, serve as the probe set (run once per member at probe steps) and the evaluation set (run eight times per member at the harvest).
 
 ## Life of a member
 
-**Seeding (symmetry breaking).** Every member starts with a short reward-filtered warm-up in which it imitates correct solutions produced by the base model. The arms differ only in how those solutions were biased:
+At every step a member attempts 24 generated problems four times each (*tentative*), and is updated once on its own attempts by a policy gradient in which each attempt is weighted by its reward relative to the member's other attempts at the same problem. There is no penalty for moving away from the base model, no replay, no curriculum and no correction of any kind. The horizon is 300 steps (*tentative*), about 29,000 attempts per member. Half of the members train at a learning rate of 5e-5 and half at 2.5e-5 (*tentative*); the rate is a stratum in every analysis.
 
-- *Seed arm*: the base model is prompted plainly; members differ only by sampling seed. This arm is the null for everything else.
-- *Scaffold arm*: the base model is given a strategy scaffold — a short description of one reasoning habit — while the member is trained to reproduce the resulting correct solutions without the scaffold. Each scaffold is given to two members with different seeds, which separates the effect of the bias from seed noise.
-- *Perturbation arm*: the adapter starts from a random low-rank perturbation and then receives the same plain warm-up as the seed arm.
+Every 25 steps each member is probed and its adapter is kept.
 
-**Amplification.** After seeding, no member ever sees a scaffold again. Each step samples a batch of prompts from the full train mix, draws a small number of rollouts per prompt, and applies one on-policy policy-gradient update with a group-relative advantage. There is no KL penalty to the base model and no trust region beyond the step size: a member is compared only with itself. Few rollouts per prompt are a deliberate choice, since finite-rollout skew is the amplifier under study. The return of a rollout is 1 for a correct answer, 0 for a wrong one and −0.5 for an answer cut off at the token cap. The last term was added after the first attempt at the main run: without it, a prompt on which every attempt fails gives no signal, and answers lengthened until about a third hit the cap, mostly on families a member never solves. Accuracy everywhere is still the plain share of correct answers. Settings of the main run: 128 prompts × 4 rollouts per step, 120 steps, LoRA rank 32, at most 1024 new tokens.
-
-**Targeted protection.** Each member tracks its accuracy per train family and on the foundation probe against its own earlier checkpoints. Protection is applied only where a regression is detected, by replaying the member's own earlier correct solutions for the regressed family. Whether this is needed at all is decided by a pilot; the unprotected and KL-leashed variants are kept as ablations.
-
-**Tolerant culling.** A member is removed only for collapse: in-distribution fitness below the untrained base model after a grace period, mostly unparseable or truncated output, or the foundation probe falling below half the base model's score. A removed member is replaced by a new lineage of the same arm. Poor but alive members are kept.
+A member has failed when its probe score on the training families is below half the base model's at two consecutive probes, or when its training can no longer continue. A failed member stops training. It is neither rescued nor replaced, and it stays in the population, with its last adapter, in every statistic and in the harvest ranking.
 
 ## Baselines
 
 - The untrained base model.
-- Single-model RL with the population's compute, in two forms: *long* (same batch, as many steps as all members together; its intermediate checkpoints give the comparison at every smaller budget) and *wide* (same number of steps, the batch enlarged by the population size).
-- The population itself: the median member, the mean, and the best member of the seed arm chosen by the same harvest rule.
+- The population itself: the median member, and the member that would be chosen by its score on the training families, which shows what choosing on unseen families adds.
+- One wide member, trained on four times as many problems per step for the same number of steps (*tentative*). It costs as much as four members and is set against the best of four members drawn at random from the population, averaged over draws. It is never ranked.
 
 ## Harvest rule
 
-At the end of the main run, members are ranked by macro-averaged accuracy over the selection families, using the adapters of one common step only. The top member is "the outlier"; the top three are reported alongside.
+When every member has either completed the horizon or failed, each member's last adapter is run on the evaluation set. Members are ranked by mean score over the problems of the selection families. The first is the harvested member; the first three are reported with it.
 
-The common step is fixed by a rule set before any final evaluation, because the machine is shared and the run may not finish: training stops when every member has completed its 120 steps or at 14:00 local time on 23 November 2026, whichever comes first, and the harvest step S is the last probe step (a multiple of 15) that every population member has reached by then. The wide baseline is evaluated at S and the long baseline at S, 2S, 4S and 6S, or at its last probe step if it has not got that far. Members that are ahead are not given credit for later steps. A lineage that replaced a culled one starts from seeding and is therefore behind by construction: it does not hold S back, takes part in the ranking only if it has itself reached S, and is otherwise reported as a culled slot whose replacement was still young. The ranking, the adapter hashes and the code revision are written to a harvest manifest and committed before any blind evaluation.
+The same rule applied to the adapters kept at step 25 gives the early harvest of H5.
+
+If the run cannot be completed, the harvest step is the last probe step every member that has not failed has reached, decided before any evaluation of that step is looked at.
 
 ## Blind protocol
 
-The blind evaluator refuses to run without a committed harvest manifest and appends every invocation to a ledger in the repository. A vault is opened once, for the comparisons below, and is then spent: results from it may inform later designs, and those designs are verified only on the unopened vault. Base-model calibration on blind families is permitted beforehand because it involves no trained model.
+The blind evaluator refuses to run unless a harvest manifest naming the members, their steps and their adapters is committed, and it appends every invocation to a ledger in the repository. The blind families are opened once, for the comparisons below, on every member's last adapter, the early harvest, the wide member and the base model, and are then spent.
 
-Primary comparisons on the blind suite, each with a paired bootstrap interval over problems:
+Comparisons on the blind families, each with a paired bootstrap interval over problems:
 
-1. Outlier against base model, long and wide single-model RL, and the median member.
-2. Rank correlation between selection and blind scores across members, and the retained fraction of the selection differential, (blind outlier − blind mean) / (selection outlier − selection mean).
-3. Blind variance between and within scaffolds, and best-of-arm for each arm.
+1. The harvested member against the base model, the median member, the member chosen by training score, and the wide member.
+2. Across members, the rank correlation between selection and blind scores, and the share of the harvested member's lead on selection families that it keeps on blind families.
+3. The best of four random members against the wide member.
+4. The late harvest against the early harvest.
 
-## Diagnostics of Taste
+## How method is measured
 
-- *Sharpness and divergence.* Style features of responses to a fixed probe set, tracked over training: within-member variance, between-member variance, and their ratio.
-- *Coherence.* A classifier trained to recognise members from responses on train families is tested on responses to selection and blind families; accuracy relative to chance and to the seed arm measures a style that survives a change of content.
-- *Persistence of the induced bias.* Whether the scaffold a member was seeded with can still be recovered at the end of amplification.
-- *Niches.* Per-problem solve sets: population coverage, unique solves per member, and blind problems the outlier solves repeatedly that no baseline solves in any sample, set against the reverse count.
-- *Compression.* Tokens per correct solution and accuracy under a shortened token budget.
-- *Confounds.* Answer-format validity is reported separately everywhere, so that learning the output format is not mistaken for transfer.
+Because an attempt is a program, part of its method can be read mechanically: whether it only constructs an answer or goes on to improve it, by which kind of search, and whether that improvement changed the answer on the hidden instances. A judge model compares pairs of programs for the same problem and names their approaches; independent readers check a sample of its verdicts.
+
+At every probe step, for every member: score and share of valid programs by role, answer length, distance from the base model, and the mechanical reading of method. Across members at every probe step: how much of the variation in each feature of method lies between lineages, against lineage labels shuffled within problems. At the harvest, on the evaluation attempts: the judge's comparison of each member with the base model, with other members and with itself.
+
+Validity is reported separately everywhere, so that learning to write a program that runs is not mistaken for learning to solve better.
+
+## What earlier rounds established
+
+The design rests on three earlier results, reported in [findings](../findings/). On problems with one correct answer a model solves a problem the same way every time, at every size tried, so training on its own attempts has only manner to work with. Rules that push a member along its own direction amplify that manner at the cost of accuracy. On open tasks a model's own attempts differ in method in about a quarter of pairs and widely in reward, and in a first pilot of 40 steps the lineages had begun to differ in whether they improve their answers.

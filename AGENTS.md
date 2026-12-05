@@ -2,7 +2,7 @@
 
 ## Research Objective
 
-`EvoTaste` investigates whether population-level on-policy reinforcement learning from verifiable rewards (`reasoning-gym`) over independent LoRA adapters can cultivate sharp, coherent, and transferable reasoning styles ("Taste"), governed by the pre-registered protocol in `docs/design/protocol.md` and `docs/summary.md`.
+`EvoTaste` investigates whether population-level on-policy reinforcement learning from verifiable rewards (open tasks: programs for optimisation problems, scored by the quality of their results) over independent LoRA adapters can cultivate sharp, coherent, and transferable reasoning styles ("Taste"), governed by the pre-registered protocol in `docs/design/protocol.md` and `docs/summary.md`.
 
 
 ## Environment And Guardrails

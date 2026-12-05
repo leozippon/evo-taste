@@ -1,6 +1,6 @@
 # A larger base model
 
-Every result up to 27 November came from a model of 1.7 billion parameters, and carried the caveat that so small a model may know only one way of solving a problem, leaving a lineage nothing but manner to make its own. This page reports what changed when the same questions were put to Qwen3.8-27B, with a 4B model in between. It gives the results up to 29 November 2026; the design is in [design/scale.md](../design/scale.md).
+Every result up to 27 November came from a model of 1.7 billion parameters, and carried the caveat that so small a model may know only one way of solving a problem, leaving a lineage nothing but manner to make its own. This page reports what changed when the same questions were put to Qwen3.8-27B, with a 4B model in between. It gives the results up to 29 November 2026.
 
 The short answer: size does not supply the missing ingredient. Left to itself, a model sixteen times larger solves a problem the same way every time, exactly as the small one does. What size adds is the ability to produce another method when asked, mostly in code, and that other method is not a better one. On problems with one correct answer the method belongs to the problem, and training on a model's own attempts has no variation of method to work with at any size we can run.
 
@@ -29,7 +29,7 @@ The three models each attempted the same 1,800 training problems eight times. A 
 
 ## Training the 27B
 
-The 27B is trained in its official 8-bit form, sampler on one card and trainer on a second, at about six minutes per member and step ([design/scale.md](../design/scale.md)). With thinking disabled it deliberates in the open and at length: a fifth of its math answers reach the limit of 4,096 tokens, and half of the problems it never solves are ones on which it runs out of room.
+The 27B is trained in its official 8-bit form, sampler on one card and trainer on a second, at about six minutes per member and step. With thinking disabled it deliberates in the open and at length: a fifth of its math answers reach the limit of 4,096 tokens, and half of the problems it never solves are ones on which it runs out of room.
 
 Four lineages started from the bare 27B were trained plainly for 12 steps.
 
@@ -47,7 +47,7 @@ Each lineage was then cloned into plain training and into the reward that favour
 
 - **The caveat is answered, against the thesis.** The reason every amplification rule on the small model amplified manner was not the model's size. Manner is what varies between a model's attempts; method does not, at 1.7B, 4B or 27B.
 - **Where a second method exists it has no reward to grow on.** On problems with one correct answer every correct method is paid the same, the default method is the more reliable one, and the alternative does not solve what the default fails. A preference among methods can drift but cannot be selected for.
-- **The thesis needs tasks on which the method is a free choice with consequences**: open problems without a single right answer, scored by the quality of the result. A first census of such tasks found what single-answer problems lack: a model's own attempts differ in method in a quarter to three in ten pairs, they differ widely in score, and the method is part of the reason ([design/open-tasks.md](../design/open-tasks.md)).
+- **The thesis needs tasks on which the method is a free choice with consequences**: open problems without a single right answer, scored by the quality of the result. A first census of such tasks found what single-answer problems lack: a model's own attempts differ in method in a quarter to three in ten pairs, they differ widely in score, and the method is part of the reason ([open-task-pilots.md](open-task-pilots.md)).
 
 ## Caveats
 
@@ -59,4 +59,4 @@ Each lineage was then cloned into plain training and into the reward that favour
 
 ## Where the evidence is
 
-The logbook for 28 and 29 November holds all figures, the reader checks and the incidents; the build specifications are in the developer notes.
+The logbook for 28 and 29 November holds all figures, the reader checks and the incidents. The code of the single-answer environment was retired in December 2026 and is kept under the tag `before-cleanup-2026-12-05`.
