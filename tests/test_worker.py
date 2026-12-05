@@ -226,8 +226,9 @@ def test_the_run_report_reads_phases_once_and_tabulates_every_committed_probe(tr
     statuses = lines[lines.index("Probe attempts by status:") + 2:][:10]
     assert [line.split()[:3] for line in statuses[:2]] == [["base", "-", "training"], ["base", "-", "selection"]]
     for line in statuses:  # every probe attempt has exactly one status: the counts add up to n
-        n, *counts = map(int, line.split()[3:])
-        assert n == 1 and sum(counts) == n
+        n, *counts, flagged = map(int, line.split()[3:])
+        assert n == 1 and sum(counts) == n and flagged == 0  # and no reference program shows introspection
+    assert "Members that failed: none" in lines
 
 
 def test_a_two_card_worker_resumed_scores_in_its_sampler_thread_and_probes_after(tmp_path, base_model):
@@ -276,3 +277,47 @@ def test_the_self_test_checks_a_run_s_own_problems(trained_run, capsys):
     late = {"reward": 0.0, "valid": False, "status": "late", "instances": [{"error": "used 2.10 s of CPU time"}]}
     assert len(selftest.check(good | {"strong": late})) == 3  # not valid, out of its band, and out of order
     assert selftest.check(good | {"invalid": {"reward": 0.0, "valid": False, "instances": [{"status": "ok"}]}})
+
+
+def test_the_trajectory_gives_the_lineages_share_of_each_feature_by_step_role_and_learning_rate(tmp_path):
+    members = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}, {"id": "c", "seed": 3, "overrides": {"lr": 5e-4}},
+               {"id": "d", "seed": 4, "overrides": {"lr": 5e-4}},
+               {"id": "w", "seed": 5, "role": "baseline", "overrides": {"rollouts": 8}}]
+    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", members)
+
+    def reading(problem, role, phase, working=False):
+        return {"problem": problem, "family": problem.split("/")[0], "role": role, "phase": phase,
+                "effect": "working" if working else ("inert" if phase else None),
+                "kinds": ["local search"] if phase else []}
+
+    def probe(habit, step):
+        """One valid program per problem: 12 training problems and 6 selection ones. At step 0 nobody improves an
+        answer on the training families; at step 2 each member does what its habit says, on every problem."""
+        training = [reading(f"t/{k}", "training", step == 2 and habit != "never", step == 2 and habit == "works")
+                    for k in range(12)]
+        return training + [reading(f"s/{k}", "selection", k % 2 == 0) for k in range(6)]  # by the problem alone
+
+    habits = {"a": "works", "b": "never", "c": "works", "d": "inert", "w": "never"}
+    found = {(m, step): probe(h, step) for m, h in habits.items() for step in (0, 2)} | {("base", None): probe("", 0)}
+    found[("a", 2)][0] = found[("a", 2)][0] | {"phase": None}  # a reading that does not say: left out
+    lines = run_report.trajectory(run_dir, found).splitlines()[2:]
+    rows = {tuple(line.split()[:2] + [line[16:30].strip(), line[30:55].strip()]): line.split()[-4:] for line in lines}
+    # at step 0 nothing varies on the training families; on the selection families the problem alone decides, so
+    # nothing is left within problems for lineages to share
+    assert {key[:2] for key in rows if key[0] == "0"} == {("0", "selection")}
+    assert all(row[2:] == ["nan", "nan"] for key, row in rows.items() if key[1] == "selection")
+    assert {key[2] for key in rows} == {"all members", "lr 0.001", "lr 0.0005"}
+
+    def row(*key):
+        n, share, icc, p = rows[key]
+        return int(n), float(share), float(icc), float(p)
+    # a, c and d against b, the baseline apart; one reading of a's left out
+    n, share, icc, p = row("2", "training", "all members", "has a phase")
+    assert (n, share) == (47, 0.74) and icc > 0.99 and p < 0.01
+    n, share, icc, p = row("2", "training", "all members", "has a working phase")
+    assert (n, share) == (47, 0.49) and icc > 0.99 and p < 0.01
+    n, share, icc, p = row("2", "training", "lr 0.001", "has a phase")  # a against b
+    assert (n, share) == (23, 0.48) and icc > 0.97 and p < 0.01
+    assert ("2", "training", "lr 0.0005", "has a phase") not in rows  # c and d both have one: nothing varies
+    assert row("2", "training", "lr 0.0005", "has a working phase")[:3] == (24, 0.5, 1.0)
+    assert ("2", "training", "all members", "kind: local search") in rows

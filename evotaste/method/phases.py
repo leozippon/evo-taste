@@ -934,3 +934,13 @@ def measure(jobs: list[tuple[Family, dict, str, list[float] | None]]) -> list[di
         records.append({"kinds": list(reading.kinds), "elsewhere": list(reading.elsewhere)}
                        | summarise(reading, instances) | {"instances": instances})
     return records
+
+
+def features(reading: dict) -> dict[str, int] | None:
+    """The mechanical features of a measured program, each 0 or 1: whether it has an improvement phase, whether that
+    phase works, and each kind of improvement its code shows. None when the reading does not say whether there is a
+    phase."""
+    if reading["phase"] is None:
+        return None
+    return {"has a phase": int(reading["phase"]), "has a working phase": int(reading["effect"] == "working"),
+            **{f"kind: {k}": int(k in reading["kinds"]) for k in KINDS}}

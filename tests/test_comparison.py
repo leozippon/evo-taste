@@ -37,7 +37,8 @@ def test_config_refusals(tmp_path):
            {"tags": {"t2": ["base", "l1"]}},  # a member's label without its step
            {"tags": {"t2": ["l1@2"]}},  # no base model
            {"caps": {k: v for k, v in CAPS.items() if k != "lineage"}}, {"members": MEMBERS},
-           {"tags": {"a/b": ["base"]}}]
+           {"tags": {"a/b": ["base"]}},
+           {"tags": {"blind": ["base", "l1@2"]}}]  # the blind evaluation is the harvest's alone
     for change in bad:
         with pytest.raises(ValueError):
             cmp.load_config(_cfg(tmp_path, **change))
@@ -137,7 +138,8 @@ def _records():
     """Two problems, one per role; the base model scores 0.4 and 0.2, the member 0.6 and 0.2 (one invalid)."""
     def r(label, uid, role, sample, reward, valid=True, program="def f():\n    pass"):
         return {"adapter": label, "problem": uid, "family": uid.split("/")[0], "role": role, "sample": sample,
-                "reward": reward, "valid": valid, "program": program}
+                "reward": reward, "valid": valid, "program": program,
+                "introspection": ["closure", "function attribute"] if reward == 0.8 else []}
     return {"base": [r("base", "a/1", "training", 0, 0.4), r("base", "a/1", "training", 1, 0.4),
                      r("base", "b/1", "selection", 0, 0.2), r("base", "b/1", "selection", 1, 0.2)],
             "m@1": [r("m@1", "a/1", "training", 0, 0.8), r("m@1", "a/1", "training", 1, 0.4),
@@ -157,6 +159,13 @@ def test_level_and_libraries_on_fabricated_records():
     lib = rep.libraries(idx, records, {"m@1": {"member": "m", "step": 1}})
     assert lib["labels"]["m@1"]["all"]["share"]["value"] == pytest.approx(0.25)
     assert lib["labels"]["m@1"]["modules"] == {"networkx": 1} and lib["members@1"] == pytest.approx(0.25)
+    # the member's best attempt shows introspection: it is counted, and the score is also given without it
+    flagged = lib["labels"]["m@1"]["introspection"]
+    assert flagged["attempts"] == 1 and flagged["kinds"] == {"closure": 1, "function attribute": 1}
+    assert flagged["score"]["training"]["value"] == pytest.approx(0.6)
+    assert flagged["score_without"]["training"]["value"] == pytest.approx(0.4)
+    assert flagged["score_without"]["selection"]["value"] == pytest.approx(0.2)
+    assert lib["labels"]["base"]["introspection"]["attempts"] == 0
 
 
 def test_method_shares_against_the_floor_on_shared_problems():
@@ -255,6 +264,7 @@ def evaluated(tmp_path, monkeypatch):
     records = [{"adapter": label, "adapter_sha256": None, "sample": k, "problem": p["id"], "family": p["family"],
                 "role": "training" if p["family"] in ("makespan", "set-cover") else "selection",
                 "reward": 0.1 * (k + 1), "valid": k != 7, "program": f"# {label} {p['id']} {k}", "instances": [],
+                "introspection": [],
                 "completion_tokens": 5, "finish_reason": "stop", "status": "ok" if k != 7 else "crash"}
                for label in labels for p in fixed for k in range(8)]
     out = evaluate.tag_dir(run_dir, "e4")

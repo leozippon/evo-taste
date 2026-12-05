@@ -106,6 +106,19 @@ def icc_permutation_p(y: np.ndarray, group: np.ndarray, problem: np.ndarray, n: 
     return (1 + hits) / (1 + n)
 
 
+def between_lineages(lineage, problem, y) -> dict | None:
+    """How much of a feature's variation lies between lineages, from one value per attempt: the attempts, the
+    feature's share among them, the problems' share of its variance, the lineages' intraclass correlation on values
+    centred by problem and its p against lineage labels shuffled within problems. None with fewer than two lineages
+    or a feature that does not vary."""
+    lineage, problem, y = np.asarray(lineage), np.asarray(problem), np.asarray(y, float)
+    if len(set(lineage.tolist())) < 2 or len(set(y.tolist())) < 2:
+        return None
+    eta2, rho = icc(y, lineage, problem)
+    return {"attempts": len(y), "share": round(float(y.mean()), 4), "problems_eta2": round(eta2, 4),
+            "lineages_icc": round(rho, 4), "icc_permutation_p": round(icc_permutation_p(y, lineage, problem), 4)}
+
+
 def rank_correlation(x, y, seed: int = SEED) -> tuple[float, float]:
     """Spearman's rho of x and y and its two-sided permutation p (exact up to 8 points, else 100,000 draws)."""
     rx, ry = rankdata(x), rankdata(y)

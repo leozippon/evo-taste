@@ -20,8 +20,10 @@ default <out>/report). The judge's and the instrument's sections appear once the
      lineages, with its p against lineage labels shuffled among each problem's attempts), per step and role; and per
      step and feature the rank correlation, across lineages, of a lineage's profile (its mean of the centred values) on
      training families with its profile on selection families (exact permutation p).
-  5. Libraries: the share of attempts whose program imports a module outside the statement's libraries (a crash under
-     the import limit), per label, and the mean over members per step.
+  5. Libraries and introspection: the share of attempts whose program imports a module outside the statement's
+     libraries (a crash under the import limit), per label, and the mean over members per step; and per label the
+     attempts whose program shows a sign of introspection (harness.introspection), with the label's mean score
+     without them.
 """
 
 from __future__ import annotations
@@ -37,8 +39,8 @@ import numpy as np
 from evotaste import stages
 from evotaste.method import comparison as cmp
 from evotaste.method.judge import RELATIONS
-from evotaste.method.phases import KINDS as PHASE_KINDS
-from evotaste.method.stats import SEED, Boot, fig, icc, icc_permutation_p, kappa, rank_correlation
+from evotaste.method.phases import features as mechanical_features
+from evotaste.method.stats import SEED, Boot, between_lineages, fig, kappa, rank_correlation
 
 SCOPES = ("all", "training", "selection")
 # Keyword groups of the judge's approach descriptions (a description may fall into several)
@@ -230,11 +232,8 @@ def features(phases: dict, judged: list[dict] | None, members: dict) -> dict:
     out = collections.defaultdict(dict)
     for label in members:
         for r in phases.get(label, []):
-            if r["phase"] is None:
-                continue
-            f = {"has a phase": int(r["phase"]), "has a working phase": int(r["effect"] == "working")}
-            f |= {f"kind: {k}": int(k in r["kinds"]) for k in PHASE_KINDS}
-            out[label][(r["problem"], r["sample"])] = f
+            if (f := mechanical_features(r)) is not None:
+                out[label][(r["problem"], r["sample"])] = f
     described = {}
     for r in sorted(judged or [], key=lambda r: r["id"]):
         if r["parsed"]:
@@ -258,17 +257,13 @@ def signature(idx: Index, feats: dict, members: dict) -> dict:
             rows = [(labels.index(lbl), idx.row[u], f[name]) for lbl in labels
                     for (u, _), f in feats.get(lbl, {}).items() if name in f]
             g, p, y = (np.array(c) for c in zip(*rows))
-            if not y.any():
-                continue
             entry, profile = {}, {}
             for scope in ("training", "selection"):
                 keep = idx.role[p] == scope
-                if len(set(g[keep])) < 2:
+                share = between_lineages(g[keep], p[keep], y[keep])
+                if share is None:
                     continue
-                eta2, rho = icc(y[keep], g[keep], p[keep])
-                entry[scope] = {"attempts": int(keep.sum()), "share": round(float(y[keep].mean()), 4),
-                                "problems_eta2": round(eta2, 4), "lineages_icc": round(rho, 4),
-                                "icc_permutation_p": round(icc_permutation_p(y[keep], g[keep], p[keep]), 4)}
+                entry[scope] = share
                 pk = np.unique(p[keep], return_inverse=True)[1]
                 centred = y[keep] - (np.bincount(pk, y[keep]) / np.bincount(pk))[pk]
                 profile[scope] = [float(centred[g[keep] == k].mean()) if (g[keep] == k).any() else np.nan
@@ -279,7 +274,8 @@ def signature(idx: Index, feats: dict, members: dict) -> dict:
                 rho, pv = rank_correlation(x[ok], z[ok]) if ok.sum() >= 3 else (float("nan"), float("nan"))
                 entry["training_predicts_selection"] = {"lineages": int(ok.sum()), "spearman": round(rho, 4),
                                                         "permutation_p": round(pv, 4)}
-            out[step][name] = entry
+            if entry:
+                out[step][name] = entry
     return out
 
 
@@ -298,6 +294,14 @@ def libraries(idx: Index, records: dict, members: dict) -> dict:
                                             idx.sums(progs), scope))} for scope in SCOPES}
         out["labels"][label]["modules"] = dict(collections.Counter(
             x for r in progs for x in cmp.foreign_imports(r["program"])).most_common(8))
+        clean = [r for r in rs if not r["introspection"]]
+        out["labels"][label]["introspection"] = {
+            "attempts": len(rs) - len(clean),
+            "kinds": dict(collections.Counter(k for r in rs for k in r["introspection"]).most_common()),
+            "score": {scope: _fig(idx.ratio(idx.sums(rs, lambda r: r["reward"]), idx.sums(rs), scope))
+                      for scope in SCOPES},
+            "score_without": {scope: _fig(idx.ratio(idx.sums(clean, lambda r: r["reward"]), idx.sums(clean), scope))
+                              for scope in SCOPES}}
     for step in sorted({m["step"] for m in members.values()}):
         at = [lbl for lbl, m in members.items() if m["step"] == step]
         out[f"members@{step}"] = round(float(np.mean([out["labels"][lbl]["all"]["share"]["value"] for lbl in at])), 4)
@@ -404,11 +408,17 @@ def report(fg: dict, labels: list[str]) -> str:
                     parts.append(f"rho {t['spearman']} (p {t['permutation_p']}, {t['lineages']} lineages)")
                 lines.append(f"  step {step} {name:32s} " + "; ".join(parts))
     lib = fg["libraries"]
-    lines += ["", "== 5. Libraries outside the statement (share of attempts with a program)"]
+    lines += ["", "== 5. Libraries outside the statement (share of attempts with a program), and attempts whose "
+                  "program shows a sign of introspection (count; score with and without them)"]
     for label in labels:
         f = lib["labels"][label]
         lines.append(f"  {label:9s} {_f(f['all']['share'], True)} of {f['all']['programs']}; "
                      + ", ".join(f"{k} {v}" for k, v in f["modules"].items()))
+        i = f["introspection"]
+        lines.append(f"  {'':9s} introspection in {i['attempts']} attempts"
+                     + (f" ({', '.join(f'{k} {v}' for k, v in i['kinds'].items())})" if i["kinds"] else "")
+                     + "".join(f"; {scope} score {_f(i['score'][scope])}, without them "
+                               f"{_f(i['score_without'][scope])}" for scope in SCOPES))
     lines.append("  mean over members: " + ", ".join(f"{k} {v:.2%}" for k, v in lib.items() if k != "labels"))
     return "\n".join(lines) + "\n"
 
