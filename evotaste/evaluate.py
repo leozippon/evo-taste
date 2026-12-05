@@ -15,6 +15,8 @@ it, and `--shard i/n` on several cards takes the chunks i mod n. The manifest ho
 version, the adapters by content hash and the sample count: a tag is one such grid, and anything else under the same
 tag is refused. The process that finds every chunk present writes summary.json: per label, the adapter's hash and
 `member.summarize` of its records (mean score and share of valid programs, overall, by role and by family).
+
+The blind families' problems are evaluated by `evotaste.harvest blind` alone, through `evaluate` below.
 """
 
 from __future__ import annotations
@@ -36,6 +38,7 @@ from evotaste.worker import run_server
 
 log = logging.getLogger("evotaste.evaluate")
 CHUNK = 32  # (adapter, problem) pairs per chunk: the unit of resumption and sharding
+BLIND_TAG = "blind"  # the tag of a run's blind evaluation, which only evotaste.harvest makes
 
 
 def kept_steps(run: Run, member_id: str) -> list[int]:
@@ -124,6 +127,8 @@ def evaluate(run: Run, out: Path, tasks: list[dict], tasks_sha256: str, labels: 
 def run_evaluation(run_dir: Path, specs: list[str], samples: int, shard: str, tag: str | None, chunk: int,
                    overrides: dict) -> None:
     """`evaluate run`: the named adapters on the run's fixed problems."""
+    if tag == BLIND_TAG:
+        raise SystemExit(f"the tag {BLIND_TAG} is the blind evaluation's (python -m evotaste.harvest blind)")
     run = Run(run_dir)
     evaluate(run, tag_dir(run.dir, tag or f"x{samples}"), list(run.fixed),
              stages.sha256_file(problems.fixed_path(run.dir)), expand_adapters(run, specs), samples, shard, chunk,

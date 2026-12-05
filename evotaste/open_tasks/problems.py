@@ -31,7 +31,7 @@ import random
 import sys
 from pathlib import Path
 
-from evotaste.open_tasks import families, family, module
+from evotaste.open_tasks import families, family, module, unseal
 from evotaste.open_tasks.core import gap, statement, trivial_value
 from evotaste.open_tasks.harness import INSTRUCTION
 from evotaste.records import read_jsonl_gz, write_jsonl_gz
@@ -74,15 +74,21 @@ def build_problem(job: tuple) -> dict:
             "instances": instances, "anchors": anchors, "time_limit_s": TIME_LIMIT_S, "memory_mb": MEMORY_MB}
 
 
-def build(jobs: list[tuple]):
+def build(jobs: list[tuple], receipt=None):
     """The problems of the jobs, in order, each as soon as it and those before it are ready; WORKERS processes at a
-    time, all jobs queued at once (no process waits for a slow problem)."""
+    time, all jobs queued at once (no process waits for a slow problem). `receipt`: a blind evaluation's, which
+    unseals the building processes too."""
     if os.environ.get("PYTHONHASHSEED") != "0" or sys.flags.hash_randomization:
         raise RuntimeError("building problems needs PYTHONHASHSEED=0 set before Python starts (source scripts/env.sh): "
                            "reference programs must run as programs do in the sandbox")
-    spawn = multiprocessing.get_context("spawn")
-    with concurrent.futures.ProcessPoolExecutor(WORKERS, mp_context=spawn) as pool:
+    with builders(receipt) as pool:
         yield from pool.map(build_problem, jobs)
+
+
+def builders(receipt=None) -> concurrent.futures.ProcessPoolExecutor:
+    """WORKERS fresh processes for building problems; with a blind evaluation's receipt, unsealed like their parent."""
+    unsealed = {} if receipt is None else {"initializer": unseal, "initargs": (receipt,)}
+    return concurrent.futures.ProcessPoolExecutor(WORKERS, mp_context=multiprocessing.get_context("spawn"), **unsealed)
 
 
 def fixed_jobs(seed: int, names: list[str] | None = None) -> list[tuple]:

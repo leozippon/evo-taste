@@ -5,12 +5,15 @@ hidden instances and scored by the quality of what it returns (docs/design/open-
     family(name)          a registered family (core.Family); a blind family is refused (Blind)
     module(name)          its module (a training family's also has `draw`, a setting from its ranges)
     families(role=None)   the registered families of a role, or of training and selection together
+    unseal(receipt)       the one exception: lets the process of a blind evaluation reach the blind families
 
 Every family's role comes from three committed draw files, each made by a seeded draw before the code of its families
 existed and never edited; `roles` composes them and refuses to answer unless each file records exactly its draw.
 Training families feed the training stream and the fixed problems, selection families the fixed problems only. Nothing
-is generated, built, loaded or scored for a blind family: every entry point reaches a family through `family` or
-`module`, which refuse one.
+is generated, built, loaded or scored for a blind family: every entry point reaches a family through `family`,
+`module` or `families`, which refuse one. The blind evaluation of a harvest (evotaste.harvest) is the exception: once
+its guard has found the committed manifest in order and written the opening to the ledger, it unseals its own process
+with the receipt.
 
 A family is one module exposing FAMILY, with its reference programs under programs/<module>/; MODULES registers it.
 """
@@ -20,6 +23,7 @@ from __future__ import annotations
 import functools
 import importlib
 import random
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -36,6 +40,24 @@ MODULES = {"bin-packing": "binpacking", "blackbox": "blackbox", "knapsack": "kna
 
 class Blind(Exception):
     """A blind family: nothing may be run on it."""
+
+
+@dataclass(frozen=True)
+class Receipt:
+    """What harvest.blind_guard issues for one opening of the blind families: the line it wrote to the ledger."""
+    line: str
+
+
+_UNSEALED: Receipt | None = None
+
+
+def unseal(receipt: Receipt) -> None:
+    """Let this process reach the registered blind families. Called by the blind evaluation alone, with the receipt
+    of its guard, in its own process and in the processes that build its problems."""
+    global _UNSEALED
+    if not isinstance(receipt, Receipt) or not receipt.line.strip():
+        raise Blind("the blind families open only with the receipt of harvest.blind_guard")
+    _UNSEALED = receipt
 
 
 def _sample(key: str, seed: int, names, k: int) -> list[str]:
@@ -85,8 +107,9 @@ def roles() -> dict[str, str]:
 
 
 def module(name: str):
-    """The module of the registered family `name`. Refuses a blind family and an unknown or unregistered name."""
-    if roles().get(name) == "blind":
+    """The module of the registered family `name`. Refuses a blind family (unless the process is unsealed) and an
+    unknown or unregistered name."""
+    if roles().get(name) == "blind" and _UNSEALED is None:
         raise Blind(f"{name} is a blind family ({SPLIT_FILE.name}, {ROLES_2_FILE.name}): nothing may be run on it")
     if name not in MODULES:
         raise KeyError(f"unknown open-task family {name!r}; the registered families are {', '.join(families())}")
@@ -99,7 +122,10 @@ def family(name: str):
 
 
 def families(role: str | None = None) -> list[str]:
-    """The registered families of `role` ("training" or "selection"), or of both; never a blind one."""
-    if role not in (None, "training", "selection"):
-        raise ValueError(f"families of role {role!r} are not listed (training, selection, or both)")
+    """The registered families of `role`, or of training and selection together. The blind ones are listed only to
+    an unsealed process, and only when asked for by role."""
+    if role not in (None, "training", "selection", "blind"):
+        raise ValueError(f"unknown role {role!r}")
+    if role == "blind" and _UNSEALED is None:
+        raise Blind("the blind families are not listed: nothing may be run on them")
     return sorted(n for n in MODULES if roles()[n] == role or (role is None and roles()[n] != "blind"))

@@ -68,6 +68,8 @@ def load_config(path: str | Path) -> dict:
         raise ValueError(f"{path}: caps must name exactly the kinds {KINDS}")
     if any("/" in t or t in (".", "..") for t in cfg["tags"]):
         raise ValueError(f"{path}: a tag is a directory name")
+    if evaluate.BLIND_TAG in cfg["tags"]:
+        raise ValueError(f"{path}: the blind evaluation is read by evotaste.harvest alone")
     return cfg
 
 

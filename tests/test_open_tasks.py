@@ -35,8 +35,10 @@ def test_every_role_is_a_seeded_draw_of_a_committed_file():
     assert set(TRAINING) <= set(by_role["training"]) and set(SELECTION) <= set(by_role["selection"])
     assert open_tasks.families("training") == TRAINING and open_tasks.families("selection") == SELECTION
     assert open_tasks.families() == OPEN  # the registered ones; never a blind one
-    with pytest.raises(ValueError):
+    with pytest.raises(open_tasks.Blind):
         open_tasks.families("blind")
+    with pytest.raises(ValueError):
+        open_tasks.families("held-back")
 
 
 @pytest.mark.parametrize("file, old, new", [
@@ -69,6 +71,8 @@ def test_every_entry_point_refuses_a_blind_family(name, monkeypatch):
     monkeypatch.setitem(open_tasks.MODULES, name, "makespan")
     assert name not in open_tasks.families() and name not in open_tasks.families("training")
     with pytest.raises(open_tasks.Blind):
+        open_tasks.families("blind")
+    with pytest.raises(open_tasks.Blind):
         problems.build_problem((f"{name}/x", name, "x", {}, "open-tasks", (0, name, "x")))
     with pytest.raises(open_tasks.Blind):
         problems.fixed_jobs(0, [name])
@@ -78,6 +82,31 @@ def test_every_entry_point_refuses_a_blind_family(name, monkeypatch):
         harness.score_attempts([({"family": name}, answer("makespan", "trivial"), "stop")])
     with pytest.raises(open_tasks.Blind):
         selftest.main(["--families", name])
+
+
+def test_only_a_receipt_unseals_the_blind_families_and_only_in_its_own_process(monkeypatch):
+    monkeypatch.setattr(open_tasks, "_UNSEALED", None)  # restored when the test ends
+    registered = sorted(n for n in open_tasks.MODULES if open_tasks.roles()[n] == "blind")
+    monkeypatch.setattr(open_tasks, "MODULES", {**{n: m for n, m in open_tasks.MODULES.items() if n not in registered},
+                                                "tsp": "makespan"})  # code under one blind family's name
+    for forged in (None, "a ledger line", open_tasks.Receipt(""), object()):
+        with pytest.raises(open_tasks.Blind):
+            open_tasks.unseal(forged)
+        with pytest.raises(open_tasks.Blind):
+            open_tasks.family("tsp")
+    receipt = open_tasks.Receipt("| 2026-12-05 | run | ... |\n")
+    open_tasks.unseal(receipt)
+    assert open_tasks.family("tsp").function == "schedule" and open_tasks.families("blind") == ["tsp"]
+    assert "tsp" not in open_tasks.families()  # never among the families a run trains or probes on
+    assert "tsp" not in [j[1] for j in problems.fixed_jobs(0)]
+    with pytest.raises(ValueError, match="not a training family"):
+        problems.draw_setting("tsp", random.Random(0))
+    # the processes that build problems are sealed unless they are handed the receipt
+    with problems.builders() as pool:
+        with pytest.raises(open_tasks.Blind):
+            pool.submit(open_tasks.families, "blind").result()
+    with problems.builders(receipt) as pool:  # unsealed: the blind families registered in a fresh process
+        assert pool.submit(open_tasks.families, "blind").result() == registered
 
 
 def test_an_unknown_or_unregistered_family_is_refused():

@@ -107,6 +107,8 @@ def test_a_tag_is_one_grid_and_labels_name_kept_adapters(evaluator, trained, mon
         evaluate.resolve_adapter(run_obj, "a@1")
     with pytest.raises(KeyError):
         evaluate.resolve_adapter(run_obj, "nobody@2")
+    with pytest.raises(SystemExit, match="the blind evaluation's"):
+        run(tag="blind")
     # records of another scoring version are never read as these
     monkeypatch.setattr(evaluate, "SCORING", evaluate.SCORING + 1)
     with pytest.raises(SystemExit, match="scoring version"):

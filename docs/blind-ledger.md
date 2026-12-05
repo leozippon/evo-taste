@@ -1,6 +1,10 @@
 # Blind ledger
 
-Appended by `evotaste.evaluate` before any generation on a blind vault. Commit it together with the results. Outputs on vault items outside an opening are recorded in [blind-exposures.md](blind-exposures.md).
+Every opening of blind material is written here before anything is generated on it. Commit the ledger together with the results. Outputs on vault items outside an opening are recorded in [blind-exposures.md](blind-exposures.md).
+
+## Round 1: the vault blind1
+
+Written by Round 1's evaluation (the code at the tag `round-1`) and kept as history.
 
 | time | vault | revision | manifest sha256 | adapters | per family x samples | tasks |
 |---|---|---|---|---|---|---|
@@ -16,3 +20,10 @@ Appended by `evotaste.evaluate` before any generation on a blind vault. Commit i
 | 2026-11-24T07:21:05+00:00 | blind1 | 2166b2db7112bef5079cc0469620ab0588345425-dirty | 47f677aa71971a81643d588bbea364e13636c502c34b40fc2d18bbdde145ff20 | long-cot-b@120, long-cot-b@240, long-cot-c@120, long-cot-c@240 | 200 x 2 (650 per external source) | run main1-tp-rep; reuses blind1, first opened 2026-11-23T18:21:29+00:00 (run main1-tp) |
 | 2026-11-24T11:50:20+00:00 | blind1 | 57cb3c9a99b537b09afba832a7abba566b2695ca | 9f17dc8a3d1b7c96098b4e9ad42fb7e388c7fb2b8daab7733745aad73b7765e5 | long-cot-b@480, long-cot-c@480 | 200 x 2 (650 per external source) | run main1-tp-rep; reuses blind1, first opened 2026-11-23T18:21:29+00:00 (run main1-tp) |
 | 2026-11-24T11:50:54+00:00 | blind1 | 57cb3c9a99b537b09afba832a7abba566b2695ca-dirty | 9f17dc8a3d1b7c96098b4e9ad42fb7e388c7fb2b8daab7733745aad73b7765e5 | long-cot-b@480, long-cot-c@480 | 200 x 2 (650 per external source) | run main1-tp-rep; reuses blind1, first opened 2026-11-23T18:21:29+00:00 (run main1-tp) |
+
+## Blind families of the long-horizon runs
+
+Appended by `python -m evotaste.harvest blind`, one row per invocation, before the blind families' problems are built or anything is generated on them. The command refuses to run unless the run's harvest manifest (`docs/harvest/<run>.yaml`) is committed and unmodified; the row gives that file's SHA-256. `adapters` are the base model and the adapters the manifest names (every member's last one and the early harvest's), `samples` the attempts per adapter and problem, `shard` the invocation's share of the evaluation, `blind families` the families opened.
+
+| time | run | revision | manifest sha256 | adapters | samples | shard | blind families |
+|---|---|---|---|---|---|---|---|
