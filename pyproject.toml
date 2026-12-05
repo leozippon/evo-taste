@@ -1,7 +1,7 @@
 [project]
 name = "evotaste"
 version = "0.1.0"
-description = "Population of LoRA adapters trained with on-policy RL from verifiable rewards on reasoning-gym"
+description = "A population of LoRA adapters of one frozen model, each trained by on-policy RL on its own attempts at open tasks"
 requires-python = "==3.12.*"
 # vLLM pins torch and bounds transformers; the other packages follow those constraints.
 dependencies = [
@@ -10,17 +10,11 @@ dependencies = [
     "transformers",
     "peft",
     "accelerate",
-    "datasets",
-    "reasoning-gym",
     "numpy",
     "scipy",
-    "pandas",
-    "scikit-learn",
+    "threadpoolctl",
     "httpx",
-    "openai",
-    "math-verify>=0.9.0",
     "pyyaml>=6.0.4",
-    "sortedcontainers>=2.4.0",
     # the trainer's Gated DeltaNet kernels for Qwen3.5-architecture models (docs/dev/INFRA_NOTES.md)
     "flash-linear-attention==0.6.0",
 ]
