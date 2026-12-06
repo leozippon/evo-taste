@@ -50,6 +50,9 @@ PYTHON_TAGS = frozenset({"python", "py", "python3"})
 # indented). The body ends at the first closing line.
 _FENCE = re.compile(r"^[ \t]*```[ \t]*([^\n`]*?)[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S)
 _PYTHON_OPENING = re.compile(r"^[ \t]*```[ \t]*(?i:" + "|".join(sorted(PYTHON_TAGS)) + r")\b[^\n]*$", re.M)
+# What ast.parse raises for source that is not a program: also the parser's own limits (thousands of nested or
+# chained operators overflow its stack), which must read as a program that does not parse and never end a worker.
+UNPARSEABLE = (SyntaxError, ValueError, MemoryError, RecursionError)
 CPU_EXHAUSTED = 128 + 24  # exit status of a run stopped by SIGXCPU at its CPU-time limit
 KILLED = 128 + 9
 RETRIES = 2  # further tries of a run that came back undecided (each is itself up to three sandbox runs)
@@ -181,7 +184,7 @@ class Undecided(Exception):
 def defined_functions(program: str) -> set[str]:
     try:
         tree = ast.parse(program)
-    except (SyntaxError, ValueError):
+    except UNPARSEABLE:
         return set()
     return {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
@@ -285,7 +288,7 @@ def introspection(fam: Family, program: str | None) -> list[str]:
     function (`f.x`, `getattr(f, ...)`, `dir(f)`). Empty for a program that does not parse: it never ran."""
     try:
         tree = ast.parse(program or "")
-    except (SyntaxError, ValueError):
+    except UNPARSEABLE:
         return []
     entry = next((n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                   and n.name == fam.function), None)

@@ -44,6 +44,7 @@ from evotaste import config, evaluate, stages
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
 from evotaste.method import judge, phases
 from evotaste.open_tasks import family, problems
+from evotaste.open_tasks.harness import UNPARSEABLE
 from evotaste.records import atomic_write, write_jsonl_gz
 from evotaste.sampler import serving
 from evotaste.seeds import stable_seed
@@ -180,7 +181,7 @@ def foreign_imports(program: str | None) -> list[str]:
     it, and __import__ or import_module calls with a literal name."""
     try:
         tree = ast.parse(program or "")
-    except (SyntaxError, ValueError):
+    except UNPARSEABLE:
         return []
     names = set()
     for n in ast.walk(tree):

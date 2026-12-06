@@ -93,7 +93,7 @@ def test_model_profiles():
     for profile in (small, large):  # a part per nat of deviation, far below a swapped adapter's whole deviation
         assert 0 < profile.check.seq_abs_per_token_per_deviation <= 0.1 >= profile.check.token_mean_abs_per_deviation > 0
     with pytest.raises(ValueError, match="no profile for model"):
-        config.load_profile("Qwen/Qwen3-1.7B")
+        config.load_profile("a-model-without-a-profile")
     # a model that cannot pack rows refuses a run config that asks for it
     with pytest.raises(ValueError, match="cannot pack"):
         parse(profile={**TINY_PROFILE, "packed_rows": False}, trainer={"shared_prefix": True})

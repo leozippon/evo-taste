@@ -357,6 +357,11 @@ def test_a_record_that_does_not_reproduce_is_unknown(readings):
         assert r["instances"][0]["reason"].startswith("not reproduced")
 
 
+def test_source_beyond_the_parser_reads_as_a_program_that_does_not_parse():
+    deep = "x = " + "-" * 6000 + "1\ndef schedule(durations, machines, seed):\n    return [0] * len(durations)\n"
+    assert phases.read(family("makespan"), deep) == phases.Reading(False, False)
+
+
 def test_malformed_output_and_traces_are_unknown_not_errors(readings):
     r = readings["forged"]
     assert r["effect"] == "unknown" and r["instances"][0]["reason"] == "not reproduced (crash)"

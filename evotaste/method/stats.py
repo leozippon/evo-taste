@@ -120,32 +120,40 @@ def between_lineages(lineage, problem, y) -> dict | None:
 
 
 def rank_correlation(x, y, seed: int = SEED) -> tuple[float, float]:
-    """Spearman's rho of x and y and its two-sided permutation p (exact up to 8 points, else 100,000 draws)."""
-    return _permuted(rankdata(x), rankdata(y), seed)
+    """Spearman's rho of x and y and its one-sided permutation p: how often a permutation of y correlates at least as
+    highly with x. One-sided because every hypothesis it is used for says "above zero" (selection scores go with blind
+    scores, a lineage's method on one role with its method on another)."""
+    return _permuted(rankdata(x), rankdata(y), seed, two_sided=False)
 
 
 def partial_rank_correlation(x, y, z, seed: int = SEED) -> tuple[float, float]:
     """Spearman's partial rho of x and y given z: the correlation of what a linear fit on the ranks of z leaves of the
-    ranks of x and of the ranks of y, and its two-sided permutation p (those residuals permuted, as above). It says
-    whether x goes with y beyond what z already accounts for."""
+    ranks of x and of the ranks of y, and its two-sided permutation p (those residuals permuted). It says whether x
+    goes with y, in either direction, beyond what z already accounts for."""
     rz = rankdata(z)
     rz = rz - rz.mean()
 
     def left(r):
         r = r - r.mean()
         return r - (r @ rz / (rz @ rz)) * rz if rz @ rz > 0 else r
-    return _permuted(left(rankdata(x)), left(rankdata(y)), seed)
+    return _permuted(left(rankdata(x)), left(rankdata(y)), seed, two_sided=True)
 
 
-def _permuted(a: np.ndarray, b: np.ndarray, seed: int) -> tuple[float, float]:
-    """The correlation of a and b and its two-sided p under permutations of b; NaN when either does not vary."""
+def _permuted(a: np.ndarray, b: np.ndarray, seed: int, two_sided: bool) -> tuple[float, float]:
+    """The correlation of a and b and its p under permutations of b: every permutation up to 8 points (the observed
+    order among them), else 100,000 drawn ones with the observed order counted in, so that p is never 0. NaN when
+    either does not vary."""
     a, b = a - a.mean(), b - b.mean()
     if np.linalg.norm(a) < 1e-9 or np.linalg.norm(b) < 1e-9:
         return float("nan"), float("nan")
-    rho = float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
-    if len(b) <= 8:
+    scale = np.linalg.norm(a) * np.linalg.norm(b)
+    rho = float(a @ b / scale)
+    exact = len(b) <= 8
+    if exact:
         perms = np.array(list(itertools.permutations(b)))
     else:
         rng = np.random.default_rng(seed)
         perms = np.array([rng.permutation(b) for _ in range(100_000)])
-    return rho, float(np.mean(np.abs(perms @ a) / (np.linalg.norm(a) * np.linalg.norm(b)) >= abs(rho) - 1e-12))
+    drawn = perms @ a / scale
+    hits = int(np.sum((np.abs(drawn) >= abs(rho) - 1e-12) if two_sided else (drawn >= rho - 1e-12)))
+    return rho, hits / len(perms) if exact else (1 + hits) / (1 + len(perms))

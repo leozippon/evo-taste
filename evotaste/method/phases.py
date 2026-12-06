@@ -54,7 +54,7 @@ from dataclasses import dataclass
 
 from evotaste.open_tasks import candidates
 from evotaste.open_tasks.core import Family, Invalid, score
-from evotaste.open_tasks.harness import CPU_EXHAUSTED, HARNESS, KILLED
+from evotaste.open_tasks.harness import CPU_EXHAUSTED, HARNESS, KILLED, UNPARSEABLE
 from evotaste.sandbox import pool, run_python
 
 READING = 2  # what a reading means: bump it with every change that can alter one; kept readings of another are remade
@@ -430,7 +430,7 @@ def read(fam: Family, program: str | None) -> Reading:
     its return expressions, and improvement-shaped code that no straight-line statement carries."""
     try:
         tree = ast.parse(program or "")
-    except (SyntaxError, ValueError):
+    except UNPARSEABLE:
         return Reading(False, False)
     entry = _entry(tree, fam.function)
     if entry is None:

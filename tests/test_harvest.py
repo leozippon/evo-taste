@@ -318,6 +318,13 @@ def test_the_comparisons_are_what_the_protocol_says():
     assert fg["scores"]["m3@1"]["selection"] is None  # the early harvest is not in the harvest's own evaluation
     text = harvest.text(fg, {"run": "x"})
     assert "3. best of four random members" in text and "flagged 2" in text and "5. method" not in text
+    # an adapter whose every attempt is flagged has no score without them, and the report says so
+    every = [("base", k) for k in range(problems_n)]
+    all_flagged = [r | {"introspection": ["gc"]} if r["adapter"] == "base" else r
+                   for r in records_of(blind_scores, every)]
+    fg_all = harvest.figures(manifest, selection_records, all_flagged, 50)
+    assert fg_all["scores"]["base"]["blind_without_flagged"] is None
+    assert "flagged 20, without them -" in harvest.text(fg_all, {"run": "x"})
 
     # H4: a member's method on the training families against the same on selection and blind families, and against
     # its blind score given its training score. Member j has a phase in j of 6 training attempts and in the same

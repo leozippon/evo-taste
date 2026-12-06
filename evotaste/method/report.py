@@ -19,7 +19,7 @@ default <out>/report). The judge's and the instrument's sections appear once the
      intraclass correlation of lineages on values centred by problem (the share of what is left that lies between
      lineages, with its p against lineage labels shuffled among each problem's attempts), per step and role; and per
      step and feature the rank correlation, across lineages, of a lineage's profile (its mean of the centred values) on
-     training families with its profile on selection families (exact permutation p).
+     training families with its profile on selection families (one-sided permutation p).
   5. Libraries and introspection: the share of attempts whose program imports a module outside the statement's
      libraries (a crash under the import limit), per label, and the mean over members per step; and per label the
      attempts whose program shows a sign of introspection (harness.introspection), with the label's mean score
@@ -397,7 +397,7 @@ def report(fg: dict, labels: list[str]) -> str:
     if "signature" in fg:
         lines += ["", "== 4. Lineage signature (eta2: problems' share of the variance; icc: lineages' share of what "
                       "is left, p against lineages shuffled within problems; rho: training profile against selection "
-                      "profile across lineages, exact permutation p)"]
+                      "profile across lineages, one-sided permutation p)"]
         for step, by in fg["signature"].items():
             for name, e in by.items():
                 parts = [f"{s} n {e[s]['attempts']} share {e[s]['share']:.2f} eta2 {e[s]['problems_eta2']:.3f} "

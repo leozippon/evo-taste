@@ -93,7 +93,7 @@ def test_an_interrupted_prepare_continues_and_a_worker_waits_for_it(workdir, mon
     with pytest.raises(KeyboardInterrupt):
         worker.prepare(tmp_path / "r.yaml", {})
     with pytest.raises(SystemExit, match="has not finished"):
-        worker.run_worker(tmp_path / "runs" / "r", ["a"], None, {}, False)
+        worker.run_worker(tmp_path / "runs" / "r", ["a"], 1, {}, False)
     monkeypatch.setattr(problems, "write_jsonl_gz", real_write)
     built.clear()
     worker.prepare(tmp_path / "r.yaml", {})
@@ -198,6 +198,35 @@ def test_adopt_records_a_move_to_later_limits_or_scoring_and_refuses_any_other_c
     assert info["scoring"] == SCORING + 1 and info["adopted"][-1]["changed"] == {
         "scoring": {"old": SCORING, "new": SCORING + 1}}
     engine_fakes.FakeRun(run_dir)
+
+
+def test_an_adoption_killed_between_its_two_files_is_completed_not_recorded_twice(workdir, monkeypatch):
+    tmp_path, _ = workdir
+    worker.prepare(tmp_path / "r.yaml", {})
+    run_dir, models = tmp_path / "runs" / "r", tmp_path / "configs" / "models.yaml"
+    check = {**TINY_PROFILE["check"], "seq_abs_per_token_per_deviation": 0.025}
+    models.write_text(yaml.safe_dump({"tiny": {**TINY_PROFILE, "check": check}}))
+    monkeypatch.setattr(worker, "SCORING", SCORING + 1)
+    monkeypatch.setattr(member_module, "SCORING", SCORING + 1)
+    real = worker.atomic_write
+
+    def killed(path, data):
+        if path.name == "config.yaml":
+            raise KeyboardInterrupt
+        real(path, data)
+    monkeypatch.setattr(worker, "atomic_write", killed)
+    with pytest.raises(KeyboardInterrupt):
+        worker.adopt(run_dir, "new limits and scoring")
+    monkeypatch.setattr(worker, "atomic_write", real)
+    assert yaml.safe_load((run_dir / "config.yaml").read_text())["profile"]["check"] == TINY_PROFILE["check"]
+    worker.adopt(run_dir, "again")  # the recorded change is made; nothing is recorded a second time
+    info = read_json(run_dir / "prepared.json")
+    (record,) = info["adopted"]
+    assert record["reason"] == "new limits and scoring" and set(record["changed"]) == {"check", "scoring"}
+    assert info["scoring"] == SCORING + 1
+    assert yaml.safe_load((run_dir / "config.yaml").read_text())["profile"]["check"] == check
+    worker.adopt(run_dir, "nothing left")
+    assert len(read_json(run_dir / "prepared.json")["adopted"]) == 1
 
 
 def test_a_worker_places_server_and_trainer_as_its_profile_says(monkeypatch):

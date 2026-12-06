@@ -97,6 +97,17 @@ def test_lineage_pairs_stay_within_a_step():
     assert len(cmp.lineage_pairs(MEMBERS, 99, 3)) == 12  # all six pairs of each step
 
 
+def test_the_statement_s_libraries_are_the_harness_s():
+    """The sandbox's own list lives in its program text; the comparison's must name the same libraries."""
+    import re
+    import sys
+
+    from evotaste.open_tasks import harness
+
+    (literal,) = re.findall(r"_STATED = sys\.stdlib_module_names \| (\{[^}]*\})", harness.HARNESS)
+    assert cmp.STATED == sys.stdlib_module_names | (eval(literal) - {"solution"})
+
+
 @pytest.mark.parametrize("program, found", [
     ("import networkx as nx\nfrom networkx.algorithms import approximation", ["networkx"]),
     ("from sklearn.cluster import KMeans\nimport numpy as np", ["sklearn"]),
@@ -104,7 +115,7 @@ def test_lineage_pairs_stay_within_a_step():
     ("def f():\n    import torch\n    return __import__('sympy')", ["sympy", "torch"]),
     ("import importlib\nm = importlib.import_module('numba')", ["numba"]),
     ("from . import helper\nfrom __future__ import annotations", []),
-    ("def broken(:", []), (None, []),
+    ("def broken(:", []), (None, []), ("x = " + "-" * 6000 + "1\nimport torch", []),  # beyond the parser: unread
 ])
 def test_foreign_imports(program, found):
     assert cmp.foreign_imports(program) == found
@@ -128,10 +139,22 @@ def test_intraclass_correlation_separates_lineage_problem_and_noise():
 
 def test_rank_correlation_and_its_exact_permutation_p():
     rho, p = stats.rank_correlation(np.arange(8), np.arange(8) * 2.0)
-    assert rho == pytest.approx(1.0) and p == pytest.approx(2 / 40320)  # only the order and its reverse reach |rho| 1
+    assert rho == pytest.approx(1.0) and p == pytest.approx(1 / 40320)  # one-sided: only the order itself reaches 1
+    rho, p = stats.rank_correlation(np.arange(8), -np.arange(8) * 2.0)
+    assert rho == pytest.approx(-1.0) and p == pytest.approx(1.0)  # "above zero" is what it tests
     rho, p = stats.rank_correlation(np.arange(8), np.array([3, 1, 4, 1.5, 5, 9, 2, 6]))
     assert -1 < rho < 1 and 0 < p <= 1
     assert np.isnan(stats.rank_correlation(np.arange(4), np.ones(4))[0])
+    # beyond eight points permutations are drawn, and the observed order is counted in: p is never 0
+    rho, p = stats.rank_correlation(np.arange(16), np.arange(16) ** 3)
+    assert rho == pytest.approx(1.0) and p == pytest.approx(1 / 100001)
+    rng = np.random.default_rng(3)
+    ps = [stats.rank_correlation(rng.normal(size=12), rng.normal(size=12), seed=k)[1] for k in range(40)]
+    assert 0.3 < np.mean(ps) < 0.7 and min(ps) > 0  # under no association p is uniform, not small
+    # the partial correlation tests both directions
+    z = np.arange(12.0)
+    x = z + np.tile([0.0, 3.0, -3.0], 4)
+    assert stats.partial_rank_correlation(x, -x + 0.5 * z, z)[1] < 0.01
 
 
 def _records():

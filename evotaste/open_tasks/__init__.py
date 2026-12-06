@@ -58,10 +58,24 @@ class Blind(Exception):
     """A blind family: nothing may be run on it."""
 
 
+# Every opening of the blind families is a row of this table of the ledger (evotaste.harvest writes them); relative
+# to the repository root, where every command runs.
+LEDGER = Path("docs/blind-ledger.md")
+LEDGER_COLUMNS = "| time | run | revision | manifest sha256 | adapters | samples | shard | blind families |"
+
+
 @dataclass(frozen=True)
 class Receipt:
     """What harvest.blind_guard issues for one opening of the blind families: the line it wrote to the ledger."""
     line: str
+
+
+def openings() -> list[str]:
+    """The rows of the ledger's table of openings, as written."""
+    if not LEDGER.exists() or LEDGER_COLUMNS not in LEDGER.read_text():
+        return []
+    rows = LEDGER.read_text().split(LEDGER_COLUMNS, 1)[1].splitlines()
+    return [row.strip() for row in rows if row.startswith("|") and not set(row) <= set("|- ")]
 
 
 REFERENCES = "references"  # the self-test's seal: a blind family's code and its own reference programs, no candidate
@@ -70,12 +84,13 @@ _UNSEALED: Receipt | str | None = None
 
 def unseal(seal) -> None:
     """Let this process reach the registered blind families, in its own process and, handed on, in the processes that
-    build problems for it. With a blind evaluation's receipt (harvest.blind_guard, harvest.blind_receipt) candidate
-    programs may be run on them; with REFERENCES only the families' own reference programs (`candidates`)."""
+    build problems for it. With a blind evaluation's receipt (harvest.blind_guard, harvest.blind_receipt), which
+    must be a row of the ledger, candidate programs may be run on them; with REFERENCES only the families' own
+    reference programs (`candidates`)."""
     global _UNSEALED
-    if seal != REFERENCES and not (isinstance(seal, Receipt) and seal.line.strip()):
-        raise Blind("the blind families open only with a blind evaluation's receipt, or for their own reference "
-                    "programs")
+    if seal != REFERENCES and not (isinstance(seal, Receipt) and seal.line.strip() in openings()):
+        raise Blind(f"the blind families open only with a blind evaluation's receipt, a row of {LEDGER}, or for "
+                    "their own reference programs")
     if not isinstance(_UNSEALED, Receipt):  # a receipt is not traded for less
         _UNSEALED = seal
 

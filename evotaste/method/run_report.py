@@ -52,9 +52,11 @@ def probe_files(run_dir: Path) -> list[tuple[str, int | None, Path, dict]]:
 
 
 def deviations(run_dir: Path, member: str) -> dict[int, float]:
-    """step -> deviation of the adapter at that step from the base model (the step's update's consistency check)."""
-    # a step redone after a restart: its last record
-    return {h["step"]: h["check"]["deviation"] for h in read_jsonl(run_dir / "members" / member / "history.jsonl")}
+    """step -> deviation of the adapter at that step from the base model (the consistency check of the update made
+    from it), for the member's committed updates: a live or stopped run's history may hold later lines."""
+    committed = read_json(run_dir / "members" / member / "state.json")["step"]
+    return {h["step"]: h["check"]["deviation"] for h in read_jsonl(run_dir / "members" / member / "history.jsonl")
+            if h["step"] < committed}
 
 
 def readings(run_dir: Path, out: Path) -> dict[tuple[str, int | None], list[dict]]:

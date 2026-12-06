@@ -148,9 +148,13 @@ def adopt(run_dir: Path, reason: str) -> None:
         log.info("%s already has the current profile of %s and scoring version %d", run_dir, data["model"], SCORING)
         return
     config.parse({**data, "profile": new})  # the run must stay valid
-    info.setdefault("adopted", []).append({"time": now(), "revision": revision(run_dir.name), "reason": reason,
-                                           "changed": changed})
-    write_json(run_dir / "prepared.json", {**info, "scoring": SCORING})  # the record first: no unrecorded change
+    # The record is written first, so that no change goes unrecorded; a kill between the two files leaves a recorded
+    # change that is not made yet, which the same command then only completes.
+    last = (info.get("adopted") or [{"changed": {}}])[-1]["changed"]
+    if any(last.get(k) != v for k, v in changed.items()):
+        info.setdefault("adopted", []).append({"time": now(), "revision": revision(run_dir.name), "reason": reason,
+                                               "changed": changed})
+        write_json(run_dir / "prepared.json", {**info, "scoring": SCORING})
     atomic_write(run_dir / "config.yaml", yaml.safe_dump({**data, "profile": new}, sort_keys=False).encode())
     log.info("%s adopts: %s", run_dir, changed)
 
@@ -237,13 +241,12 @@ def step_overlapped(run: Run, members: list[Member], checkpoint_every: int,
     return due
 
 
-def advance(run: Run, ids: list[str], checkpoint_every: int | None = None, overlap: bool = False) -> None:
+def advance(run: Run, ids: list[str], checkpoint_every: int = 1, overlap: bool = False) -> None:
     """Advance the members to the end of their courses: a new member is probed as the base model it still is, then
     steps follow, all members' rollouts in one generation and their updates one after the other, or with `overlap`
     (two-card workers) through `step_overlapped`. Every probe writes a checkpoint; a light checkpoint (no probe) is
-    written every `checkpoint_every` steps besides. A member that fails (member.Member.fail) stops, and the others go
-    on."""
-    checkpoint_every = checkpoint_every or run.cfg.probes.every
+    written every `checkpoint_every` steps besides: every step by default, so that a death costs the step in flight.
+    A member that fails (member.Member.fail) stops, and the others go on."""
     members = [Member(run, member_id) for member_id in ids]
     for m in members:
         m.restore()
@@ -305,7 +308,7 @@ def lock_members(run: Run, ids: list[str]) -> list:
 WORKER_CPU_THREADS = 4
 
 
-def run_worker(run_dir: Path, ids: list[str], checkpoint_every: int | None, overrides: dict, sequential: bool) -> None:
+def run_worker(run_dir: Path, ids: list[str], checkpoint_every: int, overrides: dict, sequential: bool) -> None:
     torch.set_num_threads(WORKER_CPU_THREADS)
     run = Run(run_dir)
     if not (run.dir / "base" / "probe_summary.json").exists():
@@ -359,8 +362,8 @@ def main(argv=None) -> None:
     r = sub.add_parser("run", help="advance members on the visible GPU(s); resumes from checkpoints")
     r.add_argument("run_dir", type=Path)
     r.add_argument("--members", required=True, help="comma-separated member ids of this worker")
-    r.add_argument("--checkpoint-every", type=int, help="also write a light checkpoint (no probe) every N steps "
-                                                         "(default: probes.every)")
+    r.add_argument("--checkpoint-every", type=int, default=1, help="write a light checkpoint (no probe) every N steps "
+                   "(default 1: a death costs the step in flight)")
     r.add_argument("--sequential", action="store_true", help="a two-card worker generates all members' rollouts, "
                    "then updates them in turn, instead of overlapping one member's generation with another's update")
     server_options(r)
@@ -377,7 +380,7 @@ def main(argv=None) -> None:
     else:
         ids = [s for s in args.members.split(",") if s]
         setup_logging(args.run_dir.name, "worker-" + "-".join(ids))
-        if args.checkpoint_every is not None and args.checkpoint_every < 1:
+        if args.checkpoint_every < 1:
             raise SystemExit("--checkpoint-every must be at least 1")
         logged(run_worker, args.run_dir, ids, args.checkpoint_every, server_overrides(args), args.sequential)
 

@@ -53,8 +53,7 @@ from evotaste.trainer import adapter_sha256
 
 log = logging.getLogger("evotaste.harvest")
 MANIFESTS = Path("docs/harvest")
-LEDGER = Path("docs/blind-ledger.md")
-LEDGER_COLUMNS = "| time | run | revision | manifest sha256 | adapters | samples | shard | blind families |"
+LEDGER, LEDGER_COLUMNS = open_tasks.LEDGER, open_tasks.LEDGER_COLUMNS
 SEED = 20261205
 
 
@@ -199,10 +198,10 @@ def blind_receipt(run: Run) -> open_tasks.Receipt:
     sha = hashlib.sha256(path.read_bytes()).hexdigest()
     if read_json(out / "summary.json")["manifest_sha256"] != sha:
         raise PermissionError(f"the blind evaluation of {run.cfg.name} was made under another manifest than {path}")
-    for line in LEDGER.read_text().splitlines() if LEDGER.exists() else []:
-        cells = [c.strip() for c in line.split("|")]
+    for row in open_tasks.openings():
+        cells = [c.strip() for c in row.split("|")]
         if len(cells) > 4 and (cells[2], cells[4]) == (run.cfg.name, sha):
-            return open_tasks.Receipt(line + "\n")
+            return open_tasks.Receipt(row + "\n")
     raise PermissionError(f"{LEDGER} holds no opening of {run.cfg.name} under the manifest {sha[:12]}")
 
 
@@ -387,6 +386,10 @@ def _f(x: dict | None) -> str:
     return f"{x['value']:+.3f}" + ("" if lo is None else f" ({lo:+.3f} to {hi:+.3f})")
 
 
+def _n(x: float | None) -> str:
+    return "-" if x is None else f"{x:.3f}"  # none: every attempt was flagged
+
+
 def text(fg: dict, manifest: dict) -> str:
     lines = [f"Harvest of {manifest['run']} on {fg['problems']} problems of the blind families "
              f"({', '.join(fg['families'])}). Differences of mean score, paired by problem; intervals: bootstrap over "
@@ -402,7 +405,7 @@ def text(fg: dict, manifest: dict) -> str:
                      + "".join(f"; minus {name} {_f(x)}" for name, x in c["minus_baseline"].items()))
         lines.append("  2. selection and blind scores across members: "
                      + ("too few members" if rc["spearman"] is None else
-                        f"rank correlation {rc['spearman']:+.3f} (permutation p {rc['permutation_p']:.4f})")
+                        f"rank correlation {rc['spearman']:+.3f} (one-sided permutation p {rc['permutation_p']:.4f})")
                      + "".join(f"; lead over the {over} {x['selection_lead']:+.3f} on selection, {_f(x['blind_lead'])}"
                                f" on blind, share kept {_f(x['share'])}" for over, x in kept.items()))
         if "best_of_four" in c:
@@ -416,7 +419,8 @@ def text(fg: dict, manifest: dict) -> str:
             def r(x):
                 return "-" if x is None else f"{x['rho']:+.2f} (p {x['permutation_p']:.3f}, {x['members']} members)"
             m = c["method"]
-            lines.append("  5. method (H4), rank correlations across members; training score with blind score "
+            lines.append("  5. method (H4), rank correlations across members (p one-sided, of the partial "
+                         "correlation two-sided); training score with blind score "
                          f"{r(m['training_score_with_blind_score'])}. A feature's share on the training families:")
             for feature, x in m["features"].items():
                 lines.append(f"       {feature:24s} with its share on selection {r(x['training_with_selection'])}, on "
@@ -431,9 +435,9 @@ def text(fg: dict, manifest: dict) -> str:
     for label, s in fg["scores"].items():
         selection = "" if s["selection"] is None else (
             f"; selection {s['selection']:.3f}, flagged {s['selection_flagged_attempts']}, without them "
-            f"{s['selection_without_flagged']:.3f}")
+            f"{_n(s['selection_without_flagged'])}")
         lines.append(f"  {label:12s} blind {_f(s['blind'])}, flagged {s['blind_flagged_attempts']}, without them "
-                     f"{s['blind_without_flagged']:.3f}{selection}")
+                     f"{_n(s['blind_without_flagged'])}{selection}")
     return "\n".join(lines) + "\n"
 
 

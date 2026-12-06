@@ -85,13 +85,24 @@ def test_every_entry_point_refuses_a_blind_family(name, monkeypatch):
         selftest.main(["--blind", "--run", "runs/x"])
 
 
-def test_two_seals_open_the_blind_families_and_only_a_receipt_lets_a_candidate_run(monkeypatch):
+def test_two_seals_open_the_blind_families_and_only_a_receipt_lets_a_candidate_run(monkeypatch, tmp_path):
     """A blind evaluation's receipt opens everything; the self-test's seal opens a blind family's code and problems
     but no candidate program; both hold for one process and for the builders they are handed to."""
     monkeypatch.setattr(open_tasks, "_UNSEALED", None)  # restored when the test ends
     from evotaste.method import phases
 
-    for forged in (None, "a ledger line", open_tasks.Receipt(""), object()):
+    row = "| 2026-12-05T00:00:00+00:00 | run | rev | 00ff | base, a@4 | 8 | 0/1 | tsp |"
+    monkeypatch.chdir(tmp_path)  # a repository root with a ledger that holds one opening
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "blind-ledger.md").write_text(
+        f"# Blind ledger\n\n| time | vault |\n|---|---|\n| 2026-11-23 | blind1 |\n\n{open_tasks.LEDGER_COLUMNS}\n"
+        f"|---|---|---|---|---|---|---|---|\n{row}\n")
+    assert open_tasks.openings() == [row]
+    forgeries = (None, "a ledger line", open_tasks.Receipt(""), object(), row,  # the row itself is not a receipt
+                 open_tasks.Receipt("| 2026-12-05T00:00:00+00:00 | run | rev | 00ff | base | 8 | 0/1 | tsp |"),
+                 open_tasks.Receipt(open_tasks.LEDGER_COLUMNS), open_tasks.Receipt("|---|---|---|---|---|---|---|---|"),
+                 open_tasks.Receipt("| 2026-11-23 | blind1 |"))  # a row of another table of the ledger
+    for forged in forgeries:
         with pytest.raises(open_tasks.Blind):
             open_tasks.unseal(forged)
         with pytest.raises(open_tasks.Blind):
@@ -121,7 +132,7 @@ def test_two_seals_open_the_blind_families_and_only_a_receipt_lets_a_candidate_r
         with pytest.raises(open_tasks.Blind):
             pool.submit(open_tasks.candidates, ["tsp"]).result()
     # a blind evaluation's receipt: candidates too, and it is not traded for less
-    receipt = open_tasks.Receipt("| 2026-12-05 | run | ... |\n")
+    receipt = open_tasks.Receipt(row + "\n")
     open_tasks.unseal(receipt)
     open_tasks.candidates(BLIND)
     open_tasks.unseal(open_tasks.REFERENCES)
@@ -352,6 +363,21 @@ def test_the_reward_is_the_mean_instance_score_and_every_failure_scores_zero():
     assert scored[2]["instances"] == []  # a cut-off answer is not run, whatever program it holds
     nondet = scored[7]
     assert nondet["reproducible"] is False and all(x["status"] == "ok" for x in nondet["instances"])
+
+
+def test_source_that_the_parser_cannot_hold_is_a_failed_attempt_not_an_error():
+    """Thousands of nested operators overflow Python's parser (MemoryError, RecursionError): on the host that must
+    read as a program that does not parse, as it is in the sandbox, where its run crashes."""
+    fam, problem = _problem()
+    deep = "x = " + "-" * 6000 + "1"
+    for source, error in ((deep, MemoryError), ("x = a" + ".b" * 100000, RecursionError)):
+        with pytest.raises(error):
+            compile(source, "<program>", "exec", flags=__import__("ast").PyCF_ONLY_AST)
+        assert harness.defined_functions(source) == set() and harness.introspection(fam, source) == []
+    program = f"{deep}\ndef pack(sizes, capacity, seed):\n    return [0, 1, 0, 1, 2, 2]\n"
+    (scored,) = harness.score_attempts([(problem, f"```python\n{program}```", "stop")])
+    assert scored["status"] == "crash" and scored["reward"] == 0.0 and not scored["valid"]
+    assert scored["introspection"] == []
 
 
 def test_extract_program():
