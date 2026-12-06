@@ -1,13 +1,16 @@
-"""Worker CLI: prepare a run, advance some of its members on one or two GPUs (resumable), or record a prepared run's
-move to later code.
+"""Worker CLI: prepare a run, build its training stream further, advance some of its members on one or two GPUs
+(resumable), or record a prepared run's move to later code.
 
-  python -m evotaste.worker prepare configs/run/<name>.yaml     # once per run, before any worker
+  python -m evotaste.worker prepare configs/run/<name>.yaml [--stream-steps N]   # once per run, before any worker
+  python -m evotaste.worker stream runs/<name> [--steps N]      # build the stream's missing steps (no GPU)
   python -m evotaste.worker run runs/<name> --members m00,m01   # one process per GPU (pair); rerun to resume
   python -m evotaste.worker adopt runs/<name> --reason "..."    # take over the current profile limits and scoring
 
 Run from the repository root with the GPUs pinned by CUDA_VISIBLE_DEVICES: `prepare` needs one (for the base model's
 probe; the run's problems are built on CPU before it is used); `run` needs as many as the model profile's `cards`
-(one shared by server and trainer, or two: the server on the first, the trainer on the second).
+(one shared by server and trainer, or two: the server on the first, the trainer on the second). `prepare` builds the
+fixed problems and the whole training stream, or with --stream-steps its first N steps; `stream` builds the rest, or
+up to step N, and may run while workers train. A worker that reaches a step that is not built stops with an error.
 """
 
 from __future__ import annotations
@@ -81,13 +84,29 @@ def freeze(config_path: Path) -> Path:
     return run_dir
 
 
-def prepare(config_path: Path, overrides: dict) -> None:
-    """Freeze the config, build the run's problems (the fixed set and every step of the training stream, on CPU), and
-    record the base model's answers to the fixed set: every member's reference. The base probe's summary is written
-    last and marks the run as prepared; a prepare that was interrupted continues where it stopped."""
+def build_stream(run: Run, steps: int | None, builders: int) -> None:
+    """Build what the run's problems lack up to step `steps` of the training stream (default: all of it), `builders`
+    processes at a time."""
+    cfg = run.cfg
+    if steps is not None and not 0 <= steps <= cfg.training.steps:
+        raise SystemExit(f"the run has {cfg.training.steps} steps; {steps} asked for")
+    if builders < 1:
+        raise SystemExit("--builders must be at least 1")
+    problems.prepare(run.dir, cfg.fixed_seed, cfg.seed, cfg.training.steps if steps is None else steps,
+                     cfg.training.problems, builders)
+    log.info("%s: the training stream is built to step %d of %d", run.dir, problems.built(run.dir),
+             cfg.training.steps)
+
+
+def prepare(config_path: Path, overrides: dict, stream_steps: int | None = None,
+            builders: int = problems.WORKERS) -> None:
+    """Freeze the config, build the run's problems on CPU (the fixed set and the training stream, or its first
+    `stream_steps` steps), and record the base model's answers to the fixed set: every member's reference. The base
+    probe's summary is written last and marks the run as prepared; a prepare that was interrupted continues where it
+    stopped."""
     run = Run(freeze(config_path))
     cfg = run.cfg
-    problems.prepare(run.dir, cfg.fixed_seed, cfg.seed, cfg.training.steps, cfg.training.problems)
+    build_stream(run, stream_steps, builders)
     if not (run.dir / "base" / "probe_summary.json").exists():
         with serving(run_server(run, overrides, "prepare"), cfg.name) as sampler:
             samples = sampler.generate(probe_requests(cfg.profile.path, run, "base"))
@@ -292,8 +311,9 @@ def run_worker(run_dir: Path, ids: list[str], checkpoint_every: int | None, over
         raise SystemExit(f"{run.dir}: `worker prepare` has not finished (no base probe)")
     gpu, device = placement(run.cfg.profile, run.cfg.model)
     locks = lock_members(run, ids)
-    log.info("worker pid %d, GPU %s (server on %s, trainer on %s), members %s, revision %s, scoring version %d",
-             os.getpid(), os.environ.get("CUDA_VISIBLE_DEVICES"), gpu, device, ids, revision(run.cfg.name), SCORING)
+    log.info("worker pid %d, GPU %s (server on %s, trainer on %s), members %s, revision %s, scoring version %d; the "
+             "training stream is built to step %d of %d", os.getpid(), os.environ.get("CUDA_VISIBLE_DEVICES"), gpu,
+             device, ids, revision(run.cfg.name), SCORING, problems.built(run.dir), run.cfg.training.steps)
     overlap = run.cfg.profile.cards == 2 and not sequential  # one card: server and trainer would contend
     log.info("steps %s", "overlap one member's generation with another's update" if overlap
              else "generate all members' rollouts, then update them in turn")
@@ -322,7 +342,15 @@ def main(argv=None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("prepare", help="freeze the config, build the problems, record the base model's probe")
     p.add_argument("config", type=Path)
+    p.add_argument("--stream-steps", type=int, help="build only the first N steps of the training stream now "
+                                                    "(default: all of them); `stream` builds the rest")
     server_options(p)
+    s = sub.add_parser("stream", help="build the missing steps of a prepared run's training stream (no GPU)")
+    s.add_argument("run_dir", type=Path)
+    s.add_argument("--steps", type=int, help="build up to this step (default: all of the run's steps)")
+    for builder in (p, s):
+        builder.add_argument("--builders", type=int, default=problems.WORKERS,
+                             help="processes that build problems at a time (speed only; default %(default)s)")
     a = sub.add_parser("adopt", help="move a prepared run to the current profile limits and scoring version, recorded "
                                      "in prepared.json")
     a.add_argument("run_dir", type=Path)
@@ -338,7 +366,10 @@ def main(argv=None) -> None:
     args = ap.parse_args(argv)
     if args.cmd == "prepare":
         setup_logging(yaml.safe_load(args.config.read_text())["name"], "prepare")
-        logged(prepare, args.config, server_overrides(args))
+        logged(prepare, args.config, server_overrides(args), args.stream_steps, args.builders)
+    elif args.cmd == "stream":
+        setup_logging(args.run_dir.name, "stream")
+        logged(lambda: build_stream(Run(args.run_dir), args.steps, args.builders))
     elif args.cmd == "adopt":
         setup_logging(args.run_dir.name, "adopt")
         logged(adopt, args.run_dir, args.reason)

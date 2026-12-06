@@ -99,6 +99,24 @@ def test_an_interrupted_prepare_continues_and_a_worker_waits_for_it(workdir, mon
     assert (tmp_path / "runs" / "r" / "base" / "probe_summary.json").exists()
 
 
+def test_the_stream_is_built_in_blocks_and_a_worker_stops_at_a_step_that_is_not_built(workdir, base_model):
+    tmp_path, _ = workdir
+    worker.prepare(tmp_path / "r.yaml", {}, stream_steps=1)  # the fixed set, the first step, the base probe
+    run_dir = tmp_path / "runs" / "r"
+    assert problems.built(run_dir) == 1 and (run_dir / "base" / "probe_summary.json").exists()
+    with pytest.raises(RuntimeError, match="built to step 1 only; build it further with `python -m evotaste.worker "
+                                           "stream`"):
+        engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+    # it stopped at the step it could not make, with the one before committed: nothing skipped, nothing waited for
+    assert [read_json(run_dir / "members" / m / "state.json")["step"] for m in ("a", "b")] == [1, 1]
+    with pytest.raises(SystemExit, match="the run has 2 steps; 3 asked for"):
+        worker.build_stream(engine_fakes.FakeRun(run_dir), 3, 2)
+    worker.build_stream(engine_fakes.FakeRun(run_dir), None, 2)  # `worker stream`: the rest, beside a run or not
+    assert problems.built(run_dir) == 2
+    engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a", "b"])
+    assert [read_json(run_dir / "members" / m / "state.json")["status"] for m in ("a", "b")] == ["done", "done"]
+
+
 def test_adopt_records_a_move_to_later_limits_or_scoring_and_refuses_any_other_change(workdir, monkeypatch):
     tmp_path, _ = workdir
     worker.prepare(tmp_path / "r.yaml", {})

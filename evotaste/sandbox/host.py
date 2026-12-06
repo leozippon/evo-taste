@@ -55,7 +55,10 @@ SETUP_LIMIT_S = 60  # longest wait for a new sandbox to be ready
 EXIT_S = 5  # allowed after a job's wall-clock limit for the supervisor's answer
 RESET_S = 30  # allowed after the answer for emptying /tmp (a late reset costs the sandbox, never the verdict)
 UNDECIDED = "undecided:"  # opens the stderr of a result that decides nothing about the program
-WORKERS = 8  # sandbox runs at a time per process (the account's CPU quota is 32 for all its jobs)
+# Sandbox runs at a time per process. The account's CPU quota is 32 for all its jobs, and a sandbox thread takes about
+# 1.5 CPUs with its host side: 16 threads scale linearly and score the same, 24 reach the quota beside other sessions
+# (docs/dev/INFRA_NOTES.md). Eight leaves room for three workers and a builder.
+WORKERS = 8
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _MAIN = "main.py"
 _SUPERVISOR = "/supervisor.py"

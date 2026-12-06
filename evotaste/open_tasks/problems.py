@@ -13,8 +13,10 @@ program's value and the reference value of the score) and the limits of a run of
               module's `draw`), redrawn while it is one of the fixed settings, and fresh instances, all from seeds of
               (the run's seed, t, j) alone: every member sees the same problems at a step
 
-Anchors cost CPU (the reference is often the family's strong program with several times its search), so `prepare`
-builds everything a run needs once, into runs/<name>/problems/, where workers and evaluations only read. Host-side
+Anchors cost CPU (the reference is often the family's strong program with several times its search), so a run's
+problems are built once, into runs/<name>/problems/, where workers and evaluations only read: the fixed set and a
+first block of stream steps by `worker prepare`, the further steps by `worker stream`, which may run while the run
+trains (a step's file appears whole or not at all, and a worker that reaches a step without one stops). Host-side
 reference programs run as programs do in the sandbox: BLAS on one thread and the hash seed fixed at 0, so that no
 value depends on the machine or the process.
 """
@@ -74,21 +76,22 @@ def build_problem(job: tuple) -> dict:
             "instances": instances, "anchors": anchors, "time_limit_s": TIME_LIMIT_S, "memory_mb": MEMORY_MB}
 
 
-def build(jobs: list[tuple], seal=None):
-    """The problems of the jobs, in order, each as soon as it and those before it are ready; WORKERS processes at a
-    time, all jobs queued at once (no process waits for a slow problem). `seal`: what the caller unsealed its own
-    process with (open_tasks.unseal), handed on to the building processes."""
+def build(jobs: list[tuple], seal=None, processes: int = WORKERS):
+    """The problems of the jobs, in order, each as soon as it and those before it are ready; `processes` at a time,
+    all jobs queued at once (no process waits for a slow problem). `seal`: what the caller unsealed its own process
+    with (open_tasks.unseal), handed on to the building processes."""
     if os.environ.get("PYTHONHASHSEED") != "0" or sys.flags.hash_randomization:
         raise RuntimeError("building problems needs PYTHONHASHSEED=0 set before Python starts (source scripts/env.sh): "
                            "reference programs must run as programs do in the sandbox")
-    with builders(seal) as pool:
+    with builders(seal, processes) as pool:
         yield from pool.map(build_problem, jobs)
 
 
-def builders(seal=None) -> concurrent.futures.ProcessPoolExecutor:
-    """WORKERS fresh processes for building problems; with a seal, unsealed like their parent."""
+def builders(seal=None, processes: int = WORKERS) -> concurrent.futures.ProcessPoolExecutor:
+    """Fresh processes for building problems; with a seal, unsealed like their parent."""
     unsealed = {} if seal is None else {"initializer": unseal, "initargs": (seal,)}
-    return concurrent.futures.ProcessPoolExecutor(WORKERS, mp_context=multiprocessing.get_context("spawn"), **unsealed)
+    return concurrent.futures.ProcessPoolExecutor(processes, mp_context=multiprocessing.get_context("spawn"),
+                                                  **unsealed)
 
 
 def fixed_jobs(seed: int, names: list[str] | None = None) -> list[tuple]:
@@ -130,18 +133,19 @@ def step_path(run_dir: Path, step: int) -> Path:
     return Path(run_dir) / DIR / "stream" / f"step_{step:06d}.jsonl.gz"
 
 
-def prepare(run_dir: Path, fixed_seed: int, stream_seed: int, steps: int, per_step: int) -> None:
-    """Build what the run directory lacks: the fixed set, and the problems of each of `steps` steps (a file per step,
-    written atomically when complete). Existing files are the run's problems and are kept."""
+def prepare(run_dir: Path, fixed_seed: int, stream_seed: int, steps: int, per_step: int,
+            processes: int = WORKERS) -> None:
+    """Build what the run directory lacks: the fixed set, and the problems of each of the first `steps` steps (a
+    file per step, written atomically when complete). Existing files are the run's problems and are kept."""
     if not fixed_path(run_dir).exists():
         jobs = fixed_jobs(fixed_seed)
         log.info("building the fixed set: %d problems of %d families", len(jobs), len({j[1] for j in jobs}))
-        write_jsonl_gz(fixed_path(run_dir), list(build(jobs)))
+        write_jsonl_gz(fixed_path(run_dir), list(build(jobs, processes=processes)))
     todo = [t for t in range(steps) if not step_path(run_dir, t).exists()]
     if not todo:
         return
     log.info("building the training stream: %d steps of %d problems", len(todo), per_step)
-    problems = build([job for t in todo for job in stream_jobs(stream_seed, t, per_step)])
+    problems = build([job for t in todo for job in stream_jobs(stream_seed, t, per_step)], processes=processes)
     for t in todo:  # a build that is interrupted keeps its finished steps
         write_jsonl_gz(step_path(run_dir, t), list(itertools.islice(problems, per_step)))
         log.info("training stream step %d written", t)
@@ -161,5 +165,11 @@ def stream(run_dir: Path, step: int) -> tuple[dict, ...]:
     """The problems of a step of the run's training stream."""
     path = step_path(run_dir, step)
     if not path.exists():
-        raise RuntimeError(f"{path} is missing: `worker prepare` builds the stream for the members' courses")
+        raise RuntimeError(f"{path} is missing: the training stream is built to step {built(run_dir)} only; build "
+                           "it further with `python -m evotaste.worker stream`")
     return tuple(read_jsonl_gz(path))
+
+
+def built(run_dir: Path) -> int:
+    """How far the run's training stream is built: the number of its first steps that have their file."""
+    return next(t for t in itertools.count() if not step_path(run_dir, t).exists())
