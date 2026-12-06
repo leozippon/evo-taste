@@ -1,6 +1,6 @@
 # EvoTaste protocol: the long-horizon run
 
-This document fixes what the long-horizon run is meant to decide and how, before any of it is trained. Values marked *tentative* may still be changed by a smoke run; they are frozen in the run's configuration when the run is prepared, and every change is recorded in the logbook. Nothing in the harvest rule or the blind comparisons may change after the first training step.
+This document fixes what the long-horizon run is meant to decide and how, before any of it is trained. Its numbers were settled by a trial of the prepared run on 5 December 2026 and are frozen in the run's configuration. Nothing in the harvest rule or the blind comparisons may change after the first training step.
 
 ## Question
 
@@ -34,13 +34,13 @@ The tasks are open tasks ([open-tasks.md](open-tasks.md)): a problem asks for a 
 | Selection | 6 | Probes during the run, the harvest ranking, all development decisions. Never trained on. |
 | Blind | 6 | Verification only. No model is run on them, and none sees their statements, until the harvest ranking is committed. |
 
-Fixed problems of the training and selection families, with parameter settings the training stream never draws, serve as the probe set (run once per member at probe steps) and the evaluation set (run eight times per member at the harvest).
+Fixed problems of the training and selection families, with parameter settings the training stream never draws, serve as the evaluation set (run eight times per member at the harvest); half of them serve as the probe set (run once per member at probe steps).
 
 ## Life of a member
 
-At every step a member attempts 24 generated problems four times each (*tentative*), and is updated once on its own attempts by a policy gradient in which each attempt is weighted by its reward relative to the member's other attempts at the same problem. There is no penalty for moving away from the base model, no replay, no curriculum and no correction of any kind. The horizon is 300 steps (*tentative*), about 29,000 attempts per member. Half of the members train at a learning rate of 5e-5 and half at 2.5e-5 (*tentative*); the rate is a stratum in every analysis.
+At every step a member attempts 12 generated problems, one of each training family, four times each, and is updated once on its own attempts by a policy gradient in which each attempt is weighted by its reward relative to the member's other attempts at the same problem. There is no penalty for moving away from the base model, no replay, no curriculum and no correction of any kind. The horizon is 300 steps, 14,400 attempts per member. Half of the members train at a learning rate of 5e-5 and half at 2.5e-5; the rate is a stratum in every analysis.
 
-Every 25 steps each member is probed and its adapter is kept.
+Every 25 steps each member is probed on a fixed half of the fixed problems, and its adapter is kept.
 
 A member has failed when its probe score on the training families is below half the base model's at two consecutive probes, or when its training can no longer continue. A failed member stops training. It is neither rescued nor replaced, and it stays in the population, with its last adapter, in every statistic and in the harvest ranking.
 
@@ -48,7 +48,7 @@ A member has failed when its probe score on the training families is below half 
 
 - The untrained base model.
 - The population itself: the median member, and the member that would be chosen by its score on the training families, which shows what choosing on unseen families adds.
-- One wide member, which makes four times as many attempts at every problem for the same number of steps (*tentative*). It costs as much as four members and is set against the best of four members drawn at random from the population, averaged over draws. It is never ranked.
+- One wide member, which makes four times as many attempts at every problem for the same number of steps. It costs as much as four members and is set against the best of four members drawn at random from the population, averaged over draws. It is never ranked.
 
 ## Harvest rule
 
