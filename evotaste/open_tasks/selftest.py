@@ -1,20 +1,25 @@
-"""Self-test of the open-task families: their reference programs on problems, scored as attempts are.
+"""Self-test of the open-task families: their own reference programs on problems, scored as attempts are.
 
   python -m evotaste.open_tasks.selftest --run runs/<name> [--steps K]     a prepared run's own problems
-  python -m evotaste.open_tasks.selftest [--families F,G] [--draws N]      problems from development seeds
+  python -m evotaste.open_tasks.selftest [--families F,G] [--draws N] [--seed S] [--blind] [--builders N]
+                                                                            problems from development seeds
 
 With --run, the problems are the run's: its fixed set and its first K stream steps (default 0). This is the check
 that the reference programs land where they should on every problem in use. Without it, for every registered training
-and selection family (or those named): a problem of each of its fixed settings and, for a training family, of N
-settings drawn from its ranges (default 4), built from development seeds, never a run's; a family's author sees there
-how its bands hold on fresh instances (a setting's score moves by a few hundredths with its instances, so a setting
+and selection family (or those named): a problem of each of its fixed settings and of N settings drawn from its
+ranges where it has ranges (default 4), built from the development seed S (a word; default `selftest`), never a
+run's; a family's author sees there how its bands hold on fresh instances (a setting's score moves by a few hundredths with its instances, so a setting
 near a band's edge can leave it by its draw).
 
 Every family's four reference programs are run in the sandbox on every hidden instance of every problem, exactly as an
 attempt is scored, and each problem is checked: the trivial, standard and strong programs are valid and reproducible on
 every instance and score within their bands (core.BANDS: about 0.3, 0.6 to 0.8, above 0.9), in that order; the invalid
-program is invalid on every instance. Prints a line per problem and the range of scores per family, and exits with
-status 1 when a check fails. A blind family is refused.
+program is invalid on every instance. Prints a line per problem and each family's bands, and exits with status 1 when a
+check fails.
+
+A blind family is refused unless --blind is given, which adds the blind families (or admits the ones named) under the
+seal open_tasks.REFERENCES: this process and its builders may then build their problems, from development seeds, and
+run their own reference programs, and nothing else can run on them; no model has any part in it, and nothing is kept.
 """
 
 from __future__ import annotations
@@ -24,12 +29,13 @@ import random
 import sys
 from pathlib import Path
 
+from evotaste import open_tasks
 from evotaste.open_tasks import families, family, problems
-from evotaste.open_tasks.core import BANDS, KINDS, program_text
-from evotaste.open_tasks.harness import evaluate
+from evotaste.open_tasks.core import BANDS, KINDS
+from evotaste.open_tasks.harness import references
 from evotaste.seeds import stable_seed
 
-SEED = "selftest"  # the development seed: no run's problems come from it
+SEED = "selftest"  # the default development seed: a word, where a run's seeds are numbers
 
 
 def check(scores: dict[str, dict]) -> list[str]:
@@ -52,37 +58,39 @@ def check(scores: dict[str, dict]) -> list[str]:
     return bad
 
 
-def jobs(names: list[str], draws: int) -> list[tuple]:
-    """The build jobs: every fixed setting of the families, and `draws` drawn settings of each training family."""
-    out = problems.fixed_jobs(SEED, names)
+def jobs(names: list[str], draws: int, seed: str = SEED) -> list[tuple]:
+    """The build jobs: every fixed setting of the families, and `draws` drawn settings of each family that has ranges
+    (every training family has; the stream draws from them)."""
+    out = problems.fixed_jobs(seed, names)
     for name in names:
-        if name in families("training"):
+        if hasattr(open_tasks.module(name), "draw"):
             for k in range(draws):
-                params = problems.draw_setting(name, random.Random(stable_seed("open-tasks-selftest", SEED, name, k)))
-                out.append((f"{name}/draw-{k}", name, None, params, "open-tasks-selftest", (SEED, name, k)))
+                params = problems.draw_setting(name, random.Random(stable_seed("open-tasks-selftest", seed, name, k)))
+                out.append((f"{name}/draw-{k}", name, None, params, "open-tasks-selftest", (seed, name, k)))
     return out
 
 
 def run(built: list[dict]) -> int:
     """The reference programs on the given problems: prints the table and returns the number of failing problems."""
-    assessed = evaluate([(family(p["family"]), p, program_text(family(p["family"]), kind))
-                         for p in built for kind in KINDS])
+    assessed = references([(family(p["family"]), p) for p in built])
     failures, by_family = 0, {}
     print(f"{'problem':42s} {'trivial':>8s} {'standard':>9s} {'strong':>7s} {'invalid':>8s} {'cpu strong':>11s}")
-    for n, p in enumerate(built):
-        scores = dict(zip(KINDS, assessed[n * len(KINDS):(n + 1) * len(KINDS)]))
+    for p, scores in zip(built, assessed):
         bad = check(scores)
         failures += bool(bad)
         s = {k: scores[k]["reward"] for k in KINDS}
         cpu = max([x["cpu_s"] for x in scores["strong"]["instances"]] + [scores["strong"]["repeat"]["cpu_s"]])
-        by_family.setdefault(p["family"], []).append(s)
+        by_family.setdefault(p["family"], []).append(s | {"cpu": cpu, "failed": bool(bad)})
         print(f"{p['id']:42s} {s['trivial']:8.3f} {s['standard']:9.3f} {s['strong']:7.3f} {s['invalid']:8.3f} "
               f"{cpu:10.2f}s" + ("  FAIL: " + "; ".join(bad) + f"  {p['params']}" if bad else ""))
-    print(f"\n{'family':24s} {'trivial':>8s} {'standard (min-max)':>19s} {'strong (min-max)':>17s}")
+    print(f"\n{'family':24s} {'role':9s} {'problems':>8s} {'failing':>7s} {'trivial':>8s} "
+          f"{'standard min mean max':>22s} {'strong min mean max':>22s} {'cpu strong':>10s}")
     for name, rows in by_family.items():
-        std, strong = [s["standard"] for s in rows], [s["strong"] for s in rows]
-        print(f"{name:24s} {rows[0]['trivial']:8.3f} {min(std):9.3f} - {max(std):.3f} {min(strong):9.3f} - "
-              f"{max(strong):.3f}")
+        def band(kind):
+            xs = [r[kind] for r in rows]
+            return f"{min(xs):8.3f} {sum(xs) / len(xs):6.3f} {max(xs):6.3f}"
+        print(f"{name:24s} {open_tasks.roles()[name]:9s} {len(rows):8d} {sum(r['failed'] for r in rows):7d} "
+              f"{rows[0]['trivial']:8.3f} {band('standard')} {band('strong')} {max(r['cpu'] for r in rows):9.2f}s")
     print(f"\n{len(built)} problems, {failures} failing")
     return failures
 
@@ -93,13 +101,25 @@ def main(argv=None) -> None:
     ap.add_argument("--steps", type=int, default=0, help="with --run: stream steps to include")
     ap.add_argument("--families", help="comma-separated families (default: every registered training and selection "
                                        "family)")
-    ap.add_argument("--draws", type=int, default=4, help="without --run: drawn settings per training family")
+    ap.add_argument("--draws", type=int, default=4, help="without --run: drawn settings per family that has ranges")
+    ap.add_argument("--seed", default=SEED, help="without --run: the development seed, a word (default %(default)s)")
+    ap.add_argument("--blind", action="store_true", help="without --run: also the blind families, their own reference "
+                                                         "programs only")
+    ap.add_argument("--builders", type=int, default=problems.WORKERS, help="processes that build problems at a time")
     args = ap.parse_args(argv)
-    names = args.families.split(",") if args.families else families()
+    seal = None
+    if args.blind:
+        if args.run is not None:
+            raise SystemExit("--blind is for problems from development seeds: a run's problems hold no blind family")
+        seal = open_tasks.REFERENCES
+        open_tasks.unseal(seal)
+    names = args.families.split(",") if args.families else families() + (families("blind") if args.blind else [])
     for name in names:
         family(name)  # refuses a blind or unknown family before anything is built
     if args.run is None:
-        built = list(problems.build(jobs(names, args.draws)))
+        if args.seed.lstrip("-").isdigit():
+            raise SystemExit("--seed is a word: numbers are the seeds of runs")
+        built = list(problems.build(jobs(names, args.draws, args.seed), seal, args.builders))
     else:
         built = [*problems.fixed(args.run)]
         for t in range(args.steps):

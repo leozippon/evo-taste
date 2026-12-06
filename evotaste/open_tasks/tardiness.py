@@ -66,12 +66,11 @@ def reference(instance: dict, seed: int) -> float:
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting for the generated training stream: around the fixed settings and wider (never one of them)."""
-    while True:
-        p = {"n": rng.randint(60, 110), "tf": round(rng.uniform(0.48, 0.62), 2),
-             "rdd": round(rng.uniform(0.45, 0.72), 2)}
-        if p not in SETTINGS.values():
-            return p
+    """A setting for the generated training stream: around the fixed settings and wider. It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    p = {"n": rng.randint(60, 110), "tf": round(rng.uniform(0.48, 0.62), 2),
+         "rdd": round(rng.uniform(0.45, 0.72), 2)}
+    return p
 
 
 # 60 jobs and more: with 50 the dispatching rule's score varies more from one problem to the next (0.69 to 0.82 for the

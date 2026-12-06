@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import random
 
-from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, kind_of
+from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, int_list, list_of
 
 REFERENCE_EFFORT = 8
 LIMIT = 10 ** 9  # the largest y an answer may use
@@ -22,17 +22,9 @@ LIMIT = 10 ** 9  # the largest y an answer may use
 def value(instance: dict, answer) -> float:
     width, rects = instance["width"], instance["rectangles"]
     n = len(rects)
-    if type(answer) is not list:
-        raise Invalid(f"the answer must be a list, not {kind_of(answer)}")
-    if len(answer) != n:
-        raise Invalid(f"the answer has {len(answer)} entries, not {n}")
     boxes = []
-    for i, (corner, (w, h)) in enumerate(zip(answer, rects)):
-        if type(corner) is not list or len(corner) != 2:
-            raise Invalid(f"the answer[{i}] is not a list [x, y]")
-        x, y = corner
-        if type(x) is not int or type(y) is not int:
-            raise Invalid(f"the answer[{i}] = [{kind_of(x)}, {kind_of(y)}], not two ints")
+    for i, (corner, (w, h)) in enumerate(zip(list_of(answer, "the answer", n), rects)):
+        x, y = int_list(corner, f"the answer[{i}]", 2)
         if not 0 <= x <= width - w:
             raise Invalid(f"rectangle {i} at x = {x} does not lie within the strip (0..{width - w})")
         if not 0 <= y <= LIMIT:
@@ -67,14 +59,13 @@ def reference(instance: dict, seed: int) -> float:
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting for the generated training stream: around the fixed settings and wider (never one of them)."""
-    while True:
-        width = rng.choice([100, 200])
-        wlo = rng.randint(width // 10, width // 4)
-        p = {"width": width, "n": rng.randint(35, 100), "widths": [wlo, rng.randint(width * 2 // 5, width * 3 // 5)],
-             "heights": [rng.randint(3, 10), rng.randint(40, 80)]}
-        if p not in SETTINGS.values():
-            return p
+    """A setting for the generated training stream: around the fixed settings and wider. It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    width = rng.choice([100, 200])
+    wlo = rng.randint(width // 10, width // 4)
+    p = {"width": width, "n": rng.randint(35, 100), "widths": [wlo, rng.randint(width * 2 // 5, width * 3 // 5)],
+         "heights": [rng.randint(3, 10), rng.randint(40, 80)]}
+    return p
 
 
 SETTINGS = {  # rows of rectangles of one height waste more with fewer and wider rectangles, less with more and narrower

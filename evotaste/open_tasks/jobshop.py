@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import random
 
-from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, int_list, kind_of
+from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, int_list, list_of
 
 REFERENCE_EFFORT = 8
 
@@ -26,13 +26,9 @@ REFERENCE_EFFORT = 8
 def value(instance: dict, answer) -> float:
     jobs = instance["jobs"]
     total = sum(d for job in jobs for _, d in job)
-    if type(answer) is not list:
-        raise Invalid(f"the answer must be a list, not {kind_of(answer)}")
-    if len(answer) != len(jobs):
-        raise Invalid(f"the answer has {len(answer)} entries, not {len(jobs)}")
     busy = {}  # machine -> [(start, end)]
     end = 0
-    for j, (job, starts) in enumerate(zip(jobs, answer)):
+    for j, (job, starts) in enumerate(zip(jobs, list_of(answer, "the answer", len(jobs)))):
         starts = int_list(starts, f"start[{j}]", len(job), 0, total)
         ready = 0
         for o, ((machine, d), s) in enumerate(zip(job, starts)):
@@ -86,13 +82,11 @@ SETTINGS = {
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting from the family's ranges (the fixed settings' sizes; durations up to 99 or 200), never one of the fixed
-    settings."""
-    while True:
-        m = rng.randint(12, 15)
-        p = {"jobs": rng.randint(-(-250 // m), min(24, 7 * m // 4)), "machines": m, "hi": rng.choice([99, 200])}
-        if p not in SETTINGS.values():
-            return p
+    """A setting from the family's ranges (the fixed settings' sizes; durations up to 99 or 200). It may be one of
+    the fixed settings: problems.draw_setting draws again then."""
+    m = rng.randint(12, 15)
+    p = {"jobs": rng.randint(-(-250 // m), min(24, 7 * m // 4)), "machines": m, "hi": rng.choice([99, 200])}
+    return p
 
 
 FAMILY = Family(

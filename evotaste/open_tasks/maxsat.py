@@ -47,13 +47,12 @@ def reference(instance: dict, seed: int) -> float:
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting for the generated training stream: around the fixed settings and wider (never one of them)."""
-    while True:
-        lengths, lo, hi = rng.choice([([3, 3], 4, 9), ([2, 4], 3, 6), ([2, 5], 4, 7), ([2, 2], 2.5, 4)])
-        n = rng.randint(80, 300)
-        p = {"n": n, "clauses": round(n * rng.uniform(lo, hi)), "lengths": lengths, "weight": rng.choice([1, 10, 100])}
-        if p not in SETTINGS.values():
-            return p
+    """A setting for the generated training stream: around the fixed settings and wider. It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    lengths, lo, hi = rng.choice([([3, 3], 4, 9), ([2, 4], 3, 6), ([2, 5], 4, 7), ([2, 2], 2.5, 4)])
+    n = rng.randint(80, 300)
+    p = {"n": n, "clauses": round(n * rng.uniform(lo, hi)), "lengths": lengths, "weight": rng.choice([1, 10, 100])}
+    return p
 
 
 SETTINGS = {

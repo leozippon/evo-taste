@@ -133,4 +133,5 @@ FAMILY = Family(
     example="`minimize(f, 2, -5.0, 5.0, 100, 0)`, where f(x) is (x[0] - 1)^2 + (x[1] + 2)^2, could return `[0.9, "
             "-2.1]`, where f is 0.02.",
     sense="min", relative=False, epsilon=2e-7, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference, prepare=PREPARE, hidden=("function",), provided=("f",))
+    reference=reference, prepare=PREPARE, hidden=("function",), provided=("f",),
+    called=lambda instance, y: y / instance["scale"])

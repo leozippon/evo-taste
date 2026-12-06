@@ -12,7 +12,7 @@ from __future__ import annotations
 import random
 
 from evotaste.open_tasks.binpacking import cut
-from evotaste.open_tasks.core import Argument, Family, int_list
+from evotaste.open_tasks.core import Argument, Family, groups, int_list
 
 
 def value(instance: dict, answer) -> float:
@@ -89,4 +89,4 @@ FAMILY = Family(
     example="`schedule([4, 3, 3, 2, 2], 2, 0)` could return `[0, 1, 1, 0, 1]`: machine 0 runs jobs 0 and 3 (4 + 2 = "
             "6) and machine 1 runs jobs 1, 2 and 4 (3 + 3 + 2 = 8), so the makespan is 8.",
     sense="min", relative=True, epsilon=0.01, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=groups)

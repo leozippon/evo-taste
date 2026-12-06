@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import random
 
-from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, int_list
+from evotaste.open_tasks.core import Argument, Family, Invalid, groups, host_call, int_list
 
 REFERENCE_EFFORT = 4  # not 8 as elsewhere: see SETTINGS
 
@@ -60,12 +60,10 @@ SETTINGS = {
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting from the family's ranges (sizes around the fixed settings' and wider), never one of the fixed
-    settings."""
-    while True:
-        p = {"n": rng.randrange(80, 151, 5), "p": rng.choice([0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6])}
-        if p not in SETTINGS.values():
-            return p
+    """A setting from the family's ranges (sizes around the fixed settings' and wider). It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    p = {"n": rng.randrange(80, 151, 5), "p": rng.choice([0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6])}
+    return p
 
 
 FAMILY = Family(
@@ -83,4 +81,4 @@ FAMILY = Family(
     example="`colour(5, [[0, 1], [1, 2], [2, 3], [3, 4], [0, 4]], 0)` could return `[3, 0, 3, 1, 0]`: every edge "
             "joins two different colours, and the colours used are 0, 1 and 3, so three colours.",
     sense="min", relative=True, epsilon=0.022, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=groups)

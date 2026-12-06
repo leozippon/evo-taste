@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import random
 
-from evotaste.open_tasks.core import Argument, Family, host_call, index_set
+from evotaste.open_tasks.core import Argument, Family, geometric_pairs, host_call, index_set, relabelled
 
 REFERENCE_EFFORT = 8
 
@@ -27,10 +27,7 @@ def value(instance: dict, answer) -> float:
 def _pairs(p: dict, rng: random.Random) -> list[tuple[int, int]]:
     n = p["n"]
     if p["graph"] == "geometric":
-        r2 = p["degree"] / (math.pi * (n - 1))
-        pts = [(rng.random(), rng.random()) for _ in range(n)]
-        return [(u, v) for u in range(n) for v in range(u + 1, n)
-                if (pts[u][0] - pts[v][0]) ** 2 + (pts[u][1] - pts[v][1]) ** 2 < r2]
+        return geometric_pairs(n, p["degree"], rng)
     if p["graph"] == "band":
         width, q = p["width"], p["degree"] / (2 * p["width"])
         return [(u, v) for u in range(n) for v in range(u + 1, min(n, u + width + 1)) if rng.random() < q]
@@ -39,13 +36,7 @@ def _pairs(p: dict, rng: random.Random) -> list[tuple[int, int]]:
 
 def generate(p: dict, seed: int) -> dict:
     rng = random.Random(seed)
-    pairs = _pairs(p, rng)
-    n = p["n"]
-    label = list(range(n))
-    rng.shuffle(label)
-    edges = [sorted((label[u], label[v])) for u, v in pairs]
-    rng.shuffle(edges)
-    return {"n": n, "edges": edges}
+    return {"n": p["n"], "edges": relabelled(p["n"], _pairs(p, rng), rng)}
 
 
 def describe(p: dict) -> str:
@@ -84,16 +75,14 @@ SETTINGS = {
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting from the family's ranges (sizes around the fixed settings' and wider), never one of the fixed
-    settings."""
-    while True:
-        if rng.random() < 0.5:
-            p = {"graph": "geometric", "n": rng.randrange(120, 261, 10), "degree": rng.choice([6, 7, 8])}
-        else:
-            degree = rng.randint(4, 8)  # an edge probability of degree / (2 width), at most 0.4
-            p = {"graph": "band", "n": rng.randrange(150, 311, 10), "width": rng.randint(10, 30), "degree": degree}
-        if p not in SETTINGS.values():
-            return p
+    """A setting from the family's ranges (sizes around the fixed settings' and wider). It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    if rng.random() < 0.5:
+        p = {"graph": "geometric", "n": rng.randrange(120, 261, 10), "degree": rng.choice([6, 7, 8])}
+    else:
+        degree = rng.randint(4, 8)  # an edge probability of degree / (2 width), at most 0.4
+        p = {"graph": "band", "n": rng.randrange(150, 311, 10), "width": rng.randint(10, 30), "degree": degree}
+    return p
 
 
 FAMILY = Family(

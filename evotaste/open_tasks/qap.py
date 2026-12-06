@@ -69,17 +69,16 @@ def reference(instance: dict, seed: int) -> float:
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting for the generated training stream: around the fixed settings and wider (never one of them)."""
-    while True:
-        if rng.random() < 0.5:
-            p = {"n": rng.randint(22, 42), "kind": "uniform"}
-        else:
-            rows = rng.randint(4, 6)
-            cols = rng.randint(rows, 8)
-            p = {"n": rows * cols, "kind": "grid", "rows": rows, "cols": cols,
-                 "density": round(rng.uniform(0.25, 0.55), 2)}
-        if p not in SETTINGS.values():
-            return p
+    """A setting for the generated training stream: around the fixed settings and wider. It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    if rng.random() < 0.5:
+        p = {"n": rng.randint(22, 42), "kind": "uniform"}
+    else:
+        rows = rng.randint(4, 6)
+        cols = rng.randint(rows, 8)
+        p = {"n": rows * cols, "kind": "grid", "rows": rows, "cols": cols,
+             "density": round(rng.uniform(0.25, 0.55), 2)}
+    return p
 
 
 # Grids with flows between at most 55% of the pairs: denser, the pairwise exchange scores up to 0.8. Uniform matrices

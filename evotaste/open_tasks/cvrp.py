@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import random
 
-from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, kind_of
+from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, int_list, list_of
 
 REFERENCE_EFFORT = 8
 SIDE = 1000
@@ -31,19 +31,11 @@ def distance(p: list[int], q: list[int]) -> int:
 def value(instance: dict, answer) -> float:
     points, demands, capacity = instance["points"], instance["demands"], instance["capacity"]
     n = len(points) - 1  # customers 1..n
-    if type(answer) is not list:
-        raise Invalid(f"the answer must be a list of routes, not {kind_of(answer)}")
     seen = [False] * (n + 1)
     total = 0
-    for r, route in enumerate(answer):
-        if type(route) is not list:
-            raise Invalid(f"route {r} is {kind_of(route)}, not a list")
+    for r, route in enumerate(list_of(answer, "the answer")):
         load = 0
-        for i, c in enumerate(route):
-            if type(c) is not int:
-                raise Invalid(f"route {r}[{i}] is {kind_of(c)}, not an int")
-            if not 1 <= c <= n:
-                raise Invalid(f"route {r}[{i}] = {c} is not a customer (1..{n})")
+        for c in int_list(route, f"route {r}", lo=1, hi=n):  # customers are 1..n
             if seen[c]:
                 raise Invalid(f"customer {c} is visited more than once")
             seen[c] = True
@@ -56,6 +48,11 @@ def value(instance: dict, answer) -> float:
     if missing:
         raise Invalid(f"{len(missing)} customers are not visited, for example {missing[0]}")
     return float(total)
+
+
+def canonical(answer: list) -> list:
+    """The routes as a set, each up to its direction (empty routes are no routes)."""
+    return sorted(min(route, route[::-1]) for route in answer if route)
 
 
 def scattered(p: dict) -> int:
@@ -108,15 +105,14 @@ def reference(instance: dict, seed: int) -> float:
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting for the generated training stream: around the fixed settings and wider (never one of them)."""
-    while True:
-        p = {"n": rng.randint(50, 150), "depot": rng.choice(["centre", "corner", "random"]),
-             "uniform": rng.choice([1, 0.5, 0]), "clusters": rng.randint(3, 8), "spread": rng.randint(40, 80),
-             "demand": rng.choice([[1, 10], [1, 100]]), "route": rng.randint(7, 12)}
-        if p["uniform"] == 1:  # no clusters
-            p["clusters"], p["spread"] = 1, 0
-        if p not in SETTINGS.values():
-            return p
+    """A setting for the generated training stream: around the fixed settings and wider. It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    p = {"n": rng.randint(50, 150), "depot": rng.choice(["centre", "corner", "random"]),
+         "uniform": rng.choice([1, 0.5, 0]), "clusters": rng.randint(3, 8), "spread": rng.randint(40, 80),
+         "demand": rng.choice([[1, 10], [1, 100]]), "route": rng.randint(7, 12)}
+    if p["uniform"] == 1:  # no clusters
+        p["clusters"], p["spread"] = 1, 0
+    return p
 
 
 # 7 to 12 customers per route: with 15, sweeping scores up to 0.87 on an instance, with 5 or 6 it scores 0.59 to 0.67.
@@ -165,4 +161,4 @@ FAMILY = Family(
             "route visits customers 1 and 2 (demand 2 + 2 = 4) and has length 5 + 5 + 10 = 20, the second visits "
             "customer 3 (demand 3) and has length 5 + 5 = 10, so the total length is 30.",
     sense="min", relative=True, epsilon=0.01, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=canonical)

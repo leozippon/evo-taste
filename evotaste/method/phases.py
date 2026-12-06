@@ -33,8 +33,9 @@ Measurement, per hidden instance (`measure`):
                are never removed), and the rest runs as the construction alone. If that cannot build a valid,
                non-degenerate answer, the statements that caused the surgery were construction, and the observation is
                read again with them counted as such.
-  black box    The program's calls of f are recorded: the search worked when the point returned is strictly better
-               than the first point the program evaluated.
+  black box    For a family whose programs search by calling a function they are given (Family.called), the
+               program's calls of it are recorded: the search worked when the point returned is strictly better than
+               the first point the program evaluated.
 
 The construction's answer must be valid and score at least DEGENERATE (the trivial answer scores 0.3), and the program
 must reproduce the value it was scored with; otherwise the instance is unknown. A record's effect: working (the phase
@@ -51,11 +52,12 @@ import ast
 import json
 from dataclasses import dataclass
 
+from evotaste.open_tasks import candidates
 from evotaste.open_tasks.core import Family, Invalid, score
 from evotaste.open_tasks.harness import CPU_EXHAUSTED, HARNESS, KILLED
 from evotaste.sandbox import pool, run_python
 
-READING = 1  # what a reading means: bump it with every change that can alter one; kept readings of another are remade
+READING = 2  # what a reading means: bump it with every change that can alter one; kept readings of another are remade
 
 KINDS = ("local search", "restarts", "annealing", "solver", "sampling", "direct search")
 EFFECTS = ("working", "changed", "inert", "nothing to gain", "unknown")
@@ -439,7 +441,7 @@ def read(fam: Family, program: str | None) -> Reading:
                     if isinstance(n, ast.Return) and n.value is not None)
     straight = _straight(entry.body)
     reachable = _reachable(entry, functions)
-    if fam.name == "blackbox":
+    if fam.called is not None:
         statements = tuple(Statement(s.lineno, s.end_lineno, s.col_offset, False, (), False, False, False)
                            for s in straight)
         return Reading(True, True, statements, returns, (), _search(entry, reachable))
@@ -581,17 +583,18 @@ _ot_watch()
 '''
 
 
-def counter(name: str) -> str:
-    """Code appended to a black-box program: its entry function receives a callable that records the values f returns,
-    and writes their count, the first and the least when the call ends."""
+def counter(name: str, position: int) -> str:
+    """Code appended to a program that is given a function to call, as its argument at `position`: the entry function
+    receives a callable that records the values that function returns, and writes their count, the first and the
+    least when the call ends."""
     return f'''
 
 _ot_entry = globals()[{name!r}]
 
 
-def {name}(f, *args):
+def {name}(*args):
     import sys, json
-    values = []
+    values, f = [], args[{position}]
 
     def counted(x):
         y = f(x)
@@ -599,7 +602,7 @@ def {name}(f, *args):
         return y
 
     try:
-        return _ot_entry(counted, *args)
+        return _ot_entry(*args[:{position}], counted, *args[{position} + 1:])
     finally:
         sys.stderr.write("\\n{MARK}" + json.dumps({{"calls": len(values), "first": values[0] if values else None,
                                                   "best": min(values) if values else None}}) + "\\n")
@@ -663,20 +666,9 @@ def _trace(text: str) -> dict | None:
 
 
 def canonical(fam: Family, answer) -> str:
-    """An answer up to relabellings that leave the solution as it is: bin and machine numbers, the two sides of a cut,
-    the order of chosen indices."""
-    if fam.name in ("bin-packing", "makespan"):
-        groups = {}
-        for i, g in enumerate(answer):
-            groups.setdefault(json.dumps(g), []).append(i)
-        return json.dumps(sorted(groups.values()))
-    if fam.name == "max-cut":
-        ones = [i for i, s in enumerate(answer) if s == 1]
-        rest = [i for i, s in enumerate(answer) if s != 1]
-        return json.dumps(min(ones, rest))
-    if fam.name in ("knapsack", "p-median", "set-cover", "steiner-tree"):
-        return json.dumps(sorted(answer, key=json.dumps))
-    return json.dumps(answer)
+    """A valid answer up to the relabellings that leave the solution as it is, as the family says (Family.canonical:
+    bin and machine numbers, the two sides of a cut, the order of chosen indices, a tour's start and direction)."""
+    return json.dumps(answer if fam.canonical is None else fam.canonical(answer))
 
 
 def _usable(fam: Family, instance: dict, answer, anchors) -> tuple[float | None, float | None]:
@@ -797,12 +789,8 @@ def observe(fam: Family, reading: Reading, instance: dict, anchors, out: Outcome
 
 
 def count_calls(fam: Family, reading: Reading, instance: dict, anchors, out: Outcome) -> dict:
-    """The black box: the search worked on an instance when the point returned is strictly better than the first point
-    the program evaluated."""
-    import numpy as np
-
-    from evotaste.open_tasks.blackbox import _raw
-
+    """A family whose programs query a function: the search worked on an instance when the point returned is strictly
+    better than the first point the program evaluated."""
     t = out.trace
     if not t or "calls" not in t:
         return {"outcome": "unknown", "reason": "the calls of f were not recorded"}
@@ -811,10 +799,9 @@ def count_calls(fam: Family, reading: Reading, instance: dict, anchors, out: Out
             return _construction(fam, out, anchors)
         return {"outcome": "inert", "construction_value": out.value,
                 "construction_score": score(fam, out.value, *anchors), "method": "calls"}
-    v0 = t["first"] / instance["scale"]
+    v0 = fam.called(instance, t["first"])
     s0 = score(fam, v0, *anchors)
-    returned = _raw(instance["function"])(np.asarray(out.answer, float))
-    if t["calls"] >= 2 and returned < t["first"]:
+    if t["calls"] >= 2 and (out.value < v0 if fam.sense == "min" else out.value > v0):
         outcome = "improved"
     elif t["calls"] == 1 and not reading.search:
         return _construction(fam, out, anchors)
@@ -885,11 +872,12 @@ def measure(jobs: list[tuple[Family, dict, str, list[float] | None]]) -> list[di
         return pool().submit(run, fam, source, inst["instance"], inst["seed"], TIME_FACTOR * problem["time_limit_s"],
                              problem["memory_mb"])
 
+    candidates(fam.name for fam, _, _, _ in jobs)  # these are candidate programs: a blind family needs a receipt
     readings = [read(fam, program) for fam, _, program, _ in jobs]
     first = {}
     for j, ((fam, problem, program, _), reading) in enumerate(zip(jobs, readings)):
         if reading.parsed and reading.entry:
-            source = program + (counter(fam.function) if fam.name == "blackbox" else
+            source = program + (counter(fam.function, fam.functions[0]) if fam.called is not None else
                                 watcher(fam.function, [s.line for s in reading.statements], reading.returns))
             for i, inst in enumerate(problem["instances"]):
                 first[(j, i)] = submit(fam, problem, source, inst)
@@ -901,7 +889,7 @@ def measure(jobs: list[tuple[Family, dict, str, list[float] | None]]) -> list[di
         if out.status != "ok" or values is not None and out.value != values[i]:
             results[(j, i)] = {"outcome": "unknown", "reason": f"not reproduced ({out.status})"}
             continue
-        measured = (count_calls if fam.name == "blackbox" else observe)(fam, readings[j], inst["instance"],
+        measured = (count_calls if fam.called is not None else observe)(fam, readings[j], inst["instance"],
                                                                         anchors, out)
         if "surgery" not in measured:
             results[(j, i)] = measured

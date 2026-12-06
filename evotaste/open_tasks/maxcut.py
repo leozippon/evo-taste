@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import random
 
-from evotaste.open_tasks.core import Argument, Family, host_call, int_list
+from evotaste.open_tasks.core import Argument, Family, geometric_pairs, groups, host_call, int_list, relabelled
 
 REFERENCE_EFFORT = 8
 
@@ -28,17 +28,10 @@ def generate(p: dict, seed: int) -> dict:
         q = k / (n - 1)
         pairs = [(u, v) for u in range(n) for v in range(u + 1, n) if rng.random() < q]
     elif p["graph"] == "geometric":
-        r2 = k / (math.pi * (n - 1))
-        pts = [(rng.random(), rng.random()) for _ in range(n)]
-        pairs = [(u, v) for u in range(n) for v in range(u + 1, n)
-                 if (pts[u][0] - pts[v][0]) ** 2 + (pts[u][1] - pts[v][1]) ** 2 < r2]
+        pairs = geometric_pairs(n, k, rng)
     else:
         raise ValueError(f"unknown graph {p['graph']!r}")
-    label = list(range(n))
-    rng.shuffle(label)
-    edges = [sorted((label[u], label[v])) + [rng.randint(1, p["weight"])] for u, v in pairs]
-    rng.shuffle(edges)
-    return {"n": n, "edges": edges}
+    return {"n": n, "edges": relabelled(n, pairs, rng, p["weight"])}
 
 
 def describe(p: dict) -> str:
@@ -83,4 +76,4 @@ FAMILY = Family(
     example="`cut(4, [[0, 1, 3], [1, 2, 1], [2, 3, 2], [0, 2, 1]], 0)` could return `[0, 1, 0, 1]`: the edges "
             "[0, 1, 3], [1, 2, 1] and [2, 3, 2] join different sides, so the cut weighs 3 + 1 + 2 = 6.",
     sense="max", relative=True, epsilon=0.05, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=groups)

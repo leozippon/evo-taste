@@ -74,20 +74,20 @@ def build_problem(job: tuple) -> dict:
             "instances": instances, "anchors": anchors, "time_limit_s": TIME_LIMIT_S, "memory_mb": MEMORY_MB}
 
 
-def build(jobs: list[tuple], receipt=None):
+def build(jobs: list[tuple], seal=None):
     """The problems of the jobs, in order, each as soon as it and those before it are ready; WORKERS processes at a
-    time, all jobs queued at once (no process waits for a slow problem). `receipt`: a blind evaluation's, which
-    unseals the building processes too."""
+    time, all jobs queued at once (no process waits for a slow problem). `seal`: what the caller unsealed its own
+    process with (open_tasks.unseal), handed on to the building processes."""
     if os.environ.get("PYTHONHASHSEED") != "0" or sys.flags.hash_randomization:
         raise RuntimeError("building problems needs PYTHONHASHSEED=0 set before Python starts (source scripts/env.sh): "
                            "reference programs must run as programs do in the sandbox")
-    with builders(receipt) as pool:
+    with builders(seal) as pool:
         yield from pool.map(build_problem, jobs)
 
 
-def builders(receipt=None) -> concurrent.futures.ProcessPoolExecutor:
-    """WORKERS fresh processes for building problems; with a blind evaluation's receipt, unsealed like their parent."""
-    unsealed = {} if receipt is None else {"initializer": unseal, "initargs": (receipt,)}
+def builders(seal=None) -> concurrent.futures.ProcessPoolExecutor:
+    """WORKERS fresh processes for building problems; with a seal, unsealed like their parent."""
+    unsealed = {} if seal is None else {"initializer": unseal, "initargs": (seal,)}
     return concurrent.futures.ProcessPoolExecutor(WORKERS, mp_context=multiprocessing.get_context("spawn"), **unsealed)
 
 
@@ -99,12 +99,14 @@ def fixed_jobs(seed: int, names: list[str] | None = None) -> list[tuple]:
 
 
 def draw_setting(name: str, rng: random.Random) -> dict:
-    """A setting of a training family from its ranges, redrawn while it is one of the family's fixed settings."""
-    if name not in families("training"):
-        raise ValueError(f"{name} is not a training family; the stream draws from {families('training')} only")
-    fixed = family(name).settings.values()
+    """A setting of a family from its ranges (its module's `draw`), drawn again while it is one of the family's fixed
+    settings: the one place that keeps drawn settings off the fixed ones. The stream draws for training families
+    only (`stream_jobs`); the self-test also for the others that have ranges."""
+    mod, fixed = module(name), family(name).settings.values()
+    if not hasattr(mod, "draw"):
+        raise ValueError(f"{name} has no ranges to draw a setting from")
     while True:
-        params = module(name).draw(rng)
+        params = mod.draw(rng)
         if params not in fixed:
             return params
 

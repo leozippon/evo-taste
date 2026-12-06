@@ -15,7 +15,12 @@ from evotaste.open_tasks.core import host_call, program_text, trivial_value
 
 SETTING = {"makespan": "n19-m5", "max-cut": "gnp-n100-d6", "set-cover": "n100-s500-d5-c100",
            "bin-packing": "n90-100to700", "knapsack": "n250-d10-t50", "blackbox": "ellipsoid-d5-b2000",
-           "p-median": "uniform-n100-p5", "steiner-tree": "random-n150-m300-t30"}
+           "p-median": "uniform-n100-p5", "steiner-tree": "random-n150-m300-t30",
+           # the families of the second draw: a cheap fixed setting of each
+           "bandwidth": "geo-n150-d6", "facility-location": "m60-n120-f5k", "flow-shop": "n15-m10",
+           "generalised-assignment": "m5-n100", "graph-partition": "geo-n200-d8-k2", "independent-set":
+           "gnp-n300-d8", "job-shop": "n21-m12", "linear-ordering": "hidden-n60-l59", "max-sat":
+           "n150-m450-k2", "quadratic-assignment": "uniform-n20"}
 
 LPT = """
 def schedule(durations, machines, seed):
@@ -410,14 +415,25 @@ def references_and_census():
     return dict(zip(names, phases.measure(jobs)))
 
 
+# Standard programs that are more than a construction, and two constructions the instrument reads as improvement
+# because they rework an answer that is complete before the loop starts (docs/dev/OPEN_TASKS_NOTES.md, limitations)
+IMPROVING = {"blackbox": "a search by design", "generalised-assignment": "then moves single jobs to a cheaper agent",
+             "quadratic-assignment": "pairwise exchange from the identity is all it does",
+             "job-shop": "the best cheap schedule, then exchanges on a critical path"}
+MISREAD = {"facility-location": "greedy opening: every further facility lowers the cost of a complete answer",
+           "max-sat": "Johnson's algorithm sets the variables of a complete all-false assignment in turn"}
+
+
 @pytest.mark.parametrize("name", families())
 def test_reference_programs(references_and_census, name):
-    """The trivial and standard programs have no phase (the black box's standard program is a search by design), and
-    the strong program's phase is never read as absent, inert or harmful."""
+    """The trivial programs have no phase, nor have the standard programs that are a construction alone, and the
+    strong program's phase is never read as absent, inert or harmful."""
     r = {kind: references_and_census[(name, kind)] for kind in ("trivial", "standard", "strong")}
     assert (r["trivial"]["phase"], r["trivial"]["effect"]) == (False, None)
-    standard = (True, "working") if name == "blackbox" else (False, None)
-    assert (r["standard"]["phase"], r["standard"]["effect"]) == standard
+    if name in IMPROVING or name in MISREAD:
+        assert r["standard"]["phase"] and r["standard"]["effect"] in ("working", "unknown"), r["standard"]
+    else:
+        assert (r["standard"]["phase"], r["standard"]["effect"]) == (False, None)
     assert r["strong"]["phase"] and r["strong"]["effect"] in ("working", "nothing to gain", "unknown"), r["strong"]
 
 

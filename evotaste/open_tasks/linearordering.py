@@ -50,11 +50,10 @@ def reference(instance: dict, seed: int) -> float:
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting for the generated training stream: around the fixed settings and wider (never one of them)."""
-    while True:
-        p = {"n": rng.randint(50, 160), "high": 99, "low": rng.choice([99, rng.randint(30, 90)])}
-        if p not in SETTINGS.values():
-            return p
+    """A setting for the generated training stream: around the fixed settings and wider. It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    p = {"n": rng.randint(50, 160), "high": 99, "low": rng.choice([99, rng.randint(30, 90)])}
+    return p
 
 
 # Matrices without zeros: with seven entries in ten 0, best insertion scores 0.52 to 0.64 and the strong program 0.85 to

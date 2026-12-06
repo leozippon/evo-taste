@@ -48,13 +48,12 @@ def reference(instance: dict, seed: int) -> float:
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting for the generated training stream: around the fixed settings and wider (never one of them)."""
-    while True:
-        letters = rng.choice([4, 20])
-        n = rng.randint(8, 20 if letters == 4 else 30)
-        p = {"n": n, "length": rng.randint(max(200, 12 * n), 600), "letters": letters}
-        if p not in SETTINGS.values():
-            return p
+    """A setting for the generated training stream: around the fixed settings and wider. It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    letters = rng.choice([4, 20])
+    n = rng.randint(8, 20 if letters == 4 else 30)
+    p = {"n": n, "length": rng.randint(max(200, 12 * n), 600), "letters": letters}
+    return p
 
 
 # Strings at least 12 times as long as they are many; over 4 letters at most 20 of them, over 20 letters at most 30.

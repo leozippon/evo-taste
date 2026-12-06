@@ -14,7 +14,7 @@ from __future__ import annotations
 import collections
 import random
 
-from evotaste.open_tasks.core import Argument, Family, Invalid, int_list
+from evotaste.open_tasks.core import Argument, Family, Invalid, groups, int_list
 
 
 def value(instance: dict, answer) -> float:
@@ -113,4 +113,4 @@ FAMILY = Family(
     example="`pack([5, 7, 3, 2, 4], 10, 0)` could return `[0, 1, 0, 1, 2]`: bin 0 holds items 0 and 2 (sizes 5 + 3 = "
             "8), bin 1 holds items 1 and 3 (7 + 2 = 9) and bin 2 holds item 4, so 3 bins are used.",
     sense="min", relative=True, epsilon=0.015, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=groups)

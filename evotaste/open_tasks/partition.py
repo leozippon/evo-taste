@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import random
 
-from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, int_list
+from evotaste.open_tasks.core import Argument, Family, Invalid, geometric_pairs, groups, host_call, int_list, relabelled
 
 REFERENCE_EFFORT = 8
 IMBALANCE = 1.03  # a part's capacity, relative to an equal share
@@ -39,10 +39,7 @@ def generate(p: dict, seed: int) -> dict:
     rng = random.Random(seed)
     n, d = p["n"], p["degree"]
     if p["graph"] == "geometric":
-        r2 = d / (math.pi * (n - 1))
-        pts = [(rng.random(), rng.random()) for _ in range(n)]
-        pairs = [(u, v) for u in range(n) for v in range(u + 1, n)
-                 if (pts[u][0] - pts[v][0]) ** 2 + (pts[u][1] - pts[v][1]) ** 2 < r2]
+        pairs = geometric_pairs(n, d, rng)
     elif p["graph"] == "planted":
         group = [v % p["groups"] for v in range(n)]
         inside = d * p["inside"] / (n / p["groups"] - 1)  # expected edges per vertex inside its group: d * inside
@@ -51,11 +48,7 @@ def generate(p: dict, seed: int) -> dict:
                  if rng.random() < (inside if group[u] == group[v] else across)]
     else:
         raise ValueError(f"unknown graph {p['graph']!r}")
-    label = list(range(n))
-    rng.shuffle(label)
-    edges = [sorted((label[u], label[v])) + [rng.randint(1, p["weight"])] for u, v in pairs]
-    rng.shuffle(edges)
-    return {"n": n, "edges": edges, "k": p["k"], "capacity": capacity(n, p["k"])}
+    return {"n": n, "edges": relabelled(n, pairs, rng, p["weight"]), "k": p["k"], "capacity": capacity(n, p["k"])}
 
 
 def describe(p: dict) -> str:
@@ -96,22 +89,20 @@ SETTINGS = {
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting for the training stream from the family's ranges (sizes around the fixed settings' and wider), never
-    one of the fixed settings."""
-    while True:
-        weight = rng.choice([1, 10])
-        if rng.random() < 0.6:
-            n = rng.randrange(150, 501, 10)
-            p = {"graph": "geometric", "n": n, "degree": rng.choice([8, 10, 12] if n <= 350 else [10, 12]),
-                 "k": rng.choice([2, 4, 8] if n <= 350 else [4, 8]), "weight": weight}
-        else:
-            k = rng.choice([4, 8])
-            groups = k * rng.choice([1, 2])
-            n = rng.randrange(200, 501, 10)
-            p = {"graph": "planted", "n": n - n % groups, "degree": rng.choice([8, 10]), "k": k, "groups": groups,
-                 "inside": 0.6, "weight": weight}
-        if p not in SETTINGS.values():
-            return p
+    """A setting for the training stream from the family's ranges (sizes around the fixed settings' and wider). It
+    may be one of the fixed settings: problems.draw_setting draws again then."""
+    weight = rng.choice([1, 10])
+    if rng.random() < 0.6:
+        n = rng.randrange(150, 501, 10)
+        p = {"graph": "geometric", "n": n, "degree": rng.choice([8, 10, 12] if n <= 350 else [10, 12]),
+             "k": rng.choice([2, 4, 8] if n <= 350 else [4, 8]), "weight": weight}
+    else:
+        k = rng.choice([4, 8])
+        groups = k * rng.choice([1, 2])
+        n = rng.randrange(200, 501, 10)
+        p = {"graph": "planted", "n": n - n % groups, "degree": rng.choice([8, 10]), "k": k, "groups": groups,
+             "inside": 0.6, "weight": weight}
+    return p
 
 
 FAMILY = Family(
@@ -132,4 +123,4 @@ FAMILY = Family(
             "parts 0 and 1 hold two vertices each, and the edges [0, 1, 3] and [2, 3, 2] join different parts, so the "
             "cut is 3 + 2 = 5.",
     sense="min", relative=True, epsilon=0.24, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=groups)

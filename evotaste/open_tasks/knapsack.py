@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import random
 
-from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, index_set
+from evotaste.open_tasks.core import Argument, Family, Invalid, chosen, host_call, index_set
 
 REFERENCE_EFFORT = 8
 
@@ -75,4 +75,4 @@ FAMILY = Family(
     example="`choose([10, 7, 8], [[3, 5], [4, 1], [2, 4]], [6, 6], 0)` could return `[1, 2]`: items 1 and 2 weigh 4 + "
             "2 = 6 in dimension 0 and 1 + 4 = 5 in dimension 1, within the capacities, and are worth 7 + 8 = 15.",
     sense="max", relative=True, epsilon=0.015, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=chosen)

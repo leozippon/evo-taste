@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import random
 
-from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, index_set
+from evotaste.open_tasks.core import Argument, Family, Invalid, chosen, host_call, index_set
 
 REFERENCE_EFFORT = 8
 
@@ -101,4 +101,4 @@ FAMILY = Family(
     example="`cover(4, [[0, 1], [1, 2, 3], [0, 3], [2]], [3, 4, 2, 1], 0)` could return `[0, 1]`: sets 0 and 1 "
             "together contain the elements 0, 1, 2 and 3, at a cost of 3 + 4 = 7.",
     sense="min", relative=True, epsilon=0.01, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=chosen)

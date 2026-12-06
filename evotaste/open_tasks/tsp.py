@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import random
 
-from evotaste.open_tasks.core import Argument, Family, host_call, index_set
+from evotaste.open_tasks.core import Argument, Family, clustered_point, host_call, index_set
 
 REFERENCE_EFFORT = 8
 SIDE = 10000
@@ -23,6 +23,13 @@ def value(instance: dict, answer) -> float:
     return sum(math.dist(points[a], points[b]) for a, b in zip(order, order[1:] + order[:1]))
 
 
+def canonical(answer: list) -> list:
+    """A tour up to where it starts and which way round it goes."""
+    k = answer.index(min(answer))
+    tour = answer[k:] + answer[:k]
+    return tour if len(tour) < 3 or tour[1] < tour[-1] else [tour[0], *reversed(tour[1:])]
+
+
 def generate(p: dict, seed: int) -> dict:
     rng = random.Random(seed)
     n = p["n"]
@@ -30,11 +37,7 @@ def generate(p: dict, seed: int) -> dict:
         points = [[rng.randrange(SIDE), rng.randrange(SIDE)] for _ in range(n)]
     elif p["kind"] == "clustered":
         centres = [(rng.uniform(0, SIDE), rng.uniform(0, SIDE)) for _ in range(p["clusters"])]
-        points = []
-        for _ in range(n):
-            cx, cy = rng.choice(centres)
-            points.append([min(SIDE - 1, max(0, round(rng.gauss(cx, p["spread"])))),
-                           min(SIDE - 1, max(0, round(rng.gauss(cy, p["spread"]))))])
+        points = [clustered_point(centres, p["spread"], SIDE, rng) for _ in range(n)]
     else:
         raise ValueError(f"unknown kind {p['kind']!r}")
     rng.shuffle(points)
@@ -72,16 +75,14 @@ SETTINGS = {
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting from the family's ranges (sizes around the fixed settings' and wider), never one of the fixed
-    settings."""
-    while True:
-        n = rng.randrange(150, 651, 10)
-        if rng.random() < 0.5:
-            p = {"n": n, "kind": "uniform"}
-        else:
-            p = {"n": n, "kind": "clustered", "clusters": rng.randint(4, 12), "spread": rng.choice([500, 600, 800])}
-        if p not in SETTINGS.values():
-            return p
+    """A setting from the family's ranges (sizes around the fixed settings' and wider). It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    n = rng.randrange(150, 651, 10)
+    if rng.random() < 0.5:
+        p = {"n": n, "kind": "uniform"}
+    else:
+        p = {"n": n, "kind": "clustered", "clusters": rng.randint(4, 12), "spread": rng.choice([500, 600, 800])}
+    return p
 
 
 FAMILY = Family(
@@ -98,4 +99,4 @@ FAMILY = Family(
             "(0, 0), (3, 0), (1, 2), (3, 4), (0, 4) and back to (0, 0), of length 3 + about 2.828 + about 2.828 + 3 "
             "+ 4, about 15.66.",
     sense="min", relative=True, epsilon=0.012, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=canonical)

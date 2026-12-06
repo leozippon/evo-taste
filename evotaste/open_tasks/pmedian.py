@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 import random
 
-from evotaste.open_tasks.core import Argument, Family, host_call, index_set
+from evotaste.open_tasks.core import Argument, Family, chosen, clustered_point, host_call, index_set
 
 REFERENCE_EFFORT = 8
 SIDE = 10000
@@ -31,9 +31,7 @@ def generate(p: dict, seed: int) -> dict:
         if i < p["uniform"] * n:
             points.append([rng.randrange(SIDE), rng.randrange(SIDE)])
         else:
-            cx, cy = rng.choice(centres)
-            points.append([min(SIDE - 1, max(0, round(rng.gauss(cx, p["spread"])))),
-                           min(SIDE - 1, max(0, round(rng.gauss(cy, p["spread"]))))])
+            points.append(clustered_point(centres, p["spread"], SIDE, rng))
     rng.shuffle(points)
     return {"points": points, "p": p["p"]}
 
@@ -93,4 +91,4 @@ FAMILY = Family(
             "centre 0 (distances 0 and 1) and points 2 and 3 to centre 2 (distances 0 and about 1.414), so the cost is "
             "about 2.414.",
     sense="min", relative=True, epsilon=0.03, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=chosen)

@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import random
 
-from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, index_set
+from evotaste.open_tasks.core import Argument, Family, Invalid, chosen, host_call, index_set, relabelled
 
 REFERENCE_EFFORT = 8
 
@@ -91,12 +91,8 @@ def vertices(p: dict) -> int:
 
 def generate(p: dict, seed: int) -> dict:
     rng = random.Random(seed)
-    pairs = _pairs(p, rng)
     n = vertices(p)
-    label = list(range(n))
-    rng.shuffle(label)
-    edges = [sorted((label[u], label[v])) + [w] for u, v, w in pairs]
-    rng.shuffle(edges)
+    edges = relabelled(n, _pairs(p, rng), rng)
     return {"n": n, "edges": edges, "terminals": sorted(rng.sample(range(n), p["terminals"]))}
 
 
@@ -163,4 +159,4 @@ FAMILY = Family(
             "`[2, 4, 1]`: the edges [0, 3, 1], [1, 3, 1] and [1, 2, 2] join terminals 0 and 2 through vertices 3 and "
             "1, with total weight 1 + 1 + 2 = 4.",
     sense="min", relative=True, epsilon=0.001, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=chosen)

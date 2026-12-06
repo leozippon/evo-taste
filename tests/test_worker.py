@@ -32,7 +32,7 @@ def workdir(tmp_path, monkeypatch, base_model):
     monkeypatch.setattr(worker, "Run", engine_fakes.FakeRun)
     monkeypatch.setattr(worker, "revision", lambda name: "rev")
     monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2))
-    monkeypatch.setattr(problems, "build", lambda jobs: (engine_fakes.stub_problem(j[0], j[1]) for j in jobs))
+    monkeypatch.setattr(problems, "build", lambda jobs, **how: (engine_fakes.stub_problem(j[0], j[1]) for j in jobs))
     monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
     served = []
 
@@ -63,7 +63,7 @@ def test_prepare_freezes_the_config_builds_the_problems_and_probes_the_base_mode
 
     # again: nothing is built or generated twice, and what the run was prepared with stays
     files = {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()}
-    monkeypatch.setattr(problems, "build", lambda jobs: pytest.fail("built again"))
+    monkeypatch.setattr(problems, "build", lambda jobs, **how: pytest.fail("built again"))
     worker.prepare(tmp_path / "r.yaml", {})
     assert served == ["r"] and files == {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()}
     (tmp_path / "r.yaml").write_text(yaml.safe_dump({**CONFIG, "seed": 4}))
@@ -78,8 +78,8 @@ def test_prepare_freezes_the_config_builds_the_problems_and_probes_the_base_mode
 def test_an_interrupted_prepare_continues_and_a_worker_waits_for_it(workdir, monkeypatch):
     tmp_path, served = workdir
     built = []
-    monkeypatch.setattr(problems, "build", lambda jobs: (built.append(j[0]) or engine_fakes.stub_problem(j[0], j[1])
-                                                         for j in jobs))
+    monkeypatch.setattr(problems, "build", lambda jobs, **how: (
+        built.append(j[0]) or engine_fakes.stub_problem(j[0], j[1]) for j in jobs))
     real_write, written = problems.write_jsonl_gz, []
 
     def killed_after_the_first_step(path, records):
@@ -264,7 +264,7 @@ def test_the_self_test_checks_a_run_s_own_problems(trained_run, capsys):
     out = capsys.readouterr().out
     lines = out.splitlines()
     assert [line.split()[0] for line in lines[1:5]] == ["bin-packing/n90-100to700", "blackbox/ellipsoid-d5-b2000",
-                                                        "bin-packing/train-0-0", "makespan/train-0-1"]
+                                                        "bin-packing/train-0-1", "makespan/train-0-6"]
     assert "4 problems" in lines[-1] and e.value.code == (1 if "FAIL" in out else 0)
     for line in lines[1:5]:  # the trivial program is the scale's anchor, the invalid one scores nothing
         assert line.split()[1] == "0.300" and line.split()[4] == "0.000"

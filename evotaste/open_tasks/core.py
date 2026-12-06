@@ -64,9 +64,20 @@ class Family:
     prepare: str = ""  # harness code run before the call: `args` (the arguments) and `hidden` are in scope
     hidden: tuple[str, ...] = field(default=())  # instance keys that only the harness's `prepare` may see
     provided: tuple[str, ...] = field(default=())  # arguments that `prepare` puts into `args` (not instance keys)
+    # What the instruments that read method need to know about the family's answers (evotaste/method/phases.py):
+    # a valid answer up to the relabellings that leave the solution as it is (None: every answer is its own solution)
+    canonical: Callable[[object], object] | None = None
+    # for a family whose function argument a program queries to search (the black box): the objective value of an
+    # answer at which a call of that function returned y, given the instance
+    called: Callable[[dict, float], float] | None = None
 
     def args(self, instance: dict) -> list:
         return [instance[a.name] for a in self.arguments if a.name not in self.provided]
+
+    @property
+    def functions(self) -> tuple[int, ...]:
+        """The positions of the arguments that are functions (their type is written `Callable[...]`)."""
+        return tuple(i for i, a in enumerate(self.arguments) if a.type.startswith("Callable"))
 
     def payload(self, instance: dict) -> dict:
         """What the sandbox harness receives: the arguments and, for `prepare`, the hidden keys."""
@@ -82,13 +93,18 @@ def kind_of(x) -> str:
             type(None): "None"}.get(type(x), type(x).__name__)
 
 
-def int_list(answer, what: str, length: int | None = None, lo: int | None = None, hi: int | None = None) -> list[int]:
-    """`answer` as a list of ints (never bools or floats) within lo..hi, of the given length."""
+def list_of(answer, what: str, length: int | None = None) -> list:
+    """`answer` as a list, of the given length; what its entries must be is the caller's to check."""
     if type(answer) is not list:
         raise Invalid(f"{what} must be a list, not {kind_of(answer)}")
     if length is not None and len(answer) != length:
         raise Invalid(f"{what} has {len(answer)} entries, not {length}")
-    for i, x in enumerate(answer):
+    return answer
+
+
+def int_list(answer, what: str, length: int | None = None, lo: int | None = None, hi: int | None = None) -> list[int]:
+    """`answer` as a list of ints (never bools or floats) within lo..hi, of the given length."""
+    for i, x in enumerate(list_of(answer, what, length)):
         if type(x) is not int:
             raise Invalid(f"{what}[{i}] is {kind_of(x)}, not an int")
         if (lo is not None and x < lo) or (hi is not None and x > hi):
@@ -106,12 +122,8 @@ def index_set(answer, what: str, n: int, size: int | None = None) -> list[int]:
 
 def float_list(answer, what: str, length: int, lo: float, hi: float) -> list[float]:
     """`answer` as a list of finite numbers (ints or floats, never bools) within [lo, hi]."""
-    if type(answer) is not list:
-        raise Invalid(f"{what} must be a list, not {kind_of(answer)}")
-    if len(answer) != length:
-        raise Invalid(f"{what} has {len(answer)} entries, not {length}")
     out = []
-    for i, x in enumerate(answer):
+    for i, x in enumerate(list_of(answer, what, length)):
         if type(x) not in (int, float):
             raise Invalid(f"{what}[{i}] is {kind_of(x)}, not a number")
         if not lo <= x <= hi:  # exact for an int of any size; false for NaN and infinities
@@ -130,6 +142,56 @@ def plain(answer):
             return o.tolist()
         raise TypeError(f"{type(o).__name__} is not a list, number or string")
     return json.loads(json.dumps(answer, default=convert))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Pieces of generators that several families share. Each draws from `rng` exactly as the families' own code did, so
+# that the instances of a seed stay what they were.
+
+
+def geometric_pairs(n: int, degree: float, rng) -> list[tuple[int, int]]:
+    """The edges (u, v), u < v, of a random geometric graph: n points uniform in the unit square, two of them joined
+    when closer than the radius that gives the expected degree."""
+    r2 = degree / (math.pi * (n - 1))
+    pts = [(rng.random(), rng.random()) for _ in range(n)]
+    return [(u, v) for u in range(n) for v in range(u + 1, n)
+            if (pts[u][0] - pts[v][0]) ** 2 + (pts[u][1] - pts[v][1]) ** 2 < r2]
+
+
+def relabelled(n: int, pairs, rng, weight: int = 0) -> list[list[int]]:
+    """The edge list of an instance from a graph built on vertices 0..n-1: the vertices are renumbered at random, each
+    edge (u, v, ...) becomes [u, v, ...] with u < v, with a weight drawn from 1..weight appended if `weight` is given,
+    and the edges are put in random order."""
+    label = list(range(n))
+    rng.shuffle(label)
+    edges = [sorted((label[u], label[v])) + list(rest) + ([rng.randint(1, weight)] if weight else [])
+             for u, v, *rest in pairs]
+    rng.shuffle(edges)
+    return edges
+
+
+def clustered_point(centres: list, spread: float, side: int, rng) -> list[int]:
+    """A point of the grid 0..side-1 squared, normally distributed around one of the centres."""
+    cx, cy = rng.choice(centres)
+    return [min(side - 1, max(0, round(rng.gauss(cx, spread)))), min(side - 1, max(0, round(rng.gauss(cy, spread))))]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Answers up to relabelling (Family.canonical)
+
+
+def groups(answer: list) -> list:
+    """A labelling up to the names of its labels (bins, machines, colours, parts, the two sides of a cut): the groups
+    of positions that share a label."""
+    out: dict = {}
+    for i, label in enumerate(answer):
+        out.setdefault(json.dumps(label), []).append(i)
+    return sorted(out.values())
+
+
+def chosen(answer: list) -> list:
+    """A set written as a list, in one order."""
+    return sorted(answer, key=json.dumps)
 
 
 # ---------------------------------------------------------------------------------------------------------------

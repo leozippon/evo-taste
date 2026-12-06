@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import random
 
-from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, index_set
+from evotaste.open_tasks.core import Argument, Family, Invalid, chosen, host_call, index_set
 
 REFERENCE_EFFORT = 8
 
@@ -64,13 +64,12 @@ def reference(instance: dict, seed: int) -> float:
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting for the generated training stream: around the fixed settings and wider (never one of them)."""
-    while True:
-        graph = rng.choice(["gnp", "geometric"])
-        p = {"graph": graph, "n": rng.randint(300, 800),
-             "degree": rng.randint(5, 12) if graph == "gnp" else rng.randint(10, 18), "weight": rng.choice([10, 100])}
-        if p not in SETTINGS.values():
-            return p
+    """A setting for the generated training stream: around the fixed settings and wider. It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    graph = rng.choice(["gnp", "geometric"])
+    p = {"graph": graph, "n": rng.randint(300, 800),
+         "degree": rng.randint(5, 12) if graph == "gnp" else rng.randint(10, 18), "weight": rng.choice([10, 100])}
+    return p
 
 
 # 300 vertices and more: on graphs of 150 to 260 vertices the greedy rule's score varies from 0.48 to 0.77 between
@@ -103,4 +102,4 @@ FAMILY = Family(
     example="`select(4, [[0, 1], [1, 2], [2, 3], [0, 3]], [5, 2, 4, 3], 0)` could return `[1, 3]`: vertices 1 and 3 "
             "are not joined, and their total weight is 2 + 3 = 5.",
     sense="max", relative=True, epsilon=0.0125, settings=SETTINGS, describe=describe, generate=generate, value=value,
-    reference=reference)
+    reference=reference, canonical=chosen)

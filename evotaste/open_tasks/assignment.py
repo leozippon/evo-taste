@@ -88,12 +88,10 @@ SETTINGS = {
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting for the training stream from the family's ranges (sizes around the fixed settings' and wider), never
-    one of the fixed settings."""
-    while True:
-        p = {"agents": rng.randint(4, 24), "jobs": rng.randrange(60, 201, 10)}
-        if p not in SETTINGS.values():
-            return p
+    """A setting for the training stream from the family's ranges (sizes around the fixed settings' and wider). It
+    may be one of the fixed settings: problems.draw_setting draws again then."""
+    p = {"agents": rng.randint(4, 24), "jobs": rng.randrange(60, 201, 10)}
+    return p
 
 
 FAMILY = Family(

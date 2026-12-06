@@ -32,8 +32,8 @@ import re
 import textwrap
 from dataclasses import dataclass
 
-from evotaste.open_tasks import family
-from evotaste.open_tasks.core import Family, Invalid, score
+from evotaste.open_tasks import candidates, family
+from evotaste.open_tasks.core import KINDS, Family, Invalid, program_text, score
 from evotaste.sandbox import pool, run_python
 
 # What a score means. Bump it with every change that can alter the score of a program or the problems built from a
@@ -289,8 +289,7 @@ def introspection(fam: Family, program: str | None) -> list[str]:
         return []
     entry = next((n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
                   and n.name == fam.function), None)
-    passed = [i for i, a in enumerate(fam.arguments) if a.type.startswith("Callable")]
-    functions = {entry.args.args[i].arg for i in passed if i < len(entry.args.args)} if entry else set()
+    functions = {entry.args.args[i].arg for i in fam.functions if i < len(entry.args.args)} if entry else set()
     found = set()
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
@@ -317,7 +316,20 @@ def introspection(fam: Family, program: str | None) -> list[str]:
 def evaluate(jobs: list[tuple[Family, dict, str | None]]) -> list[dict]:
     """Per job (family, problem, program or None), the attempt's scores (`assemble`), all jobs' sandbox runs through
     the process's sandbox pool. A problem is a dict with `instances` (each with its `seed`), `anchors` ([t, r] per
-    instance) and its limits (`time_limit_s`, `memory_mb`). Raises Undecided if a run stays undecided."""
+    instance) and its limits (`time_limit_s`, `memory_mb`). Raises Undecided if a run stays undecided. The programs
+    are candidates: a blind family's are refused unless the process holds a blind evaluation's receipt."""
+    candidates(fam.name for fam, _, _ in jobs)
+    return _evaluate(jobs)
+
+
+def references(pairs: list[tuple[Family, dict]]) -> list[dict[str, dict]]:
+    """Per (family, problem), the assessed attempt of each of the family's own reference programs (core.KINDS), scored
+    as attempts are. It runs nothing else, so it needs no receipt for a blind family."""
+    assessed = iter(_evaluate([(fam, problem, program_text(fam, kind)) for fam, problem in pairs for kind in KINDS]))
+    return [{kind: next(assessed) for kind in KINDS} for _ in pairs]
+
+
+def _evaluate(jobs: list[tuple[Family, dict, str | None]]) -> list[dict]:
     futures = {}
     for j, (fam, problem, program) in enumerate(jobs):
         if program is None:

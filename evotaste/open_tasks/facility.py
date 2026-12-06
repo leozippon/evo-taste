@@ -67,13 +67,11 @@ SETTINGS = {
 
 
 def draw(rng: random.Random) -> dict:
-    """A setting from the family's ranges (sizes around the fixed settings' and wider), never one of the fixed
-    settings."""
-    while True:
-        f, m = rng.randrange(4000, 10001, 1000), rng.randrange(50, 161, 10)
-        p = {"facilities": m, "customers": rng.randrange(100, min(260, 2 * m) + 1, 10), "opening": [f // 2, f * 3 // 2]}
-        if p not in SETTINGS.values():
-            return p
+    """A setting from the family's ranges (sizes around the fixed settings' and wider). It may be one of the fixed
+    settings: problems.draw_setting draws again then."""
+    f, m = rng.randrange(4000, 10001, 1000), rng.randrange(50, 161, 10)
+    p = {"facilities": m, "customers": rng.randrange(100, min(260, 2 * m) + 1, 10), "opening": [f // 2, f * 3 // 2]}
+    return p
 
 
 FAMILY = Family(

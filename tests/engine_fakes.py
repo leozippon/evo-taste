@@ -235,7 +235,8 @@ def real_run_dir(tmp_path: Path, cards: int = 1) -> Path:
     fixed = [problems.build_problem((f"{name}/{setting}", name, setting, family(name).settings[setting], "test",
                                      ("test", name)))
              for name, setting in (("bin-packing", "n90-100to700"), ("blackbox", "ellipsoid-d5-b2000"))]
-    stream = [[problems.build_problem(job) for job in problems.stream_jobs(0, 0, 2)]]  # bin-packing and makespan
+    planted = [job for job in problems.stream_jobs(0, 0, 12) if job[1] in ("bin-packing", "makespan")]
+    stream = [[problems.build_problem(job) for job in planted]]  # of the step's twelve, one of each family
     return write_run(tmp_path, {
         "name": "real", "profile": {**TINY_PROFILE, "cards": cards},
         "training": {"steps": 1, "problems": 2, "rollouts": 4, "max_tokens": 12, "lr": 1e-3,

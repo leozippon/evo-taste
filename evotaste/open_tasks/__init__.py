@@ -5,15 +5,20 @@ hidden instances and scored by the quality of what it returns (docs/design/open-
     family(name)          a registered family (core.Family); a blind family is refused (Blind)
     module(name)          its module (a training family's also has `draw`, a setting from its ranges)
     families(role=None)   the registered families of a role, or of training and selection together
-    unseal(receipt)       the one exception: lets the process of a blind evaluation reach the blind families
+    unseal(seal)          lets this process reach the blind families: with a blind evaluation's receipt for
+                          everything, with REFERENCES for their own reference programs only
+    candidates(names)     refuses to run a candidate program on a blind family without such a receipt
 
 Every family's role comes from three committed draw files, each made by a seeded draw before the code of its families
 existed and never edited; `roles` composes them and refuses to answer unless each file records exactly its draw.
 Training families feed the training stream and the fixed problems, selection families the fixed problems only. Nothing
 is generated, built, loaded or scored for a blind family: every entry point reaches a family through `family`,
-`module` or `families`, which refuse one. The blind evaluation of a harvest (evotaste.harvest) is the exception: once
-its guard has found the committed manifest in order and written the opening to the ledger, it unseals its own process
-with the receipt.
+`module` or `families`, which refuse one. There are two exceptions, each a seal a process takes off for itself.
+The blind evaluation of a harvest (evotaste.harvest): once its guard has found the committed manifest in order and
+written the opening to the ledger, it unseals its own process with the receipt, and so do the instruments that later
+read that evaluation's attempts. And the self-test (open_tasks.selftest --blind), which unseals with REFERENCES: it
+may build a blind family's problems and run the family's own reference programs on them (harness.references), and
+everything that runs a candidate program (harness.evaluate, the phase instrument) still refuses it.
 
 A family is one module exposing FAMILY, with its reference programs under programs/<module>/; MODULES registers it.
 """
@@ -34,8 +39,19 @@ CONFIGS = Path(__file__).resolve().parents[2] / "configs"
 SPLIT_FILE = CONFIGS / "open-tasks-split.yaml"  # twelve families: four held back (blind), eight open
 ROLES_FILE = CONFIGS / "open-tasks-roles.yaml"  # the eight open ones: three selection, five training
 ROLES_2_FILE = CONFIGS / "open-tasks-roles-2.yaml"  # twelve further ones: two blind, three selection, seven training
-MODULES = {"bin-packing": "binpacking", "blackbox": "blackbox", "knapsack": "knapsack", "makespan": "makespan",
-           "max-cut": "maxcut", "p-median": "pmedian", "set-cover": "setcover", "steiner-tree": "steiner"}
+MODULES = {  # every family of the three draws, by role
+    # training
+    "bandwidth": "bandwidth", "bin-packing": "binpacking", "flow-shop": "flowshop",
+    "generalised-assignment": "assignment", "graph-partition": "partition", "independent-set": "independentset",
+    "makespan": "makespan", "max-sat": "maxsat", "p-median": "pmedian", "quadratic-assignment": "qap",
+    "set-cover": "setcover", "steiner-tree": "steiner",
+    # selection
+    "blackbox": "blackbox", "facility-location": "facility", "job-shop": "jobshop", "knapsack": "knapsack",
+    "linear-ordering": "linearordering", "max-cut": "maxcut",
+    # blind
+    "closest-string": "closeststring", "colouring": "colouring", "cvrp": "cvrp", "strip-packing": "strippacking",
+    "tsp": "tsp", "weighted-tardiness": "tardiness",
+}
 
 
 class Blind(Exception):
@@ -48,16 +64,29 @@ class Receipt:
     line: str
 
 
-_UNSEALED: Receipt | None = None
+REFERENCES = "references"  # the self-test's seal: a blind family's code and its own reference programs, no candidate
+_UNSEALED: Receipt | str | None = None
 
 
-def unseal(receipt: Receipt) -> None:
-    """Let this process reach the registered blind families. Called by the blind evaluation alone, with the receipt
-    of its guard, in its own process and in the processes that build its problems."""
+def unseal(seal) -> None:
+    """Let this process reach the registered blind families, in its own process and, handed on, in the processes that
+    build problems for it. With a blind evaluation's receipt (harvest.blind_guard, harvest.blind_receipt) candidate
+    programs may be run on them; with REFERENCES only the families' own reference programs (`candidates`)."""
     global _UNSEALED
-    if not isinstance(receipt, Receipt) or not receipt.line.strip():
-        raise Blind("the blind families open only with the receipt of harvest.blind_guard")
-    _UNSEALED = receipt
+    if seal != REFERENCES and not (isinstance(seal, Receipt) and seal.line.strip()):
+        raise Blind("the blind families open only with a blind evaluation's receipt, or for their own reference "
+                    "programs")
+    if not isinstance(_UNSEALED, Receipt):  # a receipt is not traded for less
+        _UNSEALED = seal
+
+
+def candidates(names) -> None:
+    """Refuse to run a candidate program (anything but a family's own reference programs) on a blind family unless
+    this process holds a blind evaluation's receipt."""
+    blind = sorted({n for n in names if roles().get(n) == "blind"})
+    if blind and not isinstance(_UNSEALED, Receipt):
+        raise Blind(f"{', '.join(blind)}: no candidate program runs on a blind family without a blind evaluation's "
+                    "receipt")
 
 
 def _sample(key: str, seed: int, names, k: int) -> list[str]:

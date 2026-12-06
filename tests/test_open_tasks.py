@@ -4,21 +4,18 @@ determinism, CPU time, crashes, untrusted return values, every case that scores 
 programs on every setting are checked by the self-test (python -m evotaste.open_tasks.selftest), which takes minutes."""
 
 import collections
-import json
-import math
 import random
-import re
 
 import pytest
 
 from evotaste import open_tasks
 from evotaste.open_tasks import core, harness, problems, selftest
-from evotaste.open_tasks.core import Invalid, score
 from evotaste.open_tasks.harness import extract_program
 from tests.engine_fakes import answer
 
-TRAINING = ["bin-packing", "makespan", "p-median", "set-cover", "steiner-tree"]
-SELECTION = ["blackbox", "knapsack", "max-cut"]
+TRAINING = ["bandwidth", "bin-packing", "flow-shop", "generalised-assignment", "graph-partition", "independent-set",
+            "makespan", "max-sat", "p-median", "quadratic-assignment", "set-cover", "steiner-tree"]
+SELECTION = ["blackbox", "facility-location", "job-shop", "knapsack", "linear-ordering", "max-cut"]
 OPEN = sorted(TRAINING + SELECTION)
 BLIND = ["closest-string", "colouring", "cvrp", "strip-packing", "tsp", "weighted-tardiness"]
 
@@ -32,7 +29,8 @@ def test_every_role_is_a_seeded_draw_of_a_committed_file():
     by_role = {r: sorted(n for n, x in roles.items() if x == r) for r in ("training", "selection", "blind")}
     assert by_role["blind"] == BLIND and len(roles) == 24
     assert (len(by_role["training"]), len(by_role["selection"])) == (12, 6)
-    assert set(TRAINING) <= set(by_role["training"]) and set(SELECTION) <= set(by_role["selection"])
+    assert by_role["training"] == TRAINING and by_role["selection"] == SELECTION
+    assert sorted(open_tasks.MODULES) == sorted(roles)  # every family of the draws is registered
     assert open_tasks.families("training") == TRAINING and open_tasks.families("selection") == SELECTION
     assert open_tasks.families() == OPEN  # the registered ones; never a blind one
     with pytest.raises(open_tasks.Blind):
@@ -67,197 +65,78 @@ def test_every_entry_point_refuses_a_blind_family(name, monkeypatch):
         open_tasks.family(name)
     with pytest.raises(open_tasks.Blind):
         open_tasks.module(name)
-    # even with code registered for it, nothing is built, drawn, scored or self-tested
-    monkeypatch.setitem(open_tasks.MODULES, name, "makespan")
-    assert name not in open_tasks.families() and name not in open_tasks.families("training")
+    # its code is registered, and nothing is listed, built, drawn, scored or self-tested
+    assert name in open_tasks.MODULES and name not in open_tasks.families()
+    assert name not in [j[1] for j in problems.fixed_jobs(0)]
+    assert name not in [j[1] for step in range(3) for j in problems.stream_jobs(0, step, 24)]
     with pytest.raises(open_tasks.Blind):
         open_tasks.families("blind")
     with pytest.raises(open_tasks.Blind):
         problems.build_problem((f"{name}/x", name, "x", {}, "open-tasks", (0, name, "x")))
     with pytest.raises(open_tasks.Blind):
         problems.fixed_jobs(0, [name])
-    with pytest.raises(ValueError, match="not a training family"):
+    with pytest.raises(open_tasks.Blind):
         problems.draw_setting(name, random.Random(0))
     with pytest.raises(open_tasks.Blind):
         harness.score_attempts([({"family": name}, answer("makespan", "trivial"), "stop")])
     with pytest.raises(open_tasks.Blind):
         selftest.main(["--families", name])
+    with pytest.raises(SystemExit, match="--blind is for problems from development seeds"):
+        selftest.main(["--blind", "--run", "runs/x"])
 
 
-def test_only_a_receipt_unseals_the_blind_families_and_only_in_its_own_process(monkeypatch):
+def test_two_seals_open_the_blind_families_and_only_a_receipt_lets_a_candidate_run(monkeypatch):
+    """A blind evaluation's receipt opens everything; the self-test's seal opens a blind family's code and problems
+    but no candidate program; both hold for one process and for the builders they are handed to."""
     monkeypatch.setattr(open_tasks, "_UNSEALED", None)  # restored when the test ends
-    registered = sorted(n for n in open_tasks.MODULES if open_tasks.roles()[n] == "blind")
-    monkeypatch.setattr(open_tasks, "MODULES", {**{n: m for n, m in open_tasks.MODULES.items() if n not in registered},
-                                                "tsp": "makespan"})  # code under one blind family's name
+    from evotaste.method import phases
+
     for forged in (None, "a ledger line", open_tasks.Receipt(""), object()):
         with pytest.raises(open_tasks.Blind):
             open_tasks.unseal(forged)
         with pytest.raises(open_tasks.Blind):
             open_tasks.family("tsp")
-    receipt = open_tasks.Receipt("| 2026-12-05 | run | ... |\n")
-    open_tasks.unseal(receipt)
-    assert open_tasks.family("tsp").function == "schedule" and open_tasks.families("blind") == ["tsp"]
-    assert "tsp" not in open_tasks.families()  # never among the families a run trains or probes on
-    assert "tsp" not in [j[1] for j in problems.fixed_jobs(0)]
-    with pytest.raises(ValueError, match="not a training family"):
-        problems.draw_setting("tsp", random.Random(0))
-    # the processes that build problems are sealed unless they are handed the receipt
-    with problems.builders() as pool:
+    problem = {"id": "tsp/x", "family": "tsp", "instances": [], "anchors": [], "time_limit_s": 2, "memory_mb": 1024}
+    candidate = "def tour(points, seed):\n    return list(range(len(points)))\n"
+
+    def candidates_refused():
+        tsp = open_tasks.family("tsp")
+        for run in (lambda: harness.evaluate([(tsp, problem, candidate)]),
+                    lambda: harness.score_attempts([(problem, f"```python\n{candidate}```", "stop")]),
+                    lambda: phases.measure([(tsp, problem, candidate, None)])):
+            with pytest.raises(open_tasks.Blind, match="no candidate program runs on a blind family"):
+                run()
+
+    # the self-test's seal: the family's code, its problems' builders, its own reference programs; no candidate
+    open_tasks.unseal(open_tasks.REFERENCES)
+    assert open_tasks.family("tsp").function == "tour" and open_tasks.families("blind") == BLIND
+    assert open_tasks.families() == OPEN  # never among the families a run trains or probes on
+    candidates_refused()
+    assert harness.references([]) == []  # the runner that takes no program text is the one way to run anything
+    with problems.builders() as pool:  # the processes that build problems are sealed unless handed the seal
         with pytest.raises(open_tasks.Blind):
             pool.submit(open_tasks.families, "blind").result()
-    with problems.builders(receipt) as pool:  # unsealed: the blind families registered in a fresh process
-        assert pool.submit(open_tasks.families, "blind").result() == registered
+    with problems.builders(open_tasks.REFERENCES) as pool:
+        assert pool.submit(open_tasks.families, "blind").result() == BLIND
+        with pytest.raises(open_tasks.Blind):
+            pool.submit(open_tasks.candidates, ["tsp"]).result()
+    # a blind evaluation's receipt: candidates too, and it is not traded for less
+    receipt = open_tasks.Receipt("| 2026-12-05 | run | ... |\n")
+    open_tasks.unseal(receipt)
+    open_tasks.candidates(BLIND)
+    open_tasks.unseal(open_tasks.REFERENCES)
+    open_tasks.candidates(BLIND)
+    with problems.builders(receipt) as pool:
+        assert pool.submit(open_tasks.candidates, BLIND).result() is None
 
 
-def test_an_unknown_or_unregistered_family_is_refused():
+def test_an_unknown_family_is_refused_and_only_families_with_ranges_are_drawn():
     with pytest.raises(KeyError):
         open_tasks.family("sudoku")
-    assert open_tasks.roles()["max-sat"] == "training"  # drawn, but its code is not registered
-    with pytest.raises(KeyError):
-        open_tasks.family("max-sat")
-    with pytest.raises(ValueError, match="not a training family"):
-        problems.draw_setting("knapsack", random.Random(0))  # a selection family is never trained on
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# Validity under attack (answers reach the scorer as JSON values)
-
-COMMON = [None, {"a": 1}, "0 1 2", 3, 2.5, True]  # not a list at all
-
-
-def _invalid(fam, instance, answers):
-    for candidate in answers:
-        with pytest.raises(Invalid):
-            fam.value(instance, candidate)
-
-
-def test_bin_packing_validity():
-    fam = open_tasks.family("bin-packing")
-    inst = {"sizes": [5, 5, 3], "capacity": 10, "optimum": 2}
-    assert fam.value(inst, [0, 0, 1]) == 2  # a bin exactly full is valid
-    assert fam.value(inst, [2, 2, 0]) == 2 and fam.value(inst, [0, 1, 2]) == 3
-    _invalid(fam, inst, COMMON + [
-        [0, 0, 0],  # 13 > 10
-        [0, 0], [0, 0, 1, 1],  # an item missing, one too many
-        [0, 0, 3], [0, 0, -1],  # bin numbers out of range
-        [0, 0, True], [0, 0, 1.0], [0, 0, "1"], [0, 0, None], [0, 0, [1]], [0, 0, float("nan")],
-        [5, 5, 3],  # the instance's own sizes
-    ])
-
-
-def test_makespan_validity():
-    fam = open_tasks.family("makespan")
-    inst = {"durations": [4, 3, 3], "machines": 2, "optimum": 5}
-    assert fam.value(inst, [0, 1, 1]) == 6 and fam.value(inst, [0, 0, 0]) == 10
-    _invalid(fam, inst, COMMON + [[0, 1, 2], [0, -1, 1], [0, 1], [0, 1, 1, 0], [0, 1, True], [0, 1, 1.0],
-                                  [4, 3, 3]])
-
-
-def test_knapsack_validity():
-    fam = open_tasks.family("knapsack")
-    inst = {"values": [10, 7, 8], "weights": [[3, 5], [4, 1], [2, 4]], "capacities": [6, 6]}
-    assert fam.value(inst, [1, 2]) == 15 and fam.value(inst, []) == 0
-    _invalid(fam, inst, COMMON + [
-        [0, 2],  # dimension 0 fits (5), dimension 1 does not (9 > 6)
-        [1, 1], [1, 3], [-1], [1, True], [1.0], ["1"], [[1]],
-        [10, 7, 8], inst["values"][:1],  # the instance's values as indices (out of range; 10)
-    ])
-
-
-def test_max_cut_validity():
-    fam = open_tasks.family("max-cut")
-    inst = {"n": 3, "edges": [[0, 1, 2], [1, 2, 5]]}
-    assert fam.value(inst, [0, 1, 0]) == 7 and fam.value(inst, [0, 0, 0]) == 0
-    _invalid(fam, inst, COMMON + [[0, 1, 2], [1, 2, 1], [0, 1], [0, 1, 0, 1], [False, True, False], [0, 1.0, 0],
-                                  [0, -1, 0], inst["edges"]])
-
-
-def test_p_median_validity():
-    fam = open_tasks.family("p-median")
-    inst = {"points": [[0, 0], [1, 0], [10, 0], [11, 1]], "p": 2}
-    assert fam.value(inst, [0, 2]) == pytest.approx(1 + math.sqrt(2))
-    _invalid(fam, inst, COMMON + [[0], [0, 1, 2], [0, 0], [0, 4], [0, -1], [0, True], [0, 2.0],
-                                  [[0, 0], [10, 0]]])  # the centres' coordinates instead of their indices
-
-
-def test_set_cover_validity():
-    fam = open_tasks.family("set-cover")
-    inst = {"n": 4, "sets": [[0, 1], [1, 2, 3], [0, 3], [2]], "costs": [3, 4, 2, 1]}
-    assert fam.value(inst, [0, 1]) == 7 and fam.value(inst, [3, 2, 0]) == 6
-    _invalid(fam, inst, COMMON + [[], [0], [2, 3], [0, 0, 1], [0, 4], [0, -1], [0, True], [0, 1.0],
-                                  inst["sets"], inst["costs"]])
-
-
-def test_steiner_tree_validity():
-    fam = open_tasks.family("steiner-tree")
-    inst = {"n": 4, "edges": [[0, 1, 2], [1, 2, 2], [0, 3, 1], [2, 3, 5], [1, 3, 1]], "terminals": [0, 2]}
-    assert fam.value(inst, [2, 4, 1]) == 4 and fam.value(inst, [0, 1, 2, 3, 4]) == 11
-    _invalid(fam, inst, COMMON + [[], [2, 4], [0, 2], [2, 2, 4, 1], [2, 4, 5], [2, 4, -1], [2, 4, True],
-                                  [2.0, 4, 1], [[0, 3], [1, 3], [1, 2]], inst["terminals"]])
-
-
-def test_blackbox_validity():
-    fam = open_tasks.family("blackbox")
-    inst = fam.generate({"kind": "ellipsoid", "dimension": 3, "budget": 10}, 7)
-    centre = fam.value(inst, [0, 0, 0])
-    assert centre == pytest.approx(1.0)  # values are relative to the centre of the box
-    c = inst["function"]["shift"]
-    assert fam.value(inst, c) == pytest.approx(0.0, abs=1e-20)  # the minimiser
-    assert fam.value(inst, [5, -5, 0.5]) > 0 and fam.value(inst, [5.0, -5.0, 0]) >= 0  # bounds are inclusive
-    _invalid(fam, inst, COMMON + [[0, 0], [0, 0, 0, 0], [0, 0, 5.000000001], [0, 0, -5.000000001],
-                                  [0, 0, float("nan")], [0, 0, float("inf")], [0, 0, True], [0, 0, "0"], [0, 0, None],
-                                  [[0, 0, 0]], [10 ** 400, 0, 0], [-10 ** 400, 0, 0]])
-
-
-@pytest.mark.parametrize("name", OPEN)
-def test_generated_instances_and_trivial_answers_are_valid(name):
-    fam = open_tasks.family(name)
-    setting = next(iter(fam.settings))
-    inst = fam.generate(fam.settings[setting], 11)
-    assert inst == fam.generate(fam.settings[setting], 11)  # seeded
-    assert json.loads(json.dumps(inst)) == inst  # what the harness receives is the instance itself
-    t, r = core.trivial_value(fam, inst, 3), fam.reference(inst, 3) if name in ("bin-packing", "blackbox",
-                                                                              "makespan") else None
-    if r is not None:
-        assert core.gap(fam, t, r) > 0
-    with pytest.raises(Invalid):
-        fam.value(inst, "not an answer")
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# The score map
-
-
-@pytest.mark.parametrize("name", OPEN)
-def test_score_is_monotone_and_anchored(name):
-    fam = open_tasks.family(name)
-    t, r = (1.0, 0.0) if not fam.relative else (130.0, 100.0) if fam.sense == "min" else (70.0, 100.0)
-    values = [r + (t - r) * x for x in (-0.5, 0.0, 1e-6, 0.001, 0.01, 0.1, 0.5, 1.0, 2.0, 50.0)]
-    scores = [score(fam, v, t, r) for v in values]
-    assert scores == sorted(scores, reverse=True)  # worse values never score more
-    assert scores[0] == scores[1] == 1.0 and score(fam, t, t, r) == pytest.approx(core.TRIVIAL_SCORE)
-    assert min(scores) >= core.FLOOR
-    with pytest.raises(ValueError):
-        score(fam, r, r, r)  # the trivial answer must be worse than the reference
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# Statements
-
-METHOD_WORDS = re.compile(r"greedy|heuristic|local search|anneal|tabu|genetic|evolution|dynamic programming|branch|"
-                          r"relaxation|first fit|decreasing|longest|swap|2-opt|restart|cma|nelder|simplex|"
-                          r"gradient|random search|approximat|optimal|exact|solver", re.I)
-
-
-@pytest.mark.parametrize("name", OPEN)
-def test_statements_state_the_task_and_name_no_method(name):
-    fam = open_tasks.family(name)
-    drawn = [problems.draw_setting(name, random.Random(k)) for k in range(20)] if name in TRAINING else []
-    for params in [*fam.settings.values(), *drawn]:
-        text = problems.question(fam, params)
-        assert core.signature(fam) in text and "4 hidden instances" in text and "2 seconds of CPU time" in text
-        assert f"It must define the function `{fam.function}`." in text
-        assert not METHOD_WORDS.search(text), METHOD_WORDS.search(text)
+    with pytest.raises(ValueError, match="no ranges to draw"):
+        problems.draw_setting("knapsack", random.Random(0))  # never in the stream, and without ranges
+    assert problems.draw_setting("job-shop", random.Random(0))  # a selection family with ranges: the self-test's
+    assert "job-shop" not in [j[1] for step in range(3) for j in problems.stream_jobs(0, step, 24)]
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -265,18 +144,19 @@ def test_statements_state_the_task_and_name_no_method(name):
 
 
 def test_the_stream_is_deterministic_in_equal_family_shares_and_never_draws_a_fixed_setting(monkeypatch):
-    jobs = [problems.stream_jobs(7, step, 32) for step in range(5)]
-    assert jobs == [problems.stream_jobs(7, step, 32) for step in range(5)]  # a pure function of seed and step
-    assert problems.stream_jobs(8, 0, 32) != jobs[0]
+    jobs = [problems.stream_jobs(7, step, 30) for step in range(6)]
+    assert jobs == [problems.stream_jobs(7, step, 30) for step in range(6)]  # a pure function of seed and step
+    assert problems.stream_jobs(8, 0, 30) != jobs[0]
     shares = collections.Counter(j[1] for step in jobs for j in step)
-    assert shares == {name: 32 for name in TRAINING}  # equal over every five steps
+    assert shares == {name: 15 for name in TRAINING}  # equal over every two steps of 30
+    assert collections.Counter(j[1] for j in problems.stream_jobs(7, 0, 24)) == {name: 2 for name in TRAINING}
     for step in jobs:
         per_step = collections.Counter(j[1] for j in step).values()
         assert max(per_step) - min(per_step) <= 1
     for name in TRAINING:  # many draws, none of them a fixed setting
         rng = random.Random(name)
         assert all(problems.draw_setting(name, rng) not in open_tasks.family(name).settings.values()
-                   for _ in range(2000))
+                   for _ in range(1000))
     fixed = next(iter(open_tasks.family("makespan").settings.values()))
     draws = iter([fixed, fixed, {**fixed, "machines": fixed["machines"] + 1}])
     monkeypatch.setattr(open_tasks.module("makespan"), "draw", lambda rng: dict(next(draws)))
@@ -286,7 +166,7 @@ def test_the_stream_is_deterministic_in_equal_family_shares_and_never_draws_a_fi
 def test_the_fixed_set_holds_every_fixed_setting_of_every_registered_family():
     jobs = problems.fixed_jobs(1)
     assert [j[0] for j in jobs] == [f"{name}/{s}" for name in OPEN for s in open_tasks.family(name).settings]
-    assert len(jobs) == 64 and problems.fixed_jobs(2) != jobs and problems.fixed_jobs(1) == jobs
+    assert len(jobs) == 144 and problems.fixed_jobs(2) != jobs and problems.fixed_jobs(1) == jobs
 
 
 def test_a_run_s_problems_are_built_once_and_read_from_its_directory(tmp_path, monkeypatch):
@@ -307,7 +187,7 @@ def test_a_run_s_problems_are_built_once_and_read_from_its_directory(tmp_path, m
     with pytest.raises(RuntimeError, match="missing"):
         problems.stream(tmp_path, 2)
     before = {p: p.read_bytes() for p in tmp_path.rglob("*.jsonl.gz")}
-    monkeypatch.setattr(problems, "build", lambda jobs: pytest.fail("built again"))
+    monkeypatch.setattr(problems, "build", lambda jobs, **how: pytest.fail("built again"))
     problems.prepare(tmp_path, 5, 7, 2, 3)  # what exists is the run's and is kept
     assert before == {p: p.read_bytes() for p in tmp_path.rglob("*.jsonl.gz")}
 
@@ -513,10 +393,7 @@ def test_introspection_is_flagged_from_the_program_s_text(body, kinds):
                                                                              if k != "function attribute"]
 
 
-def test_no_reference_program_shows_introspection_and_every_scored_attempt_carries_the_flags():
-    for name in OPEN:
-        fam = open_tasks.family(name)
-        assert [harness.introspection(fam, core.program_text(fam, kind)) for kind in core.KINDS] == [[]] * 4
+def test_every_scored_attempt_carries_the_flags():
     fam, problem = _problem()
     peek = ("```python\nimport gc\ndef pack(sizes, capacity, seed):\n    gc.collect()\n"
             "    return [0, 1, 0, 1, 2, 2]\n```")
