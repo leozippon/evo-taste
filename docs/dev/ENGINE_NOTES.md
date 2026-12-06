@@ -309,7 +309,7 @@ nohup scripts/supervise_run.sh runs/long-1 > logs/long-1/supervisor.out 2>&1 &
 # stops the one worker after its next checkpoint of all members and starts the three.
 echo "3 0 1" > logs/long-1/gpus
 echo "--checkpoint-every 1" > logs/long-1/worker-args
-printf '%s\n' wide,m01,m02,m03,m04 m05,m06,m07,m08,m09,m10 m11,m12,m13,m14,m15,m16 > logs/long-1/lists
+printf '%s\n' wide,m01,m02 m03,m04,m05,m06,m07,m08,m09 m10,m11,m12,m13,m14,m15,m16 > logs/long-1/lists
 ```
 
 `--max-loras 17` gives the server a slot for every adapter of the one worker (the profile's 8 are enough for the three). The three lists are balanced by cost, the baseline counting as four members: it goes with two members, the other fourteen in two workers of seven. `--checkpoint-every 1` commits every step, so a death costs the step in flight. The supervisor stops with SIGTERM and leaves its workers running; a worker stopped with SIGTERM resumes from its last checkpoint. `logs/long-1/stalled` appearing means a list was restarted three times without progress: read the worker's log before removing the line.
