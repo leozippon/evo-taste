@@ -16,7 +16,7 @@ from evotaste.open_tasks.core import host_call, program_text, trivial_value
 SETTING = {"makespan": "n19-m5", "max-cut": "gnp-n100-d6", "set-cover": "n100-s500-d5-c100",
            "bin-packing": "n90-100to700", "knapsack": "n250-d10-t50", "blackbox": "ellipsoid-d5-b2000",
            "p-median": "uniform-n100-p5", "steiner-tree": "random-n150-m300-t30",
-           # the families of the second draw: a cheap fixed setting of each
+           # the families written in December: a cheap fixed setting of each
            "bandwidth": "geo-n150-d6", "facility-location": "m60-n120-f5k", "flow-shop": "n15-m10",
            "generalised-assignment": "m5-n100", "graph-partition": "geo-n200-d8-k2", "independent-set":
            "gnp-n300-d8", "job-shop": "n21-m12", "linear-ordering": "hidden-n60-l59", "max-sat":

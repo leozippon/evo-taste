@@ -2,7 +2,7 @@
 blind family but its own reference programs. Their validity checks under attack; what their generators, statements,
 ranges and score maps give; the answer symmetries the method instruments use; controls of single families (schedules
 that decide nothing in job-shop, the stated instance descriptions of cvrp and weighted-tardiness against what their
-generators draw); and the bands of the reference programs of the sixteen families of the second draw on one fixed and
+generators draw); and the bands of the reference programs of the sixteen families written in December on one fixed and
 one drawn setting each in the real sandbox (the other eight are checked on a run's own problems, tests/test_worker.py).
 The full self-test over every fixed setting and many draws is run separately (open_tasks.selftest)."""
 
