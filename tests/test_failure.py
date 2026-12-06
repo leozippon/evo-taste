@@ -152,3 +152,58 @@ def test_the_supervisor_counts_a_failed_member_as_finished(tmp_path):
     def finished(members):
         return subprocess.run(["bash", "-c", f'run={run}\n{function}\nfinished "{members}"']).returncode == 0
     assert finished("a,b") and not finished("a,c") and not finished("a,new")
+
+
+def test_the_supervisor_leaves_a_list_alone_after_three_restarts_without_progress(tmp_path):
+    """The real script with a worker that dies at once, a card with room and no waiting: one start, three restarts,
+    then the list is written to `stalled` with a line in the log and never started again; another list goes on."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import time
+
+    repo = engine_fakes.Path(__file__).parents[1]
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    # `python -m evotaste.worker run <run> --members <list>`: the list a,b dies at once; c commits a step each time
+    (bin_ / "python").write_text(f"""#!{sys.executable}
+import json, os, sys
+run, members = sys.argv[4], sys.argv[6]
+with open(os.path.join(os.path.dirname(os.path.dirname(run)), "starts"), "a") as f:
+    f.write(members + "\\n")
+if members == "c":
+    path = os.path.join(run, "members", "c", "state.json")
+    state = json.load(open(path)) if os.path.exists(path) else {{"status": "active", "step": 0, "probes": []}}
+    state["step"] += 1
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    json.dump(state, open(path, "w"))
+sys.exit(1)
+""")
+    (bin_ / "nvidia-smi").write_text("#!/bin/sh\necho 45000\n")
+    (bin_ / "sleep").write_text("#!/bin/sh\nexec /bin/sleep 0.05\n")
+    for stub in bin_.iterdir():
+        stub.chmod(0o755)
+    logs = tmp_path / "logs" / "r"
+    logs.mkdir(parents=True)
+    (logs / "lists").write_text("a,b\nc\n")
+    (logs / "gpus").write_text("0 1\n")
+    (tmp_path / "runs" / "r").mkdir(parents=True)
+    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "USER": os.environ.get("USER", "nobody")}
+    supervisor = subprocess.Popen(["bash", str(repo / "scripts" / "supervise_run.sh"), "runs/r"], cwd=tmp_path, env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.time() + 60
+        while time.time() < deadline and not (logs / "stalled").exists():
+            time.sleep(0.1)
+        time.sleep(1.5)  # several more passes
+    finally:
+        supervisor.terminate()
+        supervisor.wait(10)
+    starts = (tmp_path / "starts").read_text().split()
+    assert starts.count("a,b") == 4  # started, and restarted three times without anything committed
+    assert starts.count("c") > 4  # a list that commits something each time is restarted as long as it dies
+    assert (logs / "stalled").read_text() == "a,b\n"
+    log = (logs / "supervisor.log").read_text()
+    assert log.count("NOT started again: a,b was restarted 3 times in a row without a newly committed step") == 1
+    assert shutil.which("python3")  # the script's own helpers use the real interpreter
