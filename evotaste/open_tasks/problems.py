@@ -7,7 +7,9 @@ program's value and the reference value of the score) and the limits of a run of
 `memory_mb`). Everything in it is a pure function of seeds and of the family's code.
 
   fixed set   every fixed setting (FAMILY.settings) of every registered training and selection family, with
-              instances from the run's `fixed_seed`: the same problems for every run with that seed
+              instances from the run's `fixed_seed`: the same problems for every run with that seed. Evaluation
+              uses all of it; probes all of it or, if the run says so, a seeded choice of settings per family
+              (`choose_probe`), recorded in the run when it is prepared
   stream      problem j of step t is of training family F[(t * per_step + j) mod |F|] (families in equal shares, F
               sorted, per_step the run's problems per step), with a setting drawn from the family's ranges (its
               module's `draw`), redrawn while it is one of the fixed settings, and fresh instances, all from seeds of
@@ -36,7 +38,7 @@ from pathlib import Path
 from evotaste.open_tasks import families, family, module, unseal
 from evotaste.open_tasks.core import gap, statement, trivial_value
 from evotaste.open_tasks.harness import INSTRUCTION
-from evotaste.records import read_jsonl_gz, write_jsonl_gz
+from evotaste.records import read_json, read_jsonl_gz, write_json, write_jsonl_gz
 from evotaste.sandbox import WORKERS
 from evotaste.seeds import stable_seed
 
@@ -129,6 +131,10 @@ def fixed_path(run_dir: Path) -> Path:
     return Path(run_dir) / DIR / "fixed.jsonl.gz"
 
 
+def probe_path(run_dir: Path) -> Path:
+    return Path(run_dir) / DIR / "probe.json"
+
+
 def step_path(run_dir: Path, step: int) -> Path:
     return Path(run_dir) / DIR / "stream" / f"step_{step:06d}.jsonl.gz"
 
@@ -158,6 +164,37 @@ def fixed(run_dir: Path) -> tuple[dict, ...]:
     if not path.exists():
         raise RuntimeError(f"{path} is missing: `worker prepare` builds a run's problems")
     return tuple(read_jsonl_gz(path))
+
+
+def choose_probe(run_dir: Path, fixed_seed: int, settings: int | None) -> None:
+    """Record which of the run's fixed problems its probes use: all of them, or `settings` of each family, drawn
+    from the fixed seed. Written once, when the run is prepared; a choice that exists is the run's and is kept."""
+    if probe_path(run_dir).exists():
+        return
+    by_family: dict[str, list[str]] = {}
+    for p in fixed(run_dir):
+        by_family.setdefault(p["family"], []).append(p["id"])
+    chosen = set()
+    for name, ids in by_family.items():
+        if settings is not None and settings > len(ids):
+            raise ValueError(f"probes.settings is {settings}, but {name} has {len(ids)} fixed problems")
+        chosen |= set(ids if settings is None else
+                      random.Random(stable_seed("open-tasks-probe", fixed_seed, name)).sample(sorted(ids), settings))
+    write_json(probe_path(run_dir), {"settings": settings,
+                                     "problems": [p["id"] for p in fixed(run_dir) if p["id"] in chosen]})
+
+
+@functools.lru_cache(maxsize=1)
+def probe(run_dir: Path) -> tuple[dict, ...]:
+    """The fixed problems the run's probes use, in the fixed set's order (`choose_probe`)."""
+    path = probe_path(run_dir)
+    if not path.exists():
+        raise RuntimeError(f"{path} is missing: `worker prepare` records which fixed problems the probes use")
+    ids = read_json(path)["problems"]
+    chosen = tuple(p for p in fixed(run_dir) if p["id"] in set(ids))
+    if [p["id"] for p in chosen] != ids:
+        raise RuntimeError(f"{path} names problems that are not the run's fixed problems, in their order")
+    return chosen
 
 
 @functools.lru_cache(maxsize=2)  # the members of a worker take the same step one after another

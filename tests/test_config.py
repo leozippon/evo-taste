@@ -65,6 +65,7 @@ def test_a_member_has_a_role_and_may_have_its_own_learning_rate_or_attempts_per_
     ({"members": [{"id": "a", "seed": 1, "overrides": {"steps": 10, "length": {}}}]}, "are not among"),
     ({"members": [{"id": "a", "seed": 1, "overrides": {"rollouts": 1}}]}, "member a: rollouts"),
     ({"members": [{"id": "a", "seed": 1, "role": "control"}]}, "role must be one of"),
+    ({"probes": {"every": 25, "settings": 0}}, "every, max_tokens and settings must be >= 1"),
     ({"members": [{"id": "a", "seed": 1, "parent": {"member": "b", "step": 1}}]}, "unknown keys"),
     ({"trainer": {"token_budget": 0}}, "token_budget"),
 ])

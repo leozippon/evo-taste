@@ -101,16 +101,17 @@ def build_stream(run: Run, steps: int | None, builders: int) -> None:
 def prepare(config_path: Path, overrides: dict, stream_steps: int | None = None,
             builders: int = problems.WORKERS) -> None:
     """Freeze the config, build the run's problems on CPU (the fixed set and the training stream, or its first
-    `stream_steps` steps), and record the base model's answers to the fixed set: every member's reference. The base
-    probe's summary is written last and marks the run as prepared; a prepare that was interrupted continues where it
-    stopped."""
+    `stream_steps` steps), record which fixed problems the probes use, and record the base model's answers to those:
+    every member's reference. The base probe's summary is written last and marks the run as prepared; a prepare that
+    was interrupted continues where it stopped."""
     run = Run(freeze(config_path))
     cfg = run.cfg
     build_stream(run, stream_steps, builders)
+    problems.choose_probe(run.dir, cfg.fixed_seed, cfg.probes.settings)
     if not (run.dir / "base" / "probe_summary.json").exists():
         with serving(run_server(run, overrides, "prepare"), cfg.name) as sampler:
             samples = sampler.generate(probe_requests(cfg.profile.path, run, "base"))
-        records = [{"step": None, **r} for r in attempt_records([(p, g[0]) for p, g in zip(run.fixed, samples)])]
+        records = [{"step": None, **r} for r in attempt_records([(p, g[0]) for p, g in zip(run.probed, samples)])]
         write_jsonl_gz(run.dir / "base" / "probe.jsonl.gz", records)
         summary = {"time": now(), **summarize(records)}
         write_json(run.dir / "base" / "probe_summary.json", summary)

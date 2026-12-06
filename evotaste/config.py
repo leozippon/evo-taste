@@ -111,6 +111,9 @@ class Training:
 class Probes:
     every: int  # probe, and keep the adapter, every `every` steps and after the last step
     max_tokens: int = 4096  # also the limit of evaluation answers
+    # fixed settings of each family that a probe uses (default: all of them; evaluation always uses all): a seeded
+    # choice made when the run is prepared, the same for the base model, every member and every probe step
+    settings: int | None = None
 
 
 @dataclass(frozen=True)
@@ -272,8 +275,9 @@ def parse(data: dict) -> RunConfig:
         if m.role not in ROLES:
             raise ValueError(f"member {m.id}: role must be one of {ROLES}")
         _check_training(f"member {m.id}", cfg.training_of(m))  # also validates the overrides
-    if cfg.probes.every < 1 or cfg.probes.max_tokens < 1:
-        raise ValueError("config.probes: every and max_tokens must be >= 1")
+    if cfg.probes.every < 1 or cfg.probes.max_tokens < 1 or (cfg.probes.settings is not None
+                                                             and cfg.probes.settings < 1):
+        raise ValueError("config.probes: every, max_tokens and settings must be >= 1")
     return cfg
 
 

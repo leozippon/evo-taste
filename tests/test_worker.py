@@ -26,6 +26,8 @@ def workdir(tmp_path, monkeypatch, base_model):
     """A repository root with a models file, a run config, and stand-ins for the tokenizer, the problem builder (two
     fixed problems; problems that only the stub scorer can score), the scorer and the server."""
     monkeypatch.chdir(tmp_path)
+    for cached in (problems.fixed, problems.probe, problems.stream):  # keyed by the relative path runs/r
+        cached.cache_clear()
     (tmp_path / "configs").mkdir()
     (tmp_path / "configs" / "models.yaml").write_text(yaml.safe_dump({"tiny": TINY_PROFILE}))
     (tmp_path / "r.yaml").write_text(yaml.safe_dump(CONFIG, sort_keys=False))
@@ -97,6 +99,51 @@ def test_an_interrupted_prepare_continues_and_a_worker_waits_for_it(workdir, mon
     worker.prepare(tmp_path / "r.yaml", {})
     assert [b.split("/")[1] for b in built] == ["train-1-0", "train-1-1"]  # only what was missing
     assert (tmp_path / "runs" / "r" / "base" / "probe_summary.json").exists()
+
+
+def test_probes_use_a_recorded_choice_of_fixed_settings_and_evaluation_uses_them_all(workdir, base_model,
+                                                                                    monkeypatch):
+    tmp_path, _ = workdir
+    families = ("makespan", "set-cover", "knapsack")  # four fixed settings of each
+    monkeypatch.setattr(problems, "fixed_jobs", lambda seed: [(f"{f}/s{i}", f, f"s{i}", {}, "t", ()) for f in families
+                                                              for i in range(4)])
+    config = {**CONFIG, "probes": {**CONFIG["probes"], "settings": 2}}
+    (tmp_path / "r.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+    worker.prepare(tmp_path / "r.yaml", {})
+    run_dir = tmp_path / "runs" / "r"
+    record = read_json(problems.probe_path(run_dir))
+    chosen = record["problems"]
+    assert record["settings"] == 2 and len(chosen) == 6  # two settings of each family, in the fixed set's order
+    assert [c.split("/")[0] for c in chosen] == ["makespan", "makespan", "set-cover", "set-cover", "knapsack",
+                                                 "knapsack"]
+    assert chosen == [p["id"] for p in problems.fixed(run_dir) if p["id"] in chosen]
+    # the base model and every member answer exactly these, at every probe step; the failure rule compares like
+    assert [r["problem"] for r in read_jsonl_gz(run_dir / "base" / "probe.jsonl.gz")] == chosen
+    assert read_json(run_dir / "base" / "probe_summary.json")["n"] == 6
+    engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+    for m in ("a", "b"):
+        for step in (0, 1, 2):
+            probe = read_jsonl_gz(run_dir / "members" / m / "probes" / f"step_{step:06d}.jsonl.gz")
+            assert [r["problem"] for r in probe] == chosen
+    assert len(engine_fakes.FakeRun(run_dir).fixed) == 12  # what evaluation runs on
+    # the choice is the run's: made once from the fixed seed, kept, and another seed chooses otherwise
+    problems.probe.cache_clear()
+    problems.choose_probe(run_dir, 999, 1)
+    assert read_json(problems.probe_path(run_dir))["problems"] == chosen
+    others = set()
+    for seed in range(8):
+        problems.probe_path(run_dir).unlink()
+        problems.choose_probe(run_dir, seed, 2)
+        others.add(tuple(read_json(problems.probe_path(run_dir))["problems"]))
+    assert len(others) > 1 and all(len(o) == 6 for o in others)
+    problems.probe_path(run_dir).unlink()
+    with pytest.raises(ValueError, match="probes.settings is 5, but makespan has 4 fixed problems"):
+        problems.choose_probe(run_dir, 5, 5)
+    problems.probe.cache_clear()
+    with pytest.raises(RuntimeError, match="records which fixed problems the probes use"):
+        problems.probe(run_dir)  # a run without its record does not probe something else instead
+    problems.choose_probe(run_dir, 5, None)
+    assert len(read_json(problems.probe_path(run_dir))["problems"]) == 12  # without the key: all of them
 
 
 def test_the_stream_is_built_in_blocks_and_a_worker_stops_at_a_step_that_is_not_built(workdir, base_model):

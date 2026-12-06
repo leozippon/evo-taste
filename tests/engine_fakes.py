@@ -16,7 +16,7 @@ import yaml
 
 from evotaste import worker
 from evotaste.member import Run
-from evotaste.open_tasks import family
+from evotaste.open_tasks import family, problems
 from evotaste.open_tasks.core import program_text
 from evotaste.open_tasks.harness import SCORING
 from evotaste.prompts import THINK_OFF
@@ -153,6 +153,7 @@ def write_run(tmp_path: Path, data: dict, fixed: list[dict], stream: list[list[d
                                                          "profile": TINY_PROFILE, **data}))
     write_json(run_dir / "prepared.json", {"time": "t", "revision": "r", "scoring": SCORING})
     write_jsonl_gz(run_dir / "problems" / "fixed.jsonl.gz", fixed)
+    problems.choose_probe(run_dir, 0, data.get("probes", {}).get("settings"))
     write_json(run_dir / "base" / "probe_summary.json", {"score_by_role": {"training": base_training,
                                                                         "selection": base_training}})
     for t, batch in enumerate(stream):
@@ -230,8 +231,6 @@ def outcome(run_dir: Path) -> dict:
 def real_run_dir(tmp_path: Path, cards: int = 1) -> Path:
     """A two-member run of one step with real problems, for the real harness: the fixed set is a training family's
     problem and a selection family's, the stream step two problems with planted optima (cheap to build)."""
-    from evotaste.open_tasks import problems
-
     fixed = [problems.build_problem((f"{name}/{setting}", name, setting, family(name).settings[setting], "test",
                                      ("test", name)))
              for name, setting in (("bin-packing", "n90-100to700"), ("blackbox", "ellipsoid-d5-b2000"))]

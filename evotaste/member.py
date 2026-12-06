@@ -109,8 +109,13 @@ class Run:
 
     @property
     def fixed(self) -> tuple[dict, ...]:
-        """The run's fixed problems: the probe set, and what evaluation runs on."""
+        """The run's fixed problems: what evaluation runs on."""
         return problems.fixed(self.dir)
+
+    @property
+    def probed(self) -> tuple[dict, ...]:
+        """The fixed problems a probe uses: all of them, or the settings chosen when the run was prepared."""
+        return problems.probe(self.dir)
 
     @property
     def base_probe(self) -> dict:
@@ -155,9 +160,9 @@ def rollout_records(batch: list[dict], samples: list[list[Sample]]) -> tuple[lis
 
 
 def probe_requests(model: str, run: Run, *seed_parts) -> list[Request]:
-    """One sample per fixed problem; problem i is drawn with seed stable_seed("probe", *seed_parts, i)."""
+    """One sample per probed problem; problem i of them is drawn with seed stable_seed("probe", *seed_parts, i)."""
     return [Request(model, run.prompt(p["question"]), 1, run.cfg.probes.max_tokens,
-                    stable_seed("probe", *seed_parts, i)) for i, p in enumerate(run.fixed)]
+                    stable_seed("probe", *seed_parts, i)) for i, p in enumerate(run.probed)]
 
 
 @dataclass
@@ -365,7 +370,7 @@ class Member:
         step's adapter) and commit the state. A member whose probe score on the training families is below half the
         base model's at two consecutive probes has failed."""
         s = self.state.step
-        records = [{"step": s, **r} for r in attempt_records([(p, g[0]) for p, g in zip(self.run.fixed, samples)])]
+        records = [{"step": s, **r} for r in attempt_records([(p, g[0]) for p, g in zip(self.run.probed, samples)])]
         write_jsonl_gz(self.dir / "probes" / f"step_{s:06d}.jsonl.gz", records)
         summary = {"step": s, "time": now(), **summarize(records)}
         floor = 0.5 * self.run.base_probe["score_by_role"]["training"]
