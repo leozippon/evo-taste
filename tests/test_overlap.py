@@ -44,7 +44,7 @@ def test_a_worker_killed_in_the_pipeline_resumes_to_the_same_end(sequential, tmp
                                                                  fail_at):
     monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
     d = run_dir(tmp_path)
-    with pytest.raises(RuntimeError, match="killed"):
-        engine_fakes.advance(d, base_model, tmp_path / "shm1", IDS, fail_at, overlap=True)
-    engine_fakes.advance(d, base_model, tmp_path / "shm2", IDS, overlap=True)
+    with pytest.raises(RuntimeError, match="killed"):  # checkpoints at probes only: the restart makes steps again
+        engine_fakes.advance(d, base_model, tmp_path / "shm1", IDS, fail_at, overlap=True, checkpoint_every=2)
+    engine_fakes.advance(d, base_model, tmp_path / "shm2", IDS, overlap=True, checkpoint_every=2)
     assert engine_fakes.outcome(d) == sequential

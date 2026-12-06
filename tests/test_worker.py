@@ -200,6 +200,17 @@ def test_adopt_records_a_move_to_later_limits_or_scoring_and_refuses_any_other_c
     engine_fakes.FakeRun(run_dir)
 
 
+def test_a_worker_checkpoints_every_step_unless_told_otherwise(workdir, monkeypatch):
+    calls = []
+    monkeypatch.setattr(worker, "run_worker", lambda *args: calls.append(args))
+    monkeypatch.setattr(worker, "setup_logging", lambda *args: None)
+    worker.main(["run", "runs/r", "--members", "a,b"])
+    worker.main(["run", "runs/r", "--members", "a,b", "--checkpoint-every", "5"])
+    assert [c[1:3] for c in calls] == [(["a", "b"], 1), (["a", "b"], 5)]
+    with pytest.raises(SystemExit, match="at least 1"):
+        worker.main(["run", "runs/r", "--members", "a", "--checkpoint-every", "0"])
+
+
 def test_an_adoption_killed_between_its_two_files_is_completed_not_recorded_twice(workdir, monkeypatch):
     tmp_path, _ = workdir
     worker.prepare(tmp_path / "r.yaml", {})

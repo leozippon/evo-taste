@@ -106,14 +106,15 @@ def test_a_step_that_fails_once_is_tried_again_on_a_fresh_adapter_and_fresh_atte
         assert run.sampler.calls == unperturbed[1] + 2  # two step together again
 
 
-@pytest.mark.parametrize("overlap", [False, True])
+# every 1: the step b fails at is committed already, and its checkpoint is kept; every 2: it is written as b fails
+@pytest.mark.parametrize("overlap, every", [(False, 1), (True, 1), (False, 2)])
 @pytest.mark.parametrize("error", [ConsistencyError("trainer and sampler disagree"), NonFiniteError("the loss is nan")])
 def test_a_step_that_fails_twice_fails_the_member_and_the_others_go_on(unperturbed, tmp_path, base_model, monkeypatch,
-                                                                       overlap, error):
+                                                                       overlap, every, error):
     profile = {**TINY_PROFILE, "cards": 2} if overlap else TINY_PROFILE
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS, profile=profile)
     tried = faulty(monkeypatch, "b", 1, times=99, error=error)
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"], overlap=overlap)
+    engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"], overlap=overlap, checkpoint_every=every)
     assert len(tried) == 2 and tried[0] != tried[1]
     b = state(run_dir, "b")
     assert b["status"] == "failed" and b["step"] == 1 and b["failure"]["step"] == 1
@@ -122,6 +123,7 @@ def test_a_step_that_fails_twice_fails_the_member_and_the_others_go_on(unperturb
     assert [h["step"] for h in read_jsonl(run_dir / "members" / "b" / "history.jsonl")] == [0]
     kept = sorted(p.name for p in (run_dir / "members" / "b" / "checkpoints").iterdir())
     assert kept == ["step_000000", "step_000001"]  # and the state it stopped in, from which nothing continues
+    assert (run_dir / "members" / "b" / "checkpoints" / "step_000001" / "optimizer.pt").exists()
     got = engine_fakes.outcome(run_dir)
     assert got["a"] == unperturbed[0]["a"]  # the other member is untouched by it
     again = engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a", "b"], overlap=overlap)

@@ -227,7 +227,7 @@ def uninterrupted(tmp_path_factory, base_model):
         mp.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
         tmp_path = tmp_path_factory.mktemp("whole")
         run = engine_fakes.advance(engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS), base_model, tmp_path / "shm",
-                                   ["a", "b"], checkpoint_every=1)
+                                   ["a", "b"])
         return engine_fakes.outcome(run.dir), run.sampler.calls
 
 
@@ -261,8 +261,8 @@ def test_a_worker_killed_at_any_generation_resumes_to_the_same_end(uninterrupted
     monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
     with pytest.raises(RuntimeError, match="killed"):
-        engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", ["a", "b"], fail_at, checkpoint_every=1)
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a", "b"], checkpoint_every=1)
+        engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", ["a", "b"], fail_at)
+    engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a", "b"])
     assert engine_fakes.outcome(run_dir) == uninterrupted[0]
 
 

@@ -109,7 +109,9 @@ pick_gpu() {
   done
 }
 
-stop_worker() {  # SIGTERM ends a worker at once unless a blocking call holds it; then its server is stopped, then it
+# SIGTERM ends a worker as soon as Python regains control. If a blocking call holds it for two minutes, its server is
+# stopped, and if it still lives after that it is killed.
+stop_worker() {
   local pid=$1
   kill -TERM "$pid" 2>/dev/null
   for _ in $(seq 1 24); do kill -0 "$pid" 2>/dev/null || return 0; sleep 5; done
