@@ -35,48 +35,9 @@ log="$dir/supervisor.log"
 here=$(pwd -P)  # as /proc gives a worker's directory: links resolved
 restarts=3  # restarts in a row without progress after which a list is left alone
 declare -A seen_ckpt started_at idle
+. "$(dirname "$0")/run_state.sh"  # finished, progress, min_ckpt
 
 say() { echo "$(date '+%F %T') $*" | tee -a "$log"; }
-
-
-finished() {  # every member of the list has completed its course or has failed (a failed member is never restarted)
-  python3 - "$run" "$1" <<'EOF'
-import json, os, sys
-run, members = sys.argv[1], sys.argv[2].split(",")
-def done(m):
-    p = os.path.join(run, "members", m, "state.json")
-    return os.path.exists(p) and json.load(open(p))["status"] in ("done", "failed")
-sys.exit(0 if all(done(m) for m in members) else 1)
-EOF
-}
-
-progress() {  # what the list's members have committed: their steps and probes, summed
-  python3 - "$run" "$1" <<'EOF'
-import json, os, sys
-run, members = sys.argv[1], sys.argv[2].split(",")
-total = 0
-for m in members:
-    p = os.path.join(run, "members", m, "state.json")
-    if os.path.exists(p):
-        state = json.load(open(p))
-        total += state["step"] + len(state["probes"])
-print(total)
-EOF
-}
-
-min_ckpt() {  # the least committed step of the list's members that are still on their course (-1: not started)
-  python3 - "$run" "$1" <<'EOF'
-import json, os, sys
-run, members = sys.argv[1], sys.argv[2].split(",")
-steps = []
-for m in members:
-    p = os.path.join(run, "members", m, "state.json")
-    state = json.load(open(p)) if os.path.exists(p) else {"status": "new", "step": -1}
-    if state["status"] not in ("done", "failed"):  # a finished member's step never moves again
-        steps.append(state["step"])
-print(min(steps, default=0))
-EOF
-}
 
 my_gpus() {  # the CUDA_VISIBLE_DEVICES of our workers (a card, or a pair)
   for pid in $(pgrep -u "$USER" -f "^python -m evotaste.worker run "); do

@@ -1,13 +1,8 @@
 """The failure rule: a member whose probe score on the training families is below half the base model's at two
 consecutive probes has failed, and so has one whose step cannot be made twice in a row. A failed member stops, is
-recorded with the step and the reason, keeps its adapters, and the worker goes on with the others. And the
-supervisor's side of failure: a failed member is finished, a list that makes no progress is left alone after three
-restarts, and regrouped members are handed over at a checkpoint."""
+recorded with the step and the reason, keeps its adapters, and the worker goes on with the others. The supervisor's
+side of failure is in tests/test_scripts.py."""
 
-import json
-import os
-import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -21,7 +16,6 @@ from tests import engine_fakes
 from tests.conftest import TINY_PROFILE, make_policy, random_groups
 
 MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]
-SCRIPT = Path(__file__).parents[1] / "scripts" / "supervise_run.sh"
 
 
 @pytest.fixture(autouse=True)
@@ -194,147 +188,3 @@ def test_an_update_that_is_not_finite_changes_nothing_and_says_so(base_model):
     assert all(torch.equal(before[k], member.lora[k]) for k in before)
     for k, v in member.optimizer["state"].items():
         assert all(torch.equal(torch.as_tensor(v[n]), state_before[k][n]) for n in v)
-
-
-# The supervisor: the real script, in a directory with a stand-in worker module, cards with room and no waiting.
-
-WORKER = '''"""A stand-in for `python -m evotaste.worker run <run> --members <list>`: what it does is written in
-behaviour/<list>: `die` (exit at once), `commit` (a step of every member, then exit 1) or `run` (a step of every member
-every 0.3 s until it is stopped)."""
-import json, os, sys, time
-run, members = sys.argv[2], sys.argv[4]
-with open("starts", "a") as f:
-    f.write(members + "\\n")
-
-
-def step():
-    for m in members.split(","):
-        path = os.path.join(run, "members", m, "state.json")
-        state = json.load(open(path)) if os.path.exists(path) else {"status": "active", "step": 0, "probes": []}
-        if state["status"] in ("done", "failed"):
-            continue
-        state["step"] += 1
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path + ".tmp", "w") as f:
-            json.dump(state, f)
-        os.replace(path + ".tmp", path)
-
-
-behaviour = open(os.path.join("behaviour", members)).read().strip()
-if behaviour == "commit":
-    step()
-while behaviour == "run":
-    time.sleep(0.3)
-    step()
-sys.exit(1)
-'''
-
-
-@pytest.fixture
-def supervised(tmp_path):
-    """A repository root with a stand-in worker module, cards with room and no waiting; yields (root, start, read):
-    start(lists, behaviours) runs the real supervisor script there."""
-    (tmp_path / "evotaste").mkdir()
-    (tmp_path / "evotaste" / "__init__.py").write_text("")
-    (tmp_path / "evotaste" / "worker.py").write_text(WORKER)
-    bin_ = tmp_path / "bin"
-    bin_.mkdir()
-    (bin_ / "nvidia-smi").write_text("#!/bin/sh\necho 45000\n")
-    (bin_ / "sleep").write_text("#!/bin/sh\nexec /bin/sleep 0.05\n")
-    for stub in bin_.iterdir():
-        stub.chmod(0o755)
-    logs = tmp_path / "logs" / "r"
-    logs.mkdir(parents=True)
-    (logs / "gpus").write_text("0 1 2\n")
-    (tmp_path / "runs" / "r").mkdir(parents=True)
-    (tmp_path / "behaviour").mkdir()
-    processes = []
-
-    def start(lists: str, behaviours: dict):
-        (logs / "lists").write_text(lists)
-        for members, what in behaviours.items():
-            (tmp_path / "behaviour" / members).write_text(what)
-        env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}
-        processes.append(subprocess.Popen(["bash", str(SCRIPT), "runs/r"], cwd=tmp_path, env=env,
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-
-    def wait(condition, seconds=60):
-        deadline = time.time() + seconds
-        while time.time() < deadline and not condition():
-            time.sleep(0.1)
-        assert condition()
-    yield tmp_path, logs, start, wait
-    for p in processes:
-        p.terminate()
-        p.wait(10)
-    for pid in subprocess.run(["pgrep", "-f", "^python -m evotaste.worker run runs/r --members "], capture_output=True,
-                              text=True).stdout.split():
-        try:  # only the stand-ins started in this test's directory, each by its PID
-            if os.readlink(f"/proc/{pid}/cwd") == os.path.realpath(tmp_path):
-                os.kill(int(pid), 15)
-        except OSError:
-            pass
-
-
-def starts(root: Path) -> list[str]:
-    return (root / "starts").read_text().split() if (root / "starts").exists() else []
-
-
-def test_the_supervisor_leaves_a_list_alone_after_three_restarts_without_progress(supervised):
-    root, logs, start, wait = supervised
-    start("a,b\nc\n", {"a,b": "die", "c": "commit"})
-    wait(lambda: (logs / "stalled").exists())
-    time.sleep(1.5)  # several more passes
-    assert starts(root).count("a,b") == 4  # started, and restarted three times without anything committed
-    assert starts(root).count("c") > 4  # a list that commits something each time is restarted as long as it dies
-    assert (logs / "stalled").read_text() == "a,b\n"
-    log = (logs / "supervisor.log").read_text()
-    assert log.count("NOT started again: a,b was restarted 3 times in a row without a newly committed step") == 1
-
-
-def member_state(root: Path, member: str, **state) -> dict:
-    """Read a member's state, or write one first."""
-    path = root / "runs" / "r" / "members" / member / "state.json"
-    if state:
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"probes": [], **state}))
-    return json.loads(path.read_text())
-
-
-def test_the_supervisor_never_starts_a_list_whose_members_are_all_done_or_failed(supervised):
-    root, logs, start, wait = supervised
-    member_state(root, "d", status="done", step=4)
-    member_state(root, "f", status="failed", step=2)
-    start("d,f\nd,new\nc\n", {"d,f": "run", "d,new": "commit", "c": "commit"})
-    wait(lambda: starts(root).count("c") >= 3)
-    assert "d,f" not in starts(root) and "d,new" in starts(root)  # a member that has not started is not finished
-
-
-def test_the_supervisor_hands_regrouped_members_over_at_a_checkpoint(supervised):
-    root, logs, start, wait = supervised
-    start("x,y,z\n", {"x,y,z": "run", "x,y": "run", "z": "run"})
-    wait(lambda: starts(root) == ["x,y,z"])
-    (logs / "lists").write_text("x,y\nz\n")  # one worker's members spread over two
-    wait(lambda: len(starts(root)) == 3)
-    log = (logs / "supervisor.log").read_text()
-    stop = log.index("its list is no longer in lists (x,y,z)")
-    assert all(log.index(f"): {members}\n") > stop for members in ("x,y", "z"))  # only after the old worker was stopped
-    assert sorted(starts(root)[1:]) == ["x,y", "z"] and not (logs / "stalled").exists()
-    assert min(member_state(root, m)["step"] for m in "xyz") >= 1  # after a checkpoint of all its members, not before
-
-
-def test_a_failed_member_does_not_hold_up_the_hand_over_or_an_upgrade(supervised):
-    """A failed member's step never moves again; the checkpoint the supervisor waits for is the other members'."""
-    root, logs, start, wait = supervised
-    member_state(root, "z", status="failed", step=0)
-    start("x,y,z\n", {"x,y,z": "run", "x,y": "run"})
-    wait(lambda: starts(root) == ["x,y,z"])
-    time.sleep(1.2)  # the flag counts for workers started before it, by the second
-    (logs / "upgrade-after").write_text("")  # stop it after its next checkpoint and start it again on new code
-    wait(lambda: starts(root) == ["x,y,z", "x,y,z"])
-    assert "for upgrade: x,y,z" in (logs / "supervisor.log").read_text()
-    (logs / "upgrade-after").unlink()
-    (logs / "lists").write_text("x,y\nz\n")  # and the hand-over: z alone is finished, and is not started
-    wait(lambda: starts(root)[2:] == ["x,y"])
-    assert "its list is no longer in lists (x,y,z)" in (logs / "supervisor.log").read_text()
-    assert member_state(root, "z") == {"probes": [], "status": "failed", "step": 0} and not (logs / "stalled").exists()
