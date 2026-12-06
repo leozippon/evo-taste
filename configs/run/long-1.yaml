@@ -1,0 +1,35 @@
+# The long-horizon run of docs/design/protocol.md. Sixteen members that differ by seed alone, the odd-numbered at a
+# learning rate of 5e-5 and the even-numbered at 2.5e-5, and one baseline, `wide`, that makes four times the attempts
+# at every problem and is never ranked. Each step is 24 problems of the 12 training families (two of each), the same
+# for every member; every 25 steps and at the end a member is probed on the 144 fixed problems of the 18 training and
+# selection families and its adapter is kept. Schema: evotaste/config.py (LoRA rank 32 and the rest are its defaults).
+name: long-1
+model: Qwen/Qwen3-4B-Instruct-2507
+seed: 2026120501        # the training stream; new for this run
+fixed_seed: 2026120502  # the fixed problems of probes and evaluation; new for this run
+training:
+  steps: 300
+  problems: 24          # problems per step, each attempted `rollouts` times
+  rollouts: 4
+  max_tokens: 4096
+  lr: 5.0e-5
+  length: {free: 2048, slope: 0.25}
+probes: {every: 25, max_tokens: 4096}
+members:
+  - {id: m01, seed: 1001}
+  - {id: m02, seed: 1002, overrides: {lr: 2.5e-5}}
+  - {id: m03, seed: 1003}
+  - {id: m04, seed: 1004, overrides: {lr: 2.5e-5}}
+  - {id: m05, seed: 1005}
+  - {id: m06, seed: 1006, overrides: {lr: 2.5e-5}}
+  - {id: m07, seed: 1007}
+  - {id: m08, seed: 1008, overrides: {lr: 2.5e-5}}
+  - {id: m09, seed: 1009}
+  - {id: m10, seed: 1010, overrides: {lr: 2.5e-5}}
+  - {id: m11, seed: 1011}
+  - {id: m12, seed: 1012, overrides: {lr: 2.5e-5}}
+  - {id: m13, seed: 1013}
+  - {id: m14, seed: 1014, overrides: {lr: 2.5e-5}}
+  - {id: m15, seed: 1015}
+  - {id: m16, seed: 1016, overrides: {lr: 2.5e-5}}
+  - {id: wide, seed: 1017, role: baseline, overrides: {rollouts: 16}}
