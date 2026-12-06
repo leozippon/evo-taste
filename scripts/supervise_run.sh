@@ -64,15 +64,17 @@ print(total)
 EOF
 }
 
-min_ckpt() {
+min_ckpt() {  # the least committed step of the list's members that are still on their course (-1: not started)
   python3 - "$run" "$1" <<'EOF'
 import json, os, sys
 run, members = sys.argv[1], sys.argv[2].split(",")
 steps = []
 for m in members:
     p = os.path.join(run, "members", m, "state.json")
-    steps.append(json.load(open(p))["step"] if os.path.exists(p) else -1)
-print(min(steps))
+    state = json.load(open(p)) if os.path.exists(p) else {"status": "new", "step": -1}
+    if state["status"] not in ("done", "failed"):  # a finished member's step never moves again
+        steps.append(state["step"])
+print(min(steps, default=0))
 EOF
 }
 
@@ -107,7 +109,7 @@ pick_gpu() {
   done
 }
 
-stop_worker() {  # the worker defers SIGTERM while its server starts, so fall back to stopping the server
+stop_worker() {  # SIGTERM ends a worker at once unless a blocking call holds it; then its server is stopped, then it
   local pid=$1
   kill -TERM "$pid" 2>/dev/null
   for _ in $(seq 1 24); do kill -0 "$pid" 2>/dev/null || return 0; sleep 5; done

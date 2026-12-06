@@ -396,15 +396,20 @@ class Member:
     def commit(self) -> None:
         """Write the checkpoint of the current step (fp32 adapter and optimizer state: exact resume), then state.json,
         the commit point; then keep only what is still needed: the adapters of the probe steps (evaluation may name
-        them) and the current checkpoint, which alone keeps its optimizer state."""
+        them) and the current checkpoint, which alone keeps its optimizer state. A step is committed once, with one
+        exception: a member that fails at a step it could not make, which has the weights and optimizer state of
+        that step's checkpoint if there is one. That checkpoint is kept as it is and only the state is written, so
+        that no kill can leave the committed step without its checkpoint."""
         final = self.checkpoint_dir(self.state.step)
-        tmp = final.with_name(final.name + ".tmp")
-        shutil.rmtree(tmp, ignore_errors=True)
-        self.run.policy.save_adapter(self.weights, tmp)
-        if self.weights.optimizer is not None:
-            torch.save(self.weights.optimizer, tmp / "optimizer.pt")
-        shutil.rmtree(final, ignore_errors=True)  # a redone step after a crash
-        tmp.rename(final)
+        if not final.exists():
+            tmp = final.with_name(final.name + ".tmp")
+            shutil.rmtree(tmp, ignore_errors=True)
+            self.run.policy.save_adapter(self.weights, tmp)
+            if self.weights.optimizer is not None:
+                torch.save(self.weights.optimizer, tmp / "optimizer.pt")
+            tmp.rename(final)
+        elif self.state.status != "failed":
+            raise RuntimeError(f"{final} exists: step {self.state.step} of {self.id} is committed already")
         write_json(self.dir / "state.json", dataclasses.asdict(self.state))
         probe_steps = {p["step"] for p in self.state.probes}
         for path in (self.dir / "checkpoints").glob("step_*"):

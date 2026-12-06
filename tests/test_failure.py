@@ -128,6 +128,53 @@ def test_a_step_that_fails_twice_fails_the_member_and_the_others_go_on(unperturb
     assert again.sampler.calls == 0  # nothing restarts a failed member
 
 
+def test_a_member_that_fails_keeps_its_committed_checkpoint_so_that_no_kill_can_strand_the_run(tmp_path, base_model,
+                                                                                                  monkeypatch):
+    """With a checkpoint at every step the step a member fails at is the committed one, and its checkpoint holds the
+    very weights the member has. Recording the failure must not touch it: a kill between removing it and replacing
+    it would leave every restart with "optimizer.pt is missing", for the member and for the whole list."""
+    import shutil
+
+    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
+    tried = faulty(monkeypatch, "b", 1, times=99)
+    committed = run_dir / "members" / "b" / "checkpoints" / "step_000001"
+    real = shutil.rmtree
+
+    def rmtree(path, *args, **kw):  # the kill, at the worst moment: the committed checkpoint just removed
+        real(path, *args, **kw)
+        if Path(path) == committed and len(tried) == 2:
+            raise KeyboardInterrupt
+    monkeypatch.setattr(member_module.shutil, "rmtree", rmtree)
+    engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])  # no kill: nothing removes it
+    monkeypatch.setattr(member_module.shutil, "rmtree", real)
+    assert state(run_dir, "b")["status"] == "failed" and state(run_dir, "b")["step"] == 1
+    assert sorted(p.name for p in committed.iterdir()) == ["adapter_config.json", "adapter_model.safetensors",
+                                                           "optimizer.pt"]
+    # and a kill before the state is written leaves a run that resumes: b tries its step again, and fails again
+    real_write = member_module.write_json
+    run_dir = engine_fakes.stub_run_dir(tmp_path / "again", "r", MEMBERS)
+    tried.clear()
+
+    def killed(path, data):
+        if isinstance(data, dict) and data.get("status") == "failed":
+            raise KeyboardInterrupt
+        real_write(path, data)
+    monkeypatch.setattr(member_module, "write_json", killed)
+    with pytest.raises(KeyboardInterrupt):
+        engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a", "b"])
+    monkeypatch.setattr(member_module, "write_json", real_write)
+    assert state(run_dir, "b")["status"] == "active" and state(run_dir, "b")["step"] == 1
+    engine_fakes.advance(run_dir, base_model, tmp_path / "shm3", ["a", "b"])
+    assert state(run_dir, "b")["status"] == "failed" and state(run_dir, "a")["status"] == "done"
+    # any other second commit of a step is a bug, and says so
+    live = engine_fakes.FakeRun(run_dir)
+    live.policy = make_policy(base_model)
+    member = Member(live, "a")
+    member.weights = live.policy.new_member(seed=1)
+    with pytest.raises(RuntimeError, match="step 4 of a is committed already"):
+        member.commit()
+
+
 def test_an_update_that_is_not_finite_changes_nothing_and_says_so(base_model):
     policy = make_policy(base_model)
     member = policy.new_member(seed=3, b_std=0.05)
@@ -147,20 +194,6 @@ def test_an_update_that_is_not_finite_changes_nothing_and_says_so(base_model):
         assert all(torch.equal(torch.as_tensor(v[n]), state_before[k][n]) for n in v)
 
 
-def test_the_supervisor_counts_a_failed_member_as_finished(tmp_path):
-    script = SCRIPT.read_text()
-    start = script.index("finished() {")
-    function = script[start:script.index("\nmin_ckpt() {", start)]
-    run = tmp_path / "runs" / "r"
-    for m, status in (("a", "done"), ("b", "failed"), ("c", "active")):
-        (run / "members" / m).mkdir(parents=True)
-        (run / "members" / m / "state.json").write_text('{"status": "%s"}' % status)
-
-    def finished(members):
-        return subprocess.run(["bash", "-c", f'run={run}\n{function}\nfinished "{members}"']).returncode == 0
-    assert finished("a,b") and not finished("a,c") and not finished("a,new")
-
-
 # The supervisor: the real script, in a directory with a stand-in worker module, cards with room and no waiting.
 
 WORKER = '''"""A stand-in for `python -m evotaste.worker run <run> --members <list>`: what it does is written in
@@ -176,6 +209,8 @@ def step():
     for m in members.split(","):
         path = os.path.join(run, "members", m, "state.json")
         state = json.load(open(path)) if os.path.exists(path) else {"status": "active", "step": 0, "probes": []}
+        if state["status"] in ("done", "failed"):
+            continue
         state["step"] += 1
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path + ".tmp", "w") as f:
@@ -255,6 +290,24 @@ def test_the_supervisor_leaves_a_list_alone_after_three_restarts_without_progres
     assert log.count("NOT started again: a,b was restarted 3 times in a row without a newly committed step") == 1
 
 
+def member_state(root: Path, member: str, **state) -> dict:
+    """Read a member's state, or write one first."""
+    path = root / "runs" / "r" / "members" / member / "state.json"
+    if state:
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"probes": [], **state}))
+    return json.loads(path.read_text())
+
+
+def test_the_supervisor_never_starts_a_list_whose_members_are_all_done_or_failed(supervised):
+    root, logs, start, wait = supervised
+    member_state(root, "d", status="done", step=4)
+    member_state(root, "f", status="failed", step=2)
+    start("d,f\nd,new\nc\n", {"d,f": "run", "d,new": "commit", "c": "commit"})
+    wait(lambda: starts(root).count("c") >= 3)
+    assert "d,f" not in starts(root) and "d,new" in starts(root)  # a member that has not started is not finished
+
+
 def test_the_supervisor_hands_regrouped_members_over_at_a_checkpoint(supervised):
     root, logs, start, wait = supervised
     start("x,y,z\n", {"x,y,z": "run", "x,y": "run", "z": "run"})
@@ -265,5 +318,21 @@ def test_the_supervisor_hands_regrouped_members_over_at_a_checkpoint(supervised)
     stop = log.index("its list is no longer in lists (x,y,z)")
     assert all(log.index(f"): {members}\n") > stop for members in ("x,y", "z"))  # only after the old worker was stopped
     assert sorted(starts(root)[1:]) == ["x,y", "z"] and not (logs / "stalled").exists()
-    steps = [json.loads((root / "runs" / "r" / "members" / m / "state.json").read_text())["step"] for m in "xyz"]
-    assert min(steps) >= 1  # the old worker was stopped after a checkpoint of all its members, not before
+    assert min(member_state(root, m)["step"] for m in "xyz") >= 1  # after a checkpoint of all its members, not before
+
+
+def test_a_failed_member_does_not_hold_up_the_hand_over_or_an_upgrade(supervised):
+    """A failed member's step never moves again; the checkpoint the supervisor waits for is the other members'."""
+    root, logs, start, wait = supervised
+    member_state(root, "z", status="failed", step=0)
+    start("x,y,z\n", {"x,y,z": "run", "x,y": "run"})
+    wait(lambda: starts(root) == ["x,y,z"])
+    time.sleep(1.2)  # the flag counts for workers started before it, by the second
+    (logs / "upgrade-after").write_text("")  # stop it after its next checkpoint and start it again on new code
+    wait(lambda: starts(root) == ["x,y,z", "x,y,z"])
+    assert "for upgrade: x,y,z" in (logs / "supervisor.log").read_text()
+    (logs / "upgrade-after").unlink()
+    (logs / "lists").write_text("x,y\nz\n")  # and the hand-over: z alone is finished, and is not started
+    wait(lambda: starts(root)[2:] == ["x,y"])
+    assert "its list is no longer in lists (x,y,z)" in (logs / "supervisor.log").read_text()
+    assert member_state(root, "z") == {"probes": [], "status": "failed", "step": 0} and not (logs / "stalled").exists()
