@@ -233,7 +233,7 @@ def supervised(tmp_path):
     for pid in subprocess.run(["pgrep", "-f", "^python -m evotaste.worker run runs/r --members "], capture_output=True,
                               text=True).stdout.split():
         try:  # only the stand-ins started in this test's directory, each by its PID
-            if os.readlink(f"/proc/{pid}/cwd") == str(tmp_path):
+            if os.readlink(f"/proc/{pid}/cwd") == os.path.realpath(tmp_path):
                 os.kill(int(pid), 15)
         except OSError:
             pass

@@ -32,6 +32,7 @@ run=$1
 name=$(basename "$run")
 dir="logs/$name"
 log="$dir/supervisor.log"
+here=$(pwd -P)  # as /proc gives a worker's directory: links resolved
 restarts=3  # restarts in a row without progress after which a list is left alone
 declare -A seen_ckpt started_at idle
 
@@ -83,7 +84,7 @@ my_gpus() {  # the CUDA_VISIBLE_DEVICES of our workers (a card, or a pair)
 
 live_workers() {  # "pid list" of every live worker of this run, started in this directory
   for pid in $(pgrep -u "$USER" -f "^python -m evotaste.worker run $run --members "); do
-    [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$PWD" ] || continue  # another checkout's run of the same name
+    [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$here" ] || continue  # another checkout's run of the same name
     echo "$pid $(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -A1 -x -e --members | tail -n 1)"
   done
 }
