@@ -121,16 +121,31 @@ def between_lineages(lineage, problem, y) -> dict | None:
 
 def rank_correlation(x, y, seed: int = SEED) -> tuple[float, float]:
     """Spearman's rho of x and y and its two-sided permutation p (exact up to 8 points, else 100,000 draws)."""
-    rx, ry = rankdata(x), rankdata(y)
-    if np.std(rx) == 0 or np.std(ry) == 0:
+    return _permuted(rankdata(x), rankdata(y), seed)
+
+
+def partial_rank_correlation(x, y, z, seed: int = SEED) -> tuple[float, float]:
+    """Spearman's partial rho of x and y given z: the correlation of what a linear fit on the ranks of z leaves of the
+    ranks of x and of the ranks of y, and its two-sided permutation p (those residuals permuted, as above). It says
+    whether x goes with y beyond what z already accounts for."""
+    rz = rankdata(z)
+    rz = rz - rz.mean()
+
+    def left(r):
+        r = r - r.mean()
+        return r - (r @ rz / (rz @ rz)) * rz if rz @ rz > 0 else r
+    return _permuted(left(rankdata(x)), left(rankdata(y)), seed)
+
+
+def _permuted(a: np.ndarray, b: np.ndarray, seed: int) -> tuple[float, float]:
+    """The correlation of a and b and its two-sided p under permutations of b; NaN when either does not vary."""
+    a, b = a - a.mean(), b - b.mean()
+    if np.linalg.norm(a) < 1e-9 or np.linalg.norm(b) < 1e-9:
         return float("nan"), float("nan")
-    rho = float(np.corrcoef(rx, ry)[0, 1])
-    if len(ry) <= 8:
-        perms = np.array(list(itertools.permutations(ry)))
+    rho = float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
+    if len(b) <= 8:
+        perms = np.array(list(itertools.permutations(b)))
     else:
         rng = np.random.default_rng(seed)
-        perms = np.array([rng.permutation(ry) for _ in range(100_000)])
-    cx = (rx - rx.mean()) / np.linalg.norm(rx - rx.mean())
-    cy = (perms - perms.mean(1, keepdims=True)) / np.linalg.norm(perms - perms.mean(1, keepdims=True), axis=1,
-                                                                 keepdims=True)
-    return rho, float(np.mean(np.abs(cy @ cx) >= abs(rho) - 1e-12))
+        perms = np.array([rng.permutation(b) for _ in range(100_000)])
+    return rho, float(np.mean(np.abs(perms @ a) / (np.linalg.norm(a) * np.linalg.norm(b)) >= abs(rho) - 1e-12))

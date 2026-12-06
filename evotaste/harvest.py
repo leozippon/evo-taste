@@ -3,6 +3,7 @@ opening of the blind families, and the comparisons made on them.
 
   python -m evotaste.harvest rank runs/<name> --tag T --early-tag E [--step S]
   python -m evotaste.harvest blind runs/<name> [--shard i/n] [--chunk 32] [server overrides]
+  python -m evotaste.harvest method runs/<name>
   python -m evotaste.harvest report runs/<name> [--boot 2000]
 
 rank    From a complete evaluation of every member's last kept adapter and the base model on the fixed problems
@@ -18,8 +19,13 @@ blind   The evaluation of exactly the manifest's adapters (every member's and ba
         every invocation is appended to docs/blind-ledger.md before anything is built or generated. Only then is
         the process unsealed (open_tasks.unseal) and the blind problems built, into the evaluation's own directory
         runs/<name>/eval/blind/. Nothing else builds, loads or scores a blind family.
+method  After the blind evaluation, the phase instrument on the valid attempts of every member's last adapter: in
+        the harvest's evaluation (training and selection families) and in the blind evaluation, whose programs it runs
+        again on that evaluation's own problems under that evaluation's receipt, the ledger line of its opening
+        (`blind_receipt`); nothing is generated and no line is added. Stages under results/<name>/harvest/phases/.
 report  The protocol's comparisons on the blind families, with paired bootstrap intervals over problems within
-        families, to results/<name>/harvest/.
+        families, to results/<name>/harvest/; with the readings of `method`, also whether a member's method on the
+        training families goes with its method on the selection and blind families and with its blind score (H4).
 """
 
 from __future__ import annotations
@@ -38,10 +44,11 @@ import yaml
 from evotaste import evaluate, open_tasks, stages
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
 from evotaste.member import Run, load_state
-from evotaste.method.stats import Boot, fig, rank_correlation
+from evotaste.method import comparison, phases
+from evotaste.method.stats import Boot, fig, partial_rank_correlation, rank_correlation
 from evotaste.open_tasks import problems
 from evotaste.open_tasks.harness import SCORING
-from evotaste.records import atomic_write, now, read_jsonl_gz, write_jsonl_gz
+from evotaste.records import atomic_write, now, read_json, read_jsonl_gz, write_jsonl_gz
 from evotaste.trainer import adapter_sha256
 
 log = logging.getLogger("evotaste.harvest")
@@ -182,6 +189,46 @@ def blind(run_dir: Path, shard: str, chunk: int, overrides: dict) -> None:
                       manifest_sha256=hashlib.sha256(manifest_path(run.cfg.name).read_bytes()).hexdigest())
 
 
+def blind_receipt(run: Run) -> open_tasks.Receipt:
+    """The receipt of the run's blind evaluation as it exists: the ledger line of its opening. For the instruments
+    that read that evaluation's attempts afterwards. Refused unless the blind evaluation is complete, was made under
+    the harvest manifest as it is now, and the ledger holds its opening."""
+    path, out = manifest_path(run.cfg.name), evaluate.tag_dir(run.dir, evaluate.BLIND_TAG)
+    if not path.exists() or not (out / "summary.json").exists():
+        raise PermissionError(f"there is no complete blind evaluation of {run.cfg.name} to read")
+    sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    if read_json(out / "summary.json")["manifest_sha256"] != sha:
+        raise PermissionError(f"the blind evaluation of {run.cfg.name} was made under another manifest than {path}")
+    for line in LEDGER.read_text().splitlines() if LEDGER.exists() else []:
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) > 4 and (cells[2], cells[4]) == (run.cfg.name, sha):
+            return open_tasks.Receipt(line + "\n")
+    raise PermissionError(f"{LEDGER} holds no opening of {run.cfg.name} under the manifest {sha[:12]}")
+
+
+def phase_stage(run: Run, tag: str, label: str) -> tuple[Path, dict]:
+    """(directory, settings) of the phase readings of one label of an evaluation, as `method` makes them."""
+    summary = evaluate.tag_dir(run.dir, tag) / "summary.json"
+    return (Path("results") / run.cfg.name / "harvest" / "phases" / tag / label,
+            {"label": label, "reading": phases.READING, "evaluation": stages.sha256_file(summary)})
+
+
+def method(run_dir: Path) -> None:
+    run = Run(run_dir)
+    receipt = blind_receipt(run)  # before anything else: without it there is nothing to read
+    manifest = yaml.safe_load(manifest_path(run.cfg.name).read_text())
+    log.warning("reading the blind evaluation's attempts under its receipt: %s", receipt.line.strip())
+    open_tasks.unseal(receipt)
+    blind_problems = read_jsonl_gz(evaluate.tag_dir(run.dir, evaluate.BLIND_TAG) / "problems.jsonl.gz")
+    by_id = {p["id"]: p for p in [*run.fixed, *blind_problems]}
+    for tag in (manifest["harvest"]["tag"], evaluate.BLIND_TAG):
+        _, records = evaluate.read(run.dir, tag)
+        for e in manifest["harvest"]["members"]:
+            label = f"{e['member']}@{e['step']}"
+            comparison.measure_label(*phase_stage(run, tag, label), [r for r in records if r["adapter"] == label],
+                                     by_id)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # report
 
@@ -230,7 +277,46 @@ def best_of(k: int, n: int) -> np.ndarray:
     return np.array([math.comb(n - r, k - 1) for r in range(1, n + 1)]) / math.comb(n, k)
 
 
-def comparisons(blind: Scores, ranked: list[dict], baselines: list[dict], early: str | None, base: dict) -> dict:
+def method_figures(blind: Scores, ranked: list[dict], readings: dict[str, list[dict]]) -> dict:
+    """H4 across the ranked members, from the phase readings of each member's valid attempts (`readings`: label ->
+    readings, each with its role). A member's share of attempts with a mechanical feature on the training families is
+    set against the same share on the selection and on the blind families (rank correlation), and against its blind
+    score given its training score (partial rank correlation: does method say anything about blind score that
+    training score does not). Correlations are over the members that have readings on both sides, four at least."""
+    labels = [f"{e['member']}@{e['step']}" for e in ranked]
+
+    def share(role: str, feature: str) -> np.ndarray:
+        out = []
+        for label in labels:
+            fs = [f for r in readings.get(label, []) if r["role"] == role and (f := phases.features(r)) is not None]
+            out.append(sum(f[feature] for f in fs) / len(fs) if fs else float("nan"))
+        return np.array(out)
+
+    def correlation(measure, *vectors) -> dict | None:
+        keep = ~np.isnan(np.stack(vectors)).any(axis=0)
+        if keep.sum() < 4:
+            return None
+        rho, p = measure(*(v[keep] for v in vectors))
+        return None if math.isnan(rho) else {"rho": round(rho, 4), "permutation_p": round(p, 4),
+                                             "members": int(keep.sum())}
+
+    training_score = np.array([e["training"] for e in ranked], float)
+    blind_score = np.array([float(blind.mean[label].mean()) for label in labels])
+    out = {"training_score_with_blind_score": correlation(rank_correlation, training_score, blind_score),
+           "features": {}}
+    for feature in phases.features({"phase": False, "effect": None, "kinds": []}):
+        t, s, b = (share(role, feature) for role in ("training", "selection", "blind"))
+        entry = {"training_with_selection": correlation(rank_correlation, t, s),
+                 "training_with_blind": correlation(rank_correlation, t, b),
+                 "with_blind_score_given_training_score": correlation(partial_rank_correlation, t, blind_score,
+                                                                      training_score)}
+        if any(entry.values()):
+            out["features"][feature] = entry
+    return out
+
+
+def comparisons(blind: Scores, ranked: list[dict], baselines: list[dict], early: str | None, base: dict,
+                readings: dict | None = None) -> dict:
     """The comparisons on the blind families for one set of ranked members (the population, or a learning-rate
     stratum of it, in rank order): its harvested member against the base model, the median member (the median of the
     members' blind scores), the member chosen by training score and each baseline; the rank correlation of selection
@@ -264,21 +350,25 @@ def comparisons(blind: Scores, ranked: list[dict], baselines: list[dict], early:
             label(e): fig(blind.draws(mix - s[label(e)])) for e in baselines}}
     if early is not None:
         out["late_minus_early"] = {"early": early, "difference": fig(blind.draws(s[first] - s[early]))}
+    if readings is not None:
+        out["method"] = method_figures(blind, ranked, readings)
     return out
 
 
-def figures(manifest: dict, selection_records: list[dict], blind_records: list[dict], b: int) -> dict:
+def figures(manifest: dict, selection_records: list[dict], blind_records: list[dict], b: int,
+            readings: dict | None = None) -> dict:
     blind, selection = Scores(blind_records, b), Scores(selection_records, b, "selection")
     members = [e for e in manifest["harvest"]["members"] if e["role"] == "member"]
     baselines = [e for e in manifest["harvest"]["members"] if e["role"] == "baseline"]
     early = next(e for e in manifest["early"]["members"] if e["member"] == manifest["early"]["harvested"])
     out = {"problems": len(blind.ids), "families": sorted({r["family"] for r in blind_records}),
-           "all": comparisons(blind, members, baselines, f"{early['member']}@{early['step']}", manifest["base"]),
+           "all": comparisons(blind, members, baselines, f"{early['member']}@{early['step']}", manifest["base"],
+                              readings),
            "by_lr": {}, "scores": {}}
     for lr in sorted({e["lr"] for e in members}):  # each stratum's own harvest, in the population's rank order
         stratum = [e for e in members if e["lr"] == lr]
         out["by_lr"][f"{lr:g}"] = comparisons(blind, stratum, [e for e in baselines if e["lr"] == lr], None,
-                                              manifest["base"])
+                                              manifest["base"], readings)
     for label in blind.labels:  # every adapter's scores, and what attempts with a sign of introspection change
         on_selection = label in selection.labels
         out["scores"][label] = {
@@ -322,6 +412,16 @@ def text(fg: dict, manifest: dict) -> str:
         if "late_minus_early" in c:
             lines.append(f"  4. harvested minus the early harvest ({c['late_minus_early']['early']}) "
                          f"{_f(c['late_minus_early']['difference'])}")
+        if "method" in c:
+            def r(x):
+                return "-" if x is None else f"{x['rho']:+.2f} (p {x['permutation_p']:.3f}, {x['members']} members)"
+            m = c["method"]
+            lines.append("  5. method (H4), rank correlations across members; training score with blind score "
+                         f"{r(m['training_score_with_blind_score'])}. A feature's share on the training families:")
+            for feature, x in m["features"].items():
+                lines.append(f"       {feature:24s} with its share on selection {r(x['training_with_selection'])}, on "
+                             f"blind {r(x['training_with_blind'])}; with blind score given training score "
+                             f"{r(x['with_blind_score_given_training_score'])}")
 
     block("the population", fg["all"])
     for lr, c in fg["by_lr"].items():
@@ -344,7 +444,14 @@ def report(run_dir: Path, b: int) -> None:
     summary, blind_records = evaluate.read(run.dir, evaluate.BLIND_TAG)
     if summary["manifest_sha256"] != hashlib.sha256(manifest_path(run.cfg.name).read_bytes()).hexdigest():
         raise SystemExit(f"the blind evaluation was made under another manifest than {manifest_path(run.cfg.name)}")
-    fg = figures(manifest, selection, blind_records, b)
+    stages_of = {(tag, f"{e['member']}@{e['step']}"): phase_stage(run, tag, f"{e['member']}@{e['step']}")
+                 for tag in (manifest["harvest"]["tag"], evaluate.BLIND_TAG) for e in manifest["harvest"]["members"]}
+    readings = None  # H4 needs `harvest method` first: every member's readings, of both evaluations
+    if all((directory / "manifest.json").exists() for directory, _ in stages_of.values()):
+        readings = {}
+        for (_, label), (directory, expected) in stages_of.items():
+            readings.setdefault(label, []).extend(stages.read_stage(directory, expected))
+    fg = figures(manifest, selection, blind_records, b, readings)
     out = Path("results") / run.cfg.name / "harvest"
     out.mkdir(parents=True, exist_ok=True)
     (out / "figures.json").write_text(json.dumps(fg, indent=1, default=float))
@@ -365,6 +472,8 @@ def main(argv=None) -> None:
     bl.add_argument("--shard", default="0/1", help="i/n: this process makes the chunks whose index is i mod n")
     bl.add_argument("--chunk", type=int, default=evaluate.CHUNK)
     server_options(bl)
+    me = sub.add_parser("method", help="the phase instrument on the harvest's and the blind evaluation's attempts")
+    me.add_argument("run_dir", type=Path)
     rp = sub.add_parser("report", help="the comparisons on the blind families")
     rp.add_argument("run_dir", type=Path)
     rp.add_argument("--boot", type=int, default=2000)
@@ -374,6 +483,8 @@ def main(argv=None) -> None:
         logged(rank, args.run_dir, args.tag, args.early_tag, args.step)
     elif args.cmd == "blind":
         logged(blind, args.run_dir, args.shard, args.chunk, server_overrides(args))
+    elif args.cmd == "method":
+        logged(method, args.run_dir)
     else:
         logged(report, args.run_dir, args.boot)
 

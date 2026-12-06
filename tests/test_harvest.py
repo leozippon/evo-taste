@@ -121,7 +121,7 @@ def blind_family(monkeypatch):
                                                    if open_tasks.roles()[n] != "blind"}, "tsp": "makespan"})
     built = []
 
-    def build(jobs, receipt=None):
+    def build(jobs, receipt=None, **how):
         built.append((receipt, [j[0] for j in jobs]))
         return (engine_fakes.stub_problem(j[0], j[1]) for j in jobs)
     monkeypatch.setattr(problems, "build", build)
@@ -175,8 +175,12 @@ def test_the_blind_evaluation_refuses_without_a_committed_unmodified_manifest_of
     assert len(samplers) == served and blind_family == []  # no server, no problem
 
 
-def test_the_blind_evaluation_opens_the_blind_families_once_for_exactly_the_manifest_s_adapters(repo, blind_family):
+def test_the_blind_evaluation_opens_the_blind_families_once_for_exactly_the_manifest_s_adapters(repo, blind_family,
+                                                                                               monkeypatch):
     run_dir, samplers = repo
+    tmp_results = run_dir.parents[1] / "results" / "r" / "harvest"
+    with pytest.raises(PermissionError, match="no complete blind evaluation"):
+        harvest.method(run_dir)  # before the blind evaluation there is nothing to read, and no receipt
     harvest.rank(run_dir, "final", "early", None)
     commit_manifest()
     manifest = yaml.safe_load(harvest.manifest_path("r").read_text())
@@ -210,18 +214,45 @@ def test_the_blind_evaluation_opens_the_blind_families_once_for_exactly_the_mani
     with pytest.raises(SystemExit, match="the blind evaluation's"):
         evaluate.run_evaluation(run_dir, ["base"], 2, "0/1", "blind", 4, {})
 
+    # afterwards the phase instrument may read that evaluation's attempts, under its receipt: the ledger's line
+    from evotaste.method import phases
+
+    measured = []
+
+    def measure(jobs):  # a stand-in for the instrument: the stub's programs are not programs
+        measured.append((open_tasks._UNSEALED, sorted({problem["id"] for _, problem, _, _ in jobs})))
+        open_tasks.candidates(fam.name for fam, _, _, _ in jobs)
+        return [{"phase": len(program) % 2 == 0, "effect": "working" if len(program) % 4 == 0 else None,
+                 "kinds": [], "elsewhere": [], "instances": []} for _, _, program, _ in jobs]
+    monkeypatch.setattr(phases, "measure", measure)
+    monkeypatch.setattr(open_tasks, "_UNSEALED", None)  # another process, later
+    harvest.method(run_dir)
+    assert len(ledger.read_text()[len(LEDGER):].splitlines()) == 2  # nothing is generated: no line is added
+    seals = {seal for seal, _ in measured}
+    assert seals == {open_tasks.Receipt(rows[0] + "\n")}  # the line of the first opening under this manifest
+    assert any(all(i.startswith("tsp/") for i in ids) for _, ids in measured)  # blind programs on their own problems
+    phase_dirs = sorted(p.parent.relative_to(tmp_results / "phases").as_posix()
+                        for p in (tmp_results / "phases").rglob("manifest.json"))
+    assert phase_dirs == sorted(f"{tag}/{m}@4" for tag in ("blind", "final") for m in "abcw")
+
     # the report reads the blind evaluation made under this manifest, and only that
     harvest.report(run_dir, 50)
     report = (run_dir.parents[1] / "results" / "r" / "harvest" / "report.txt").read_text()
     for part in ("== the population: 3 members", "== learning rate 0.001: 2 members",
                  "== learning rate 0.0005: 1 members", "1. harvested minus the base model", "minus w@4",
                  "2. selection and blind scores across members", "4. harvested minus the early harvest",
-                 "== scores by adapter"):
+                 "5. method (H4), rank correlations across members", "== scores by adapter"):
         assert part in report, part
     path = harvest.manifest_path("r")
     path.write_text(path.read_text() + "\n")
     with pytest.raises(SystemExit, match="made under another manifest"):
         harvest.report(run_dir, 50)
+    with pytest.raises(PermissionError, match="made under another manifest"):
+        harvest.blind_receipt(engine_fakes.FakeRun(run_dir))  # the receipt is this evaluation's under this manifest
+    path.write_text(path.read_text()[:-1])
+    ledger.write_text(LEDGER)
+    with pytest.raises(PermissionError, match="holds no opening of r under the manifest"):
+        harvest.blind_receipt(engine_fakes.FakeRun(run_dir))
 
 
 def records_of(scores: dict, flagged=()) -> list[dict]:
@@ -286,4 +317,28 @@ def test_the_comparisons_are_what_the_protocol_says():
     assert s["blind"]["value"] > mean["m0@9"] and s["selection_flagged_attempts"] == 0
     assert fg["scores"]["m3@1"]["selection"] is None  # the early harvest is not in the harvest's own evaluation
     text = harvest.text(fg, {"run": "x"})
-    assert "3. best of four random members" in text and "flagged 2" in text
+    assert "3. best of four random members" in text and "flagged 2" in text and "5. method" not in text
+
+    # H4: a member's method on the training families against the same on selection and blind families, and against
+    # its blind score given its training score. Member j has a phase in j of 6 training attempts and in the same
+    # share of its selection attempts; on blind attempts the order is reversed.
+    def attempts(j, role, k):
+        return [{"role": role, "phase": i < k, "effect": "working" if i < k else None, "kinds": []} for i in range(6)]
+    readings = {f"m{j}@9": attempts(j, "training", j) + attempts(j, "selection", j) + attempts(j, "blind", 5 - j)
+                + [{"role": "training", "phase": None, "effect": "unknown", "kinds": []}] for j in range(n)}
+    m = harvest.method_figures(blind, ranked, readings)
+    phase = m["features"]["has a phase"]
+    assert (phase["training_with_selection"]["rho"], phase["training_with_blind"]["rho"]) == (1.0, -1.0)
+    assert phase["training_with_selection"]["members"] == n and phase["training_with_selection"]["permutation_p"] < 0.01
+    training = [e["training"] for e in ranked]
+    assert m["training_score_with_blind_score"]["rho"] == pytest.approx(harvest.rank_correlation(training, members)[0],
+                                                                        abs=1e-4)
+    rho, p = harvest.partial_rank_correlation(list(range(n)), members, training)
+    assert phase["with_blind_score_given_training_score"] == {"rho": round(rho, 4), "permutation_p": round(p, 4),
+                                                              "members": n}
+    assert "kind: annealing" not in m["features"]  # a feature nobody shows says nothing
+    few = harvest.method_figures(blind, ranked[:3], readings)  # too few members for a rank correlation
+    assert few["features"] == {} and few["training_score_with_blind_score"] is None
+    with_method = harvest.figures(manifest, selection_records, records_of(blind_scores), 50, readings)
+    assert "5. method (H4)" in harvest.text(with_method, {"run": "x"})
+    assert with_method["by_lr"]["0.0005"]["method"]["features"] == {}  # three members in a stratum: too few

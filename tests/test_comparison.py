@@ -147,6 +147,27 @@ def _records():
                                                                 "import networkx")]}
 
 
+def test_partial_rank_correlation_is_what_is_left_beyond_the_third_variable():
+    z = np.arange(12.0)
+
+    def swapped(*pairs):  # z with some of its values exchanged
+        v = z.copy()
+        for i, j in pairs:
+            v[i], v[j] = v[j], v[i]
+        return v
+    x, y = swapped((0, 1), (4, 5), (8, 9)), swapped((2, 3), (6, 7), (10, 11))  # they go together only through z
+    rho, _ = stats.rank_correlation(x, y)
+    partial, p = stats.partial_rank_correlation(x, y, z)
+    rxy, rxz, ryz = (stats.rank_correlation(u, v)[0] for u, v in ((x, y), (x, z), (y, z)))
+    assert partial == pytest.approx((rxy - rxz * ryz) / np.sqrt((1 - rxz ** 2) * (1 - ryz ** 2)))  # the textbook form
+    assert rho > 0.95 and abs(partial) < 0.05 and p > 0.9
+    shared = [(0, 3), (4, 7), (8, 11)]  # and what x and y share beyond z shows
+    partial, p = stats.partial_rank_correlation(swapped(*shared), swapped(*shared, (5, 6)), z)
+    assert partial > 0.95 and p < 0.001
+    assert all(np.isnan(v) for v in stats.partial_rank_correlation(z, y, z))  # nothing of x is left beyond z
+    assert stats.partial_rank_correlation(x, y, np.ones(12))[0] == pytest.approx(rho)  # a constant accounts for nothing
+
+
 def test_level_and_libraries_on_fabricated_records():
     records = _records()
     idx = rep.Index(records, 50)

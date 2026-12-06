@@ -229,23 +229,28 @@ def run_pairs(cfg: dict) -> None:
     log.info("wrote %d pairs: %s", len(pairs), dict(collections.Counter(p["kind"] for p in pairs)))
 
 
+def measure_label(out: Path, expected: dict, records: list[dict], by_id: dict) -> list[dict]:
+    """The stage `out`: every valid attempt among one label's evaluation records read and measured by the phase
+    instrument on its problem (`by_id`). Made once; a stage of other settings is refused."""
+    if stages.chunk_path(out, 0).exists():
+        return stages.read_stage(out, expected)
+    rs = sorted((r for r in records if r["valid"]), key=lambda r: (r["problem"], r["sample"]))
+    readings = phases.measure([(family(r["family"]), by_id[r["problem"]], r["program"],
+                                [x["value"] for x in r["instances"]]) for r in rs])
+    stages.open_stage(out, expected, len(rs), max(len(rs), 1))
+    write_jsonl_gz(stages.chunk_path(out, 0), [
+        {k: r[k] for k in ("problem", "family", "role", "sample", "reward")} | reading
+        for r, reading in zip(rs, readings)])
+    log.info("%s: %d valid attempts read and measured", out, len(rs))
+    return stages.read_stage(out, expected)
+
+
 def run_phases(cfg: dict) -> None:
     """Every valid attempt of every label read and measured by the phase instrument, a stage per label."""
     groups, shas = read_evaluations(cfg)
     by_id = {p["id"]: p for p in problems.fixed(Path(cfg["run"]))}
     for label in groups:
-        out, expected = Path(cfg["out"]) / "phases" / label, settings(cfg, "phases", shas, label)
-        if stages.chunk_path(out, 0).exists():
-            stages.check(out, expected)
-            continue
-        rs = sorted((r for r in groups[label] if r["valid"]), key=lambda r: (r["problem"], r["sample"]))
-        readings = phases.measure([(family(r["family"]), by_id[r["problem"]], r["program"],
-                                    [x["value"] for x in r["instances"]]) for r in rs])
-        stages.open_stage(out, expected, len(rs), max(len(rs), 1))
-        write_jsonl_gz(stages.chunk_path(out, 0), [
-            {k: r[k] for k in ("problem", "family", "role", "sample", "reward")} | reading
-            for r, reading in zip(rs, readings)])
-        log.info("%s: %d valid attempts read and measured", label, len(rs))
+        measure_label(Path(cfg["out"]) / "phases" / label, settings(cfg, "phases", shas, label), groups[label], by_id)
 
 
 def run_judge(cfg: dict, shard: str, overrides: dict) -> None:
