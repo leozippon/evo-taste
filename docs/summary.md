@@ -31,4 +31,4 @@ The current design is the outcome of three earlier stages.
 
 ## Status
 
-The long-horizon run is being prepared: the environment is being extended from 8 to 24 families and the code has been reduced to what this run needs. No blind family has been opened.
+The long-horizon run started on 5 December 2026: sixteen members and one wide baseline of a 4B model, 300 steps each, on 24 families of open tasks (12 for training, 6 for selection, 6 blind). The code was reduced to what this run needs. No blind family has been opened.
