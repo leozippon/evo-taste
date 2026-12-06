@@ -1,6 +1,14 @@
 """The failure rule: a member whose probe score on the training families is below half the base model's at two
 consecutive probes has failed, and so has one whose step cannot be made twice in a row. A failed member stops, is
-recorded with the step and the reason, keeps its adapters, and the worker goes on with the others."""
+recorded with the step and the reason, keeps its adapters, and the worker goes on with the others. And the
+supervisor's side of failure: a failed member is finished, a list that makes no progress is left alone after three
+restarts, and regrouped members are handed over at a checkpoint."""
+
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
 
 import pytest
 import torch
@@ -13,6 +21,7 @@ from tests import engine_fakes
 from tests.conftest import TINY_PROFILE, make_policy, random_groups
 
 MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]
+SCRIPT = Path(__file__).parents[1] / "scripts" / "supervise_run.sh"
 
 
 @pytest.fixture(autouse=True)
@@ -139,9 +148,7 @@ def test_an_update_that_is_not_finite_changes_nothing_and_says_so(base_model):
 
 
 def test_the_supervisor_counts_a_failed_member_as_finished(tmp_path):
-    import subprocess
-
-    script = (engine_fakes.Path(__file__).parents[1] / "scripts" / "supervise_run.sh").read_text()
+    script = SCRIPT.read_text()
     start = script.index("finished() {")
     function = script[start:script.index("\nmin_ckpt() {", start)]
     run = tmp_path / "runs" / "r"
@@ -154,56 +161,109 @@ def test_the_supervisor_counts_a_failed_member_as_finished(tmp_path):
     assert finished("a,b") and not finished("a,c") and not finished("a,new")
 
 
-def test_the_supervisor_leaves_a_list_alone_after_three_restarts_without_progress(tmp_path):
-    """The real script with a worker that dies at once, a card with room and no waiting: one start, three restarts,
-    then the list is written to `stalled` with a line in the log and never started again; another list goes on."""
-    import os
-    import shutil
-    import subprocess
-    import sys
-    import time
+# The supervisor: the real script, in a directory with a stand-in worker module, cards with room and no waiting.
 
-    repo = engine_fakes.Path(__file__).parents[1]
+WORKER = '''"""A stand-in for `python -m evotaste.worker run <run> --members <list>`: what it does is written in
+behaviour/<list>: `die` (exit at once), `commit` (a step of every member, then exit 1) or `run` (a step of every member
+every 0.3 s until it is stopped)."""
+import json, os, sys, time
+run, members = sys.argv[2], sys.argv[4]
+with open("starts", "a") as f:
+    f.write(members + "\\n")
+
+
+def step():
+    for m in members.split(","):
+        path = os.path.join(run, "members", m, "state.json")
+        state = json.load(open(path)) if os.path.exists(path) else {"status": "active", "step": 0, "probes": []}
+        state["step"] += 1
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w") as f:
+            json.dump(state, f)
+        os.replace(path + ".tmp", path)
+
+
+behaviour = open(os.path.join("behaviour", members)).read().strip()
+if behaviour == "commit":
+    step()
+while behaviour == "run":
+    time.sleep(0.3)
+    step()
+sys.exit(1)
+'''
+
+
+@pytest.fixture
+def supervised(tmp_path):
+    """A repository root with a stand-in worker module, cards with room and no waiting; yields (root, start, read):
+    start(lists, behaviours) runs the real supervisor script there."""
+    (tmp_path / "evotaste").mkdir()
+    (tmp_path / "evotaste" / "__init__.py").write_text("")
+    (tmp_path / "evotaste" / "worker.py").write_text(WORKER)
     bin_ = tmp_path / "bin"
     bin_.mkdir()
-    # `python -m evotaste.worker run <run> --members <list>`: the list a,b dies at once; c commits a step each time
-    (bin_ / "python").write_text(f"""#!{sys.executable}
-import json, os, sys
-run, members = sys.argv[4], sys.argv[6]
-with open(os.path.join(os.path.dirname(os.path.dirname(run)), "starts"), "a") as f:
-    f.write(members + "\\n")
-if members == "c":
-    path = os.path.join(run, "members", "c", "state.json")
-    state = json.load(open(path)) if os.path.exists(path) else {{"status": "active", "step": 0, "probes": []}}
-    state["step"] += 1
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    json.dump(state, open(path, "w"))
-sys.exit(1)
-""")
     (bin_ / "nvidia-smi").write_text("#!/bin/sh\necho 45000\n")
     (bin_ / "sleep").write_text("#!/bin/sh\nexec /bin/sleep 0.05\n")
     for stub in bin_.iterdir():
         stub.chmod(0o755)
     logs = tmp_path / "logs" / "r"
     logs.mkdir(parents=True)
-    (logs / "lists").write_text("a,b\nc\n")
-    (logs / "gpus").write_text("0 1\n")
+    (logs / "gpus").write_text("0 1 2\n")
     (tmp_path / "runs" / "r").mkdir(parents=True)
-    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "USER": os.environ.get("USER", "nobody")}
-    supervisor = subprocess.Popen(["bash", str(repo / "scripts" / "supervise_run.sh"), "runs/r"], cwd=tmp_path, env=env,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        deadline = time.time() + 60
-        while time.time() < deadline and not (logs / "stalled").exists():
+    (tmp_path / "behaviour").mkdir()
+    processes = []
+
+    def start(lists: str, behaviours: dict):
+        (logs / "lists").write_text(lists)
+        for members, what in behaviours.items():
+            (tmp_path / "behaviour" / members).write_text(what)
+        env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}"}
+        processes.append(subprocess.Popen(["bash", str(SCRIPT), "runs/r"], cwd=tmp_path, env=env,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+
+    def wait(condition, seconds=60):
+        deadline = time.time() + seconds
+        while time.time() < deadline and not condition():
             time.sleep(0.1)
-        time.sleep(1.5)  # several more passes
-    finally:
-        supervisor.terminate()
-        supervisor.wait(10)
-    starts = (tmp_path / "starts").read_text().split()
-    assert starts.count("a,b") == 4  # started, and restarted three times without anything committed
-    assert starts.count("c") > 4  # a list that commits something each time is restarted as long as it dies
+        assert condition()
+    yield tmp_path, logs, start, wait
+    for p in processes:
+        p.terminate()
+        p.wait(10)
+    for pid in subprocess.run(["pgrep", "-f", "^python -m evotaste.worker run runs/r --members "], capture_output=True,
+                              text=True).stdout.split():
+        try:  # only the stand-ins started in this test's directory, each by its PID
+            if os.readlink(f"/proc/{pid}/cwd") == str(tmp_path):
+                os.kill(int(pid), 15)
+        except OSError:
+            pass
+
+
+def starts(root: Path) -> list[str]:
+    return (root / "starts").read_text().split() if (root / "starts").exists() else []
+
+
+def test_the_supervisor_leaves_a_list_alone_after_three_restarts_without_progress(supervised):
+    root, logs, start, wait = supervised
+    start("a,b\nc\n", {"a,b": "die", "c": "commit"})
+    wait(lambda: (logs / "stalled").exists())
+    time.sleep(1.5)  # several more passes
+    assert starts(root).count("a,b") == 4  # started, and restarted three times without anything committed
+    assert starts(root).count("c") > 4  # a list that commits something each time is restarted as long as it dies
     assert (logs / "stalled").read_text() == "a,b\n"
     log = (logs / "supervisor.log").read_text()
     assert log.count("NOT started again: a,b was restarted 3 times in a row without a newly committed step") == 1
-    assert shutil.which("python3")  # the script's own helpers use the real interpreter
+
+
+def test_the_supervisor_hands_regrouped_members_over_at_a_checkpoint(supervised):
+    root, logs, start, wait = supervised
+    start("x,y,z\n", {"x,y,z": "run", "x,y": "run", "z": "run"})
+    wait(lambda: starts(root) == ["x,y,z"])
+    (logs / "lists").write_text("x,y\nz\n")  # one worker's members spread over two
+    wait(lambda: len(starts(root)) == 3)
+    log = (logs / "supervisor.log").read_text()
+    stop = log.index("its list is no longer in lists (x,y,z)")
+    assert all(log.index(f"): {members}\n") > stop for members in ("x,y", "z"))  # only after the old worker was stopped
+    assert sorted(starts(root)[1:]) == ["x,y", "z"] and not (logs / "stalled").exists()
+    steps = [json.loads((root / "runs" / "r" / "members" / m / "state.json").read_text())["step"] for m in "xyz"]
+    assert min(steps) >= 1  # the old worker was stopped after a checkpoint of all its members, not before

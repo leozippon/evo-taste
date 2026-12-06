@@ -14,6 +14,11 @@
 #                  next checkpoint, and so restart on the current code and arguments without losing steps
 #   stalled        written by the supervisor: the lists it no longer starts (below); remove a line to resume it
 #
+# The members can be regrouped while the run trains (one worker of many members on one card, later several workers on
+# several cards): rewrite `lists` (and `gpus`, `worker-args`). A live worker whose list is no longer in `lists` is
+# stopped right after its next checkpoint of all its members, and only then are its members started under their new
+# lists, so nothing committed is lost and no two workers ever want the same member.
+#
 # A list whose members are not all finished and that has no live worker is started on an allowed GPU with enough
 # free memory. Other users' jobs land on our cards without warning and kill a worker by exhausting memory; the
 # worker is resumable, so the supervisor starts it again, elsewhere if need be. It does not do so without end: a
@@ -32,7 +37,6 @@ declare -A seen_ckpt started_at idle
 
 say() { echo "$(date '+%F %T') $*" | tee -a "$log"; }
 
-worker_pid() { pgrep -u "$USER" -f "^python -m evotaste.worker run $run --members $1( |\$)" | head -1; }
 
 finished() {  # every member of the list has completed its course or has failed (a failed member is never restarted)
   python3 - "$run" "$1" <<'EOF'
@@ -77,6 +81,15 @@ my_gpus() {  # the CUDA_VISIBLE_DEVICES of our workers (a card, or a pair)
   done
 }
 
+live_workers() {  # "pid list" of every live worker of this run, started in this directory
+  for pid in $(pgrep -u "$USER" -f "^python -m evotaste.worker run $run --members "); do
+    [ "$(readlink "/proc/$pid/cwd" 2>/dev/null)" = "$PWD" ] || continue  # another checkout's run of the same name
+    echo "$pid $(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | grep -A1 -x -e --members | tail -n 1)"
+  done
+}
+
+worker_pid() { live_workers | awk -v list="$1" '$2 == list { print $1; exit }'; }
+
 pick_gpu() {
   local busy taken; busy=" $(my_gpus | tr ',\n' '  ') "  # the cards our workers hold
   for g in $(cat "$dir/gpus"); do
@@ -106,8 +119,22 @@ for f in lists gpus; do  # the cards are never guessed
 done
 say "supervisor started for $run"
 while true; do
+  held=" "  # members of live workers whose list is no longer in `lists`: not started elsewhere until those are gone
+  while read -r pid members; do
+    [ -z "$pid" ] && continue
+    grep -qxF -- "$members" "$dir/lists" && continue
+    ck=$(min_ckpt "$members")
+    if [ -n "${seen_ckpt[$pid]:-}" ] && [ "$ck" -gt "${seen_ckpt[$pid]}" ]; then
+      say "stopping pid $pid at checkpoint $ck: its list is no longer in lists ($members)"
+      stop_worker "$pid"
+    else
+      seen_ckpt[$pid]=$ck
+      held="$held${members//,/ } "
+    fi
+  done < <(live_workers)
   while read -r members; do
     [ -z "$members" ] && continue
+    for m in ${members//,/ }; do case "$held" in *" $m "*) continue 2 ;; esac; done
     pid=$(worker_pid "$members")
     if [ -n "$pid" ]; then
       if [ -f "$dir/upgrade-after" ]; then
