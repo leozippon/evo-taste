@@ -61,6 +61,7 @@ A run config is YAML; unknown keys, missing required keys and wrongly typed valu
 | `training.rollouts`, `.max_tokens` | 4, 4096 | attempts per problem (at least 2); sampling is always at temperature 1, top-p 1 |
 | `training.length.free`, `.slope` | 2048, 0.25 | the length deduction of the return (below) |
 | `probes.every`, `.max_tokens` | required, 4096 | probe and keep the adapter every E steps and after the last step; the token limit is also evaluation's |
+| `probes.settings` | all | how many of each family's fixed settings a probe uses; evaluation always uses all |
 | `members` | required | list of `{id, seed, role?, overrides?}` |
 | `server.*` | the profile's | `kv_cache`, `gpu_memory_utilization`, `max_num_seqs`, `max_num_batched_tokens`, `max_loras` |
 | `lora.rank`, `.alpha` | 32, 64 | LoRA on every module the profile's `lora_targets` names |
@@ -72,7 +73,7 @@ A member id uses letters, digits, `_` and `-`, and is not `base` or `population`
 
 A run cannot be extended or changed after it is prepared: the population is the set of members started. `configs/run/long-1.yaml` is the long-horizon run of the protocol.
 
-**Building the stream in blocks.** The problems of a long run take hours of CPU, so `prepare --stream-steps N` builds the fixed set and only the first N steps before the base probe, and `worker stream runs/<name>` builds the rest (or up to `--steps N`), also while workers train: a step's file appears whole or not at all. A worker that reaches a step without a file stops with an error that says how far the stream is built; it neither waits nor skips. Every worker logs that figure when it starts. `--builders N` sets how many processes build at a time (default 8; `docs/dev/INFRA_NOTES.md` on what the machine gives).
+**Building the stream in blocks.** The problems of a long run take hours of CPU, so `prepare --stream-steps N` can build the fixed set and only the first N steps before the base probe, and `worker stream runs/<name>` builds the rest (or up to `--steps N`), also while workers train: a step's file appears whole or not at all. A worker that reaches a step without a file stops with an error that says how far the stream is built; it neither waits nor skips. Every worker logs that figure when it starts. `--builders N` sets how many processes build at a time (default 8; `docs/dev/INFRA_NOTES.md` on what the machine gives).
 
 ## Model profiles
 
@@ -133,7 +134,7 @@ Each limit has an absolute part and a part per nat of the member's |deviation| d
 
 The 4B's rows were measured on open-task attempts on 5 December: on nine kept adapters of members pushed away from the base model by learning rates of 5e-5 to 5e-3, at deviations of 0.002 to 1.34 nats per token, each with its adapter served and with the base model served in its place (where d is the deviation on what the base model sampled, 0.05 to 3.9), and on every update of the check runs. On the 4B the right adapter's gap does not grow with the deviation: a member 1.34 nats per token away gaps by 0.017 and 0.0018, and one destroyed by a single update, whose answers are noise that runs to the token limit, by 0.017 and 0.0017. It depends on the text instead. Long answers have the larger gap per token and short answers the larger summed gap, whose floor is that the sampler's own samples score 0.001 to 0.002 per token higher under the sampler than under the trainer. The summed limit is the one that finds a wrong adapter, from a deviation of about 0.005; the per-token limit finds a gross mismatch, such as another prompt or an adapter that is not applied (0.08 for a random adapter left out on one side, `docs/dev/INFRA_NOTES.md`). Below a deviation of 0.005 neither can tell an adapter from the base model or from its previous version (in November, on single-answer problems, the base model in place of a member 0.0023, 0.0050 and 0.0095 away gapped by 0.0030, 0.0061 and 0.011 summed); stale versions are excluded by the version naming. The 27B's rows are from November, on single-answer problems: with 8-bit weights the right adapter's own gap grows with its deviation, which is why its limits were the first to get a part per deviation. Its absolute parts have not been measured again on open-task attempts.
 
-**Probes and kept adapters.** Every `probes.every` steps and after its last step a member answers the run's fixed problems once (seed `stable_seed("probe", member seed, step, problem index)`), the answers are scored and summarised, and the checkpoint of that step keeps its adapter, weights only, for evaluation. A member's kept adapters are those of its committed probe steps and nothing else. A probe's summary gives the mean score and the share of valid programs, overall, by role and by family, the share cut off at the token limit and the mean length. One sample per problem leaves a sampling error of about 0.02 on a mean over the 144 fixed problems of 18 families (0.03 over 64); comparisons that need less take `evaluate run` with several samples.
+**Probes and kept adapters.** Every `probes.every` steps and after its last step a member answers the run's probe problems once (seed `stable_seed("probe", member seed, step, problem index)`). The probe problems are the fixed problems, or with `probes.settings` that many of each family's fixed settings: a choice drawn from the fixed seed when the run is prepared and written to `problems/probe.json`, the same for the base model's probe, every member and every probe step, so that the failure rule compares like with like. Evaluation always runs on the whole fixed set. The answers are scored and summarised, and the checkpoint of that step keeps its adapter, weights only, for evaluation. A member's kept adapters are those of its committed probe steps and nothing else. A probe's summary gives the mean score and the share of valid programs, overall, by role and by family, the share cut off at the token limit and the mean length. One sample per problem leaves a sampling error of about 0.03 on a mean over the long run's 72 probe problems (seventeen probes of the base model under different seeds ranged from 0.28 to 0.37 on the training families of all 144); comparisons that need less take `evaluate run` with several samples.
 
 **Failure.** Members are never corrected, culled, rescued or replaced. A member's course ends when it has made its steps (`done`) or when it has failed (`failed`), which happens in two ways:
 
@@ -201,7 +202,8 @@ No file pins a hash of source code: a change that does not alter scores needs no
 runs/<name>/
   config.yaml                          the frozen config, with the model's profile
   prepared.json                        {time, revision, scoring, adopted?: [{time, revision, reason, changed}]}
-  problems/fixed.jsonl.gz              the fixed problems: probes and evaluation
+  problems/fixed.jsonl.gz              the fixed problems: evaluation, and probes
+  problems/probe.json                  {settings, problems}: the fixed problems the probes use
   problems/stream/step_TTTTTT.jsonl.gz the problems of step T
   base/probe.jsonl.gz, probe_summary.json   the base model's probe (the summary is written last: the run is prepared)
   members/<id>/
@@ -290,14 +292,13 @@ The failure rule, the blind evaluation and the harvest report are not part of th
 
 ## The long run
 
-`configs/run/long-1.yaml` is the protocol's run: sixteen members `m01` to `m16` that differ by seed, the odd-numbered at a learning rate of 5e-5 and the even-numbered at 2.5e-5, and the baseline `wide` at 5e-5 with 16 attempts per problem; 300 steps of 24 problems, two of each of the twelve training families, with 4 attempts each; probes and kept adapters every 25 steps on the 144 fixed problems. `runs/long-1` was prepared on 5 December from the code at `74492d2`, with the fixed set and the first 50 steps of the stream; the rest of the stream is built by `worker stream` in the background.
+`configs/run/long-1.yaml` is the protocol's run: sixteen members `m01` to `m16` that differ by seed, the odd-numbered at a learning rate of 5e-5 and the even-numbered at 2.5e-5, and the baseline `wide` at 5e-5 with 16 attempts per problem; 300 steps of 12 problems, one of each training family, with 4 attempts each; probes and kept adapters every 25 steps on 72 of the 144 fixed problems, four of each family's eight settings. `runs/long-1` was prepared on 5 December from the code at `4bdddae`: the fixed set, the whole stream, the probe choice and the base model's probe (0.289 on the training families and 0.268 on the selection families, so a member fails below 0.144 on the training families at two consecutive probes).
 
 ```
 source scripts/env.sh
 # done on 5 December
-CUDA_VISIBLE_DEVICES=<g> python -m evotaste.worker prepare configs/run/long-1.yaml --stream-steps 50 --builders 12
-python -m evotaste.open_tasks.selftest --run runs/long-1 --steps 50
-nohup nice -n 19 python -m evotaste.worker stream runs/long-1 --builders 8 > logs/long-1/stream.out 2>&1 &
+CUDA_VISIBLE_DEVICES=3 python -m evotaste.worker prepare configs/run/long-1.yaml --builders 16
+python -m evotaste.open_tasks.selftest --run runs/long-1 --steps 300
 
 # to start: one worker with all seventeen members on GPU 3
 echo m01,m02,m03,m04,m05,m06,m07,m08,m09,m10,m11,m12,m13,m14,m15,m16,wide > logs/long-1/lists
@@ -314,27 +315,25 @@ printf '%s\n' wide,m01,m02 m03,m04,m05,m06,m07,m08,m09 m10,m11,m12,m13,m14,m15,m
 
 `--max-loras 17` gives the server a slot for every adapter of the one worker (the profile's 8 are enough for the three). The three lists are balanced by cost, the baseline counting as four members: it goes with two members, the other fourteen in two workers of seven. `--checkpoint-every 1` commits every step, so a death costs the step in flight. The supervisor stops with SIGTERM and leaves its workers running; a worker stopped with SIGTERM resumes from its last checkpoint. `logs/long-1/stalled` appearing means a list was restarted three times without progress: read the worker's log before removing the line.
 
-What it costs was measured on 5 December with a trial of the same configuration (`long-1-trial`: all seventeen members in one worker on one L20, the base model's answers, 1,610 tokens on average and 14% cut off):
+**Preparing it** (measured): the fixed set of 144 problems 135 s on 16 processes; the stream of 300 steps of 12 problems 46 minutes on 16 processes (9.2 s a step, 12.3 CPU-seconds per problem, 12.3 CPU-hours); the base model's probe of 72 answers 2.5 minutes; the self-test of all 3,744 problems 35 minutes.
 
-| | One worker of seventeen on one card |
+**The self-test of the run's own problems** (144 fixed, 3,600 of the stream): every reference program valid and reproducible and every invalid program invalid on all of them, the four scores in their order on every problem; on 131 problems (3.5%) a score is outside its band, by 0.08 at most. Three are fixed problems, with the standard program at 0.806 (bandwidth, 240 vertices), 0.821 (makespan, 120 jobs on 30 machines) and 0.854 (blackbox, discus in 6 dimensions). Of the 128 stream problems, 106 have the standard program above 0.8 (0.879 at most), 15 have it below 0.6 (0.568 at least) and 7 have the strong program below 0.9 (0.886 at least). Makespan accounts for 52 of its 300 stream problems and bin-packing for 27: on their ranges the standard rule (longest processing time, first fit decreasing) often lands above its band, so a construction alone earns 0.75 to 0.88 there and less is left to gain. None is a fault of validity.
+
+**What a step costs.** Measured on 5 December with a trial of the run as it was then configured, 24 problems a step and probes on all 144 fixed problems: all seventeen members in one worker on one L20, the base model's answers, 1,610 tokens on average and 14% cut off.
+
+| | One worker of seventeen on one card, 24 problems a step |
 |---|---|
-| building the fixed set (144 problems) | 168 s on 12 processes, 136 s on 16 |
-| building the stream | 24.8 s per step of 24 problems on 12 processes (12.4 CPU-seconds per problem), 37 s on 8 beside a worker: 300 steps are 25 CPU-hours |
-| the base probe (144 answers) | 4 minutes |
-| server start with 17 adapter slots | 105 s |
-| a probe of all seventeen (2,448 answers) | 78 minutes of generation, 7 of scoring and checkpoints |
+| server start with 17 adapter slots | 55 to 105 s |
+| a probe of all seventeen on 144 problems (2,448 answers) | 78 minutes of generation, 7 of scoring and checkpoints |
 | a step: generation of 1,920 rollouts (3.1 million tokens) | 51 minutes, bound by the 12 GiB cache at 1,000 to 2,000 tokens per second |
 | a step: a member's scoring, check and update | 15–26 s, 4–7 s and 119–175 s (103,000 to 154,000 tokens in the loss); 3.1 minutes in all |
 | a step: the baseline's (384 rollouts) | 75 s, 5 s and 754 s; 14 minutes |
 | a step in all | 114 minutes |
 | card | 37.4 GB while generating, 44.0 of 46.1 GB at the baseline's update (another user's 2.7 GB included): 2 GB to spare |
-| the self-test of the fixed set and 50 steps | 13 minutes |
 
-A member's step is thus about 5.7 minutes of card time (2.5 of generation, 3.1 of scoring, check and update) and the baseline's four times that, twenty member-steps a step: 1.9 card-hours, and 300 steps with thirteen probes about 590 card-hours at the base model's answer lengths. Three workers with the lists above should take about 36 minutes a step for the baseline's and 40 for the two of seven (computed from these figures, not measured), and a probe of seven members 35 minutes. From a start on one card and three cards after 34 hours, that is 17 steps before the hand-over and about eight days after it, if answers stay as long as the base model's; in pilot H they shrank to a third within forty steps, and generation and updates cost by the token.
+The run as configured has half the rollouts a step and half the answers a probe, and generation, scoring and updates cost by the token, so the expected figures are half of these (computed, not measured): 25 minutes of generation, 1.6 minutes for a member and 7 for the baseline, 59 minutes a step on one card, and 42 minutes for a probe of all seventeen. A member's step is about 3 minutes of card time and the baseline's four times that, twenty member-steps a step: 300 steps with thirteen probes are about 300 card-hours at the base model's answer lengths. Three workers with the lists above should take about 18 minutes a step for the baseline's and 20 for the two of seven, and a probe 7 and 18 minutes. From a start on one card and three cards after 34 hours, that is about 33 steps before the hand-over and about four days after it, a little over five days in all, if answers stay as long as the base model's; in pilot H they shrank to a third within forty steps. The card's memory at an update does not depend on the number of problems (the trainer works in micro-batches of a fixed token budget).
 
 Nothing in the worker or the server had to change for seventeen members. The one thing to watch on the single card is memory: 2 GB to spare with the cache at 12 GiB; `--kv-cache 11G` in `worker-args` buys another gigabyte for about a twelfth of the generation speed.
-
-The self-test of the run's own problems (144 fixed, 1,200 of the first 50 steps): every reference program valid and reproducible and every invalid program invalid on all of them, the four scores in their order on every problem; on 42 problems a score is outside its band. Three are fixed problems, with the standard program at 0.806 (bandwidth, 240 vertices), 0.821 (makespan, 120 jobs on 30 machines) and 0.854 (blackbox, discus in 6 dimensions). Of the 39 stream problems, 32 have the standard program above 0.8 (0.887 at most, in steiner-tree), 4 have it just below 0.6 (0.588 at least) and 3 have the strong program just below 0.9 (0.896 at least); makespan (10), bin-packing (9) and steiner-tree (8) account for most. None is a fault of validity: on about 3% of the stream's problems the scale sits a little off its intended place.
 
 ## Known limitations
 
@@ -349,5 +348,5 @@ The self-test of the run's own problems (144 fixed, 1,200 of the first 50 steps)
 - Shared-prefix rows are padded to the longest row of their micro-batch.
 - A worker with more members than `server.max_loras` still works, but generation for the extra adapters queues; an evaluation of many adapters loads them all in one server, which serves `max_loras` of them at a time.
 - The scoring version is bumped by hand. A change of scoring code that forgets it is caught only by the revision recorded next to every record.
-- Building the training stream costs 12 CPU-seconds per problem on average (the references are long searches): the long run's 7,200 problems are 25 CPU-hours. It is built in blocks for that reason, and a run that outpaces its builder stops.
+- Building the training stream costs 12 CPU-seconds per problem on average (the references are long searches): the long run's 3,600 problems are 12 CPU-hours. A longer stream can be built in blocks for that reason, and a run that outpaces its builder stops.
 - Commands use paths relative to the repository root and must be started there.
