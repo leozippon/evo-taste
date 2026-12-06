@@ -5,11 +5,12 @@
 #
 # GPUS (required) lists the cards this project may use; no other card is ever taken. An evaluation shard only needs
 # a vLLM server, so it can share a card with another job. Shards are placed one per allowed card with at least
-# NEED_FREE_MIB free (default 21000: the 4B's server; the 27B's needs 42000) that does not already host one of our
-# workers or shards; shards that find no card wait. A shard that dies is started again, up to six times: an
-# evaluation is resumable, so it makes only the chunks still missing. Exits 0 when every shard has finished cleanly.
-# SERVER_ARGS adds launch-time server overrides (e.g. "--kv-cache 9G"); by default the model profile's settings
-# apply. Run from the repository root after `source scripts/env.sh`.
+# NEED_FREE_MIB free (default 27000: the 4B's server takes 26.3 GB with its 12 GiB cache and 17 adapter slots; the
+# 27B's needs 42000) that does not already host one of our workers or shards; shards that find no card wait. A shard
+# that dies is started again, up to six times: an evaluation is resumable, so it makes only the chunks still missing.
+# Exits 0 when every shard has finished cleanly. SERVER_ARGS adds launch-time server overrides (e.g.
+# "--kv-cache 9G"); by default the model profile's settings apply. Run from the repository root after
+# `source scripts/env.sh`.
 set -uo pipefail
 
 run=$1 tag=$2 adapters=$3 samples=$4 shards=$5
@@ -18,7 +19,7 @@ allowed=" ${allowed//,/ } "
 name=$(basename "$run")
 dir="logs/$name"
 log="$dir/eval-$tag.log"
-need_free_mib=${NEED_FREE_MIB:-21000}
+need_free_mib=${NEED_FREE_MIB:-27000}
 server_args=${SERVER_ARGS-}
 mkdir -p "$dir"
 declare -A pid_of gpu_of done_ok tries
