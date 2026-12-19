@@ -56,7 +56,7 @@ On the selection families a member's score is known to about ±0.02, and the mem
 
 What the long life taught is mostly to write programs that run. Answers shortened from about 1,580 tokens to about 680, and the share cut off by the token limit fell from 13% to almost none. On families where the base model often fails to produce a valid program, members gained a lot. On families where it already did well, they gained nothing or lost.
 
-Degradation is real too. On the black-box family, where a program must search by calling a function it is given, the base model scores 0.31. At step 25 thirteen members were still between 0.21 and 0.39. At step 300 twelve are at 0.13 or below and eight at 0.02 or below, because their programs no longer run. No training family has that form, and the skill faded without practice. Only one member ends above the base model there, and that member is the harvest.
+Degradation is real too. On the black-box family, where a program must search by calling a function it is given, the base model scores 0.31. At step 25 thirteen members were still between 0.21 and 0.39. At step 300 twelve are at 0.13 or below and eight at 0.02 or below, because their programs no longer run. The cause is one line. The black-box family is the only one whose function signature uses a name from Python's `typing` module, and a program that does not import that name crashes before it starts. No training family needs the import, and most members stopped writing it: nine members crash on it in two thirds or more of their programs. Only one member ends above the base model there, and that member is the harvest.
 
 ## The harvest (H3: supported, with a modest effect)
 
@@ -119,6 +119,25 @@ The same harvest rule applied at step 25 picks m02, which scores 0.277 on the bl
 | Weighted tardiness | 0.27 | 0.40 | 14 of 16 | Valid programs from 66% to 99% |
 
 The selection families show the same pattern. Members gain most where the base model's weakness was validity (linear ordering from 0.14 to 0.44, facility location), write better programs for max-cut, and lose the black-box family. More of the selection families than of the blind families are of the kind members gain on, which may be part of why the lead shrinks.
+
+## What separates m14, m16 and the wide baseline
+
+A follow-up on the existing attempts, without new training, asked why m14 leads on the blind families by 0.07 over both m16 and the wide baseline while it was tenth by selection.
+
+| Gap | Size | From valid programs | From their quality | Largest family | Without that family |
+|---|---|---|---|---|---|
+| m14 minus wide, blind | +0.071 | +0.051 | +0.020 | Travelling salesman, 75% | +0.021 |
+| m14 minus m16, blind | +0.073 | +0.032 | +0.041 | Travelling salesman, 70% | +0.026 |
+| m16 minus m14, selection | +0.099 | +0.037 | +0.062 | Black box, 53% | +0.056 |
+
+- **m14's lead is one family, and mostly validity.** On the travelling-salesman family m14 writes the same short nearest-neighbour program in 61 of 64 attempts. Its valid programs score 0.67 there, the same as the base model's valid ones. What it gained is that the program runs.
+- **The others lose there by improving badly.** m16 and the wide baseline often start from a random tour and try 1,000 random changes, which ends near the trivial score or runs out of time. The wide baseline also often returns a tour with its first city repeated, which is invalid.
+- **m14's habit is real.** It constructs an answer and stops, in nearly the same code every time, with the shortest programs of the three. That wins where the population's usual improvement step does harm and loses where a simple improvement helps: on max-cut m14 scores 0.28 and m16 0.59.
+- **The selection ranking turned on two families.** m16's lead over m14 comes from the black-box family, where m14 omits the import, and from max-cut. Without those two it is −0.007.
+- **Six families cannot rank members.** When families are resampled instead of problems, none of the three gaps is distinguishable from zero: +0.004 to +0.176, −0.015 to +0.182 and −0.021 to +0.219.
+- **No member writes a proper local search for a tour.** The best blind score comes from a plain construction written without mistakes.
+
+Detailed notes are on the compute side in `results/long-1/diagnosis/m14-m16-wide.md`.
 
 ## What this means for the idea
 

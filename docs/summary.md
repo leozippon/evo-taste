@@ -26,10 +26,11 @@ The full protocol, including what would count as a refutation, is in [design/pro
 The long-horizon run of December 2026 is the first full test of this design ([findings/long-horizon-run.md](findings/long-horizon-run.md)). Sixteen members and one wide baseline of a 4B model trained for 300 steps each on 12 families of open tasks. Members were ranked on 6 further families and verified on 6 blind ones.
 
 - **Members become their own, gradually.** At the start the members cannot be told apart by method. By step 300 two programs of one member differ in method in 14% of pairs and programs of two members in 45%, and a member's habits show equally on families it never trained on.
-- **Members spread out, and most lose something.** On unseen families eleven members end above the untrained model and three below it. Most lose a skill that no training family exercises.
+- **Members spread out, and most lose something.** On unseen families eleven members end above the untrained model and three below it. Most stop writing an import line that only one unseen family needs, and their programs crash there.
 - **The harvest works, modestly.** The harvested member beats the untrained model by 0.056 and the median member by 0.070 on the blind families, and beats a harvest made at step 25 by 0.080. It keeps 37% of the lead it had over the untrained model on the selection families. The typical member is no better than the untrained model there.
 - **How a member works does not explain how well it does.** A member's method tells nothing about its blind score that its training score does not. What carried over is mostly the ability to write programs that run.
 - **One wide model does as well.** A single member given four times the attempts matches the harvest of sixteen at a quarter of the cost.
+- **Rankings turn on single families.** The best member on the blind families owes three quarters of its lead to one family, and the harvested member half of its selection lead to another. Six families per role are too few to rank members.
 
 So the first two steps of the idea are observed: long training on one's own attempts individuates, and it includes degradation. The third is not: the best member is better than its starting point, but not because of how it works.
 
