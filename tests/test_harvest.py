@@ -1,8 +1,10 @@
 """The harvest: the ranking and its manifest, the blind evaluation's guard (every refusal), the one opening of the
-blind families with its ledger line, and the comparisons of the report."""
+blind families with its ledger line, and the comparisons of the report; a run of baselines only, which ranks
+nothing, and its report against another run on the same blind problems."""
 
 import contextlib
 import itertools
+import json
 import subprocess
 
 import numpy as np
@@ -57,9 +59,20 @@ def repo(tmp_path, monkeypatch, base_model):
     return run_dir, samplers
 
 
-def commit_manifest():
-    git("add", "docs/harvest/r.yaml")
+def commit_manifest(name="r"):
+    git("add", f"docs/harvest/{name}.yaml")
     git("commit", "-qm", "harvest")
+
+
+def baselines_only(tmp_path, base_model, name, **sections):
+    """A finished run of two baselines in the repository of `repo`, evaluated with the base model at its last step
+    (tag final)."""
+    run_dir = engine_fakes.stub_run_dir(tmp_path, name, [
+        {"id": "v1", "seed": 5, "role": "baseline"},
+        {"id": "v2", "seed": 6, "role": "baseline", "overrides": {"lr": 5e-4}}], **sections)
+    engine_fakes.advance(run_dir, base_model, tmp_path / f"shm-{name}", ["v1", "v2"])
+    evaluate.run_evaluation(run_dir, ["base", "population@4"], 2, "0/1", "final", 4, {})
+    return run_dir
 
 
 def test_rank_writes_the_manifest_the_same_every_time(repo):
@@ -116,14 +129,14 @@ def test_rank_refuses_an_unfinished_population_a_missing_label_and_a_changed_ada
 @pytest.fixture
 def blind_family(monkeypatch):
     """One blind family's name with code behind it (another family's), and problems only the stub scorer can
-    score."""
+    score, which depend on the run's fixed seed as the real ones do."""
     monkeypatch.setattr(open_tasks, "MODULES", {**{n: m for n, m in open_tasks.MODULES.items()
                                                    if open_tasks.roles()[n] != "blind"}, "tsp": "makespan"})
     built = []
 
     def build(jobs, receipt=None, **how):
         built.append((receipt, [j[0] for j in jobs]))
-        return (engine_fakes.stub_problem(j[0], j[1]) for j in jobs)
+        return (engine_fakes.stub_problem(j[0], j[1]) | {"params": {"seed": j[5][0]}} for j in jobs)
     monkeypatch.setattr(problems, "build", build)
     return built
 
@@ -255,6 +268,89 @@ def test_the_blind_evaluation_opens_the_blind_families_once_for_exactly_the_mani
         harvest.blind_receipt(engine_fakes.FakeRun(run_dir))
 
 
+def test_a_run_of_baselines_only_ranks_nothing_and_is_opened_under_the_same_guard(repo, blind_family, base_model,
+                                                                                   tmp_path, monkeypatch):
+    run_dir, _ = repo
+    with pytest.raises(SystemExit, match="the run has members to rank: name the evaluation of its early harvest"):
+        harvest.rank(run_dir, "final", None, None)
+    v = baselines_only(tmp_path, base_model, "v")
+    with pytest.raises(SystemExit, match=r"no member to rank \(baselines only\), so no early harvest"):
+        harvest.rank(v, "final", "early", None)
+    assert not harvest.manifest_path("r").exists() and not harvest.manifest_path("v").exists()
+    harvest.rank(run_dir, "final", "early", None)
+    harvest.rank(v, "final", None, None)
+    ranked, m = (yaml.safe_load(harvest.manifest_path(name).read_text()) for name in ("r", "v"))
+    assert list(m) == list(ranked) and list(m["harvest"]) == list(ranked["harvest"])  # the same keys
+    h, s = m["harvest"], evaluate.read(v, "final")[0]["adapters"]
+    assert (h["tag"], h["step"], h["samples"], h["harvested"], h["top3"], m["early"]) == ("final", 4, 2, None, [], None)
+    assert [(e["member"], e["role"], e["rank"], e["lr"]) for e in h["members"]] == [
+        ("v1", "baseline", None, 1e-3), ("v2", "baseline", None, 5e-4)]
+    assert all(e["adapter_sha256"] == s[f"{e['member']}@4"]["adapter_sha256"] for e in h["members"])
+    refused(v, "is not committed at HEAD")  # the guard as for any run
+    commit_manifest("v")
+    harvest.blind(v, "0/1", 4, {})
+    ledger = (tmp_path / "docs" / "blind-ledger.md").read_text()[len(LEDGER):].splitlines()
+    assert len(ledger) == 1 and ledger[0].split(" | ")[1:3] == ["v", "rev"]
+    assert ledger[0].split(" | ")[4:] == ["base, v1@4, v2@4", "2", "0/1", "tsp |"]  # no early harvest
+    assert sorted(evaluate.read(v, "blind")[0]["adapters"]) == ["base", "v1@4", "v2@4"]
+
+    from evotaste.method import phases
+    monkeypatch.setattr(phases, "measure", lambda jobs: [{"phase": False, "effect": None, "kinds": [], "elsewhere": [],
+                                                          "instances": []} for _ in jobs])
+    monkeypatch.setattr(open_tasks, "_UNSEALED", None)  # another process, later
+    harvest.method(v)
+    phases_dir = tmp_path / "results" / "v" / "harvest" / "phases"
+    assert sorted(p.parent.relative_to(phases_dir).as_posix() for p in phases_dir.rglob("manifest.json")) == [
+        f"{tag}/{label}" for tag in ("blind", "final") for label in ("v1@4", "v2@4")]
+    harvest.report(v, 50)  # each adapter's scores, and nothing about members
+    fg = json.loads((tmp_path / "results" / "v" / "harvest" / "figures.json").read_text())
+    assert list(fg) == ["problems", "families", "scores"] and list(fg["scores"]) == ["base", "v1@4", "v2@4"]
+    report = (tmp_path / "results" / "v" / "harvest" / "report.txt").read_text().splitlines()
+    assert report[0].startswith("Blind evaluation of v on 8 problems") and report[1] == ""
+    assert report[2].startswith("== scores by adapter") and len(report) == 6
+    assert all(line.split()[0] in ("base", "v1@4", "v2@4") and "; selection " in line for line in report[3:])
+
+
+def test_the_report_sets_every_adapter_against_another_run_on_the_same_blind_problems(repo, blind_family, base_model,
+                                                                                      tmp_path):
+    run_dir, _ = repo
+    v, u = baselines_only(tmp_path, base_model, "v"), baselines_only(tmp_path, base_model, "u", fixed_seed=1)
+    harvest.rank(run_dir, "final", "early", None)
+    commit_manifest()
+    for other in (v, u):
+        harvest.rank(other, "final", None, None)
+        commit_manifest(other.name)
+    harvest.blind(v, "0/1", 4, {})
+    with pytest.raises(PermissionError, match="no complete blind evaluation of r"):
+        harvest.report(v, 50, run_dir)  # each run's blind evaluation is read only under its own receipt
+    harvest.blind(run_dir, "0/1", 4, {})
+    harvest.report(v, 50, run_dir)
+    out = tmp_path / "results" / "v" / "harvest"
+    ref = json.loads((out / "figures.json").read_text())["reference"]
+    harvested = f"{yaml.safe_load(harvest.manifest_path('r').read_text())['harvest']['harvested']}@4"
+    assert ref["run"] == "r" and ref["harvested"] == harvested
+    assert list(ref["scores"]) == ["base", harvested, "w@4"] and list(ref["minus"]) == ["base", "v1@4", "v2@4"]
+    # paired by problem: the base model answers the same problems with the same seeds in both runs
+    assert ref["minus"]["base"]["base"] == {"value": 0.0, "ci": [0.0, 0.0]}
+
+    def mean(run, label):
+        return float(np.mean([r["reward"] for r in evaluate.read(run, "blind")[1] if r["adapter"] == label]))
+    assert ref["minus"]["v2@4"][harvested]["value"] == pytest.approx(mean(v, "v2@4") - mean(run_dir, harvested),
+                                                                     abs=1e-4)
+    assert ref["scores"]["w@4"]["value"] == pytest.approx(mean(run_dir, "w@4"), abs=1e-4)
+    text = (out / "report.txt").read_text()
+    assert "== against r on the same problems, whose blind scores are base " in text
+    assert f"{harvested} (harvested)" in text and "minus w@4" in text
+    harvest.report(run_dir, 50)
+    alone = (tmp_path / "results" / "r" / "harvest" / "report.txt").read_text()
+    harvest.report(run_dir, 50, v)  # a run with members, against a run of baselines: the same report, then this
+    with_reference = (tmp_path / "results" / "r" / "harvest" / "report.txt").read_text()
+    assert with_reference.startswith(alone) and "== against v on the same problems" in with_reference[len(alone):]
+    harvest.blind(u, "0/1", 4, {})  # under another fixed seed, the blind problems are others
+    with pytest.raises(SystemExit, match="the blind evaluations of v and u are not on the same problems"):
+        harvest.report(v, 50, u)
+
+
 def records_of(scores: dict, flagged=()) -> list[dict]:
     """Evaluation records with the given score of each label at each problem (two attempts each, equal), of two
     blind families; `flagged`: (label, problem index) pairs whose first attempt shows introspection."""
@@ -316,6 +412,12 @@ def test_the_comparisons_are_what_the_protocol_says():
     assert s["blind_flagged_attempts"] == 2 and s["blind_without_flagged"] == pytest.approx(mean["m0@9"], abs=1e-9)
     assert s["blind"]["value"] > mean["m0@9"] and s["selection_flagged_attempts"] == 0
     assert fg["scores"]["m3@1"]["selection"] is None  # the early harvest is not in the harvest's own evaluation
+    # against another run on the same problems (here this one): its base model, harvested member, baseline and best
+    # of four random members
+    ref = harvest.against(blind, blind, manifest | {"run": "x"})
+    assert ref["harvested"] == "m0@9" and list(ref["scores"]) == ["base", "m0@9", "wide@9", "best of four"]
+    assert ref["scores"]["best of four"] == c["best_of_four"]["score"]
+    assert ref["minus"]["m3@1"]["best of four"]["value"] == pytest.approx(mean["m3@1"] - exact, abs=1e-4)
     text = harvest.text(fg, {"run": "x"})
     assert "3. best of four random members" in text and "flagged 2" in text and "5. method" not in text
     # an adapter whose every attempt is flagged has no score without them, and the report says so

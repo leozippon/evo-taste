@@ -9,8 +9,9 @@
 #   early   population@<probes.every>, the same way, tag `early`
 #   report  the run report, to results/<name>/run-report.txt
 #   rank    harvest rank --tag final --early-tag early, which writes docs/harvest/<name>.yaml
-# An evaluation goes through scripts/run_eval.sh with one shard per card of logs/<name>/gpus as it is then, and takes
-# no other card. It stops there: committing the manifest and opening the blind families (`harvest blind`) are steps
+# A run of baselines only has no early harvest: it skips `early` and ranks without --early-tag. An evaluation goes
+# through scripts/run_eval.sh with one shard per card of logs/<name>/gpus as it is then, and takes no other card. It
+# stops there: committing the manifest and opening the blind families (`harvest blind`) are steps
 # somebody takes. It also stops when logs/<name>/stalled has a line while members are unfinished, and when a stage
 # has failed twice.
 #
@@ -57,19 +58,26 @@ report() {
     && mv "results/$name/run-report.txt.new" "results/$name/run-report.txt"
 }
 
-rank() { python -m evotaste.harvest rank "$run" --tag final --early-tag early && [ -f "docs/harvest/$name.yaml" ]; }
+rank() { python -m evotaste.harvest rank "$run" --tag final "$@" && [ -f "docs/harvest/$name.yaml" ]; }
 
 rm -f "$dir/finish.done" "$dir/finish.failed"
-read -r steps every < <(python - "$run/config.yaml" <<'EOF'
+read -r steps every ranked < <(python - "$run/config.yaml" <<'EOF'
 import sys, yaml
 cfg = yaml.safe_load(open(sys.argv[1]))
-print(cfg["training"]["steps"], cfg["probes"]["every"])
+print(cfg["training"]["steps"], cfg["probes"]["every"],
+      sum(m.get("role", "member") == "member" for m in cfg["members"]))
 EOF
 )
-[ -n "${every:-}" ] || end failed "could not read training.steps and probes.every from $run/config.yaml"
+[ -n "${ranked:-}" ] || end failed "could not read training.steps, probes.every and members from $run/config.yaml"
+early=()  # a run of baselines only ranks nothing, so it has no early harvest
+evaluations="final (base,population@$steps)"
+if [ "$ranked" -gt 0 ]; then
+  early=(--early-tag early)
+  evaluations+=" and early (population@$every)"
+fi
 
-say "waiting for every member of $run to be done or failed; then final (base,population@$steps) and early \
-(population@$every) with $samples samples, the run report and harvest rank"
+say "waiting for every member of $run to be done or failed; then $evaluations with $samples samples, the run \
+report and harvest rank"
 until finished "$(everyone)"; do
   [ -s "$dir/stalled" ] && end failed "the run has stalled ($(paste -sd' ' "$dir/stalled")): nothing was \
 evaluated; read $dir/supervisor.log"
@@ -77,7 +85,7 @@ evaluated; read $dir/supervisor.log"
 done
 say "every member is done or failed"
 stage final evaluation final "base,population@$steps"
-stage early evaluation early "population@$every"
+if [ "$ranked" -gt 0 ]; then stage early evaluation early "population@$every"; fi
 stage report report
-stage rank rank
+stage rank rank "${early[@]}"
 end done "docs/harvest/$name.yaml is written and not committed; the blind families are not opened"

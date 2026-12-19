@@ -287,9 +287,12 @@ def test_the_hand_over_writes_nothing_when_a_regrouping_is_incomplete_or_nobody_
 
 # The chain after the last step
 
-def finished_run(machine, last: str) -> None:
-    """A run of four steps with probes every two, on two cards; member c is `last`."""
-    (machine.root / "runs" / "r" / "config.yaml").write_text("training: {steps: 4}\nprobes: {every: 2}\n")
+def finished_run(machine, last: str, baselines: str = "c") -> None:
+    """A run of four steps with probes every two, on two cards, of a, b and c, the `baselines` of role baseline and
+    the others of the default role; c is `last`."""
+    members = "".join(f"- {{id: {m}, role: baseline}}\n" if m in baselines else f"- {{id: {m}}}\n" for m in "abc")
+    (machine.root / "runs" / "r" / "config.yaml").write_text(f"training: {{steps: 4}}\nprobes: {{every: 2}}\n"
+                                                             f"members:\n{members}")
     (machine.logs / "gpus").write_text("90 91\n")
     (machine.logs / "lists").write_text("a,b\nc\n")
     machine.state("a", status="done", step=4)
@@ -318,6 +321,17 @@ def test_after_the_last_step_the_chain_evaluates_reports_ranks_and_stops_before_
     assert (root / "docs" / "harvest" / "r.yaml").exists()
     assert "not committed; the blind families are not opened" in (logs / "finish.done").read_text()
     assert not (logs / "finish.failed").exists() and not (root / ".git").exists()
+
+
+def test_after_the_last_step_of_a_run_of_baselines_only_the_chain_has_no_early_harvest(machine):
+    finished_run(machine, "done", baselines="abc")
+    assert machine.script("finish_run.sh", "runs/r", "8").wait(60) == 0
+    calls = machine.lines("calls")
+    assert sorted(calls[:2]) == [f"evaluate run runs/r --adapters base,population@4 --samples 8 --shard {i}/2 --tag "
+                                 "final" for i in (0, 1)]
+    assert calls[2:] == ["report runs/r", "harvest rank runs/r --tag final"]  # no early evaluation, no early tag
+    assert "then final (base,population@4) with 8 samples" in (machine.logs / "chain.log").read_text()
+    assert (machine.logs / "finish.done").exists() and not (machine.logs / "finish.failed").exists()
 
 
 def test_the_chain_stops_when_the_run_has_stalled_or_a_stage_has_failed_twice(machine):
