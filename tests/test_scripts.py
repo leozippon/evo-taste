@@ -1,7 +1,7 @@
 """The operating scripts, each the real script in a scratch repository root with stand-ins for what it starts (the
 worker, the evaluation, the run report, the harvest), cards whose free memory is a file each, and no waiting: the
-supervisor's handling of finished, failed and stalled lists, of cards without room and of regrouping; the unattended
-hand-over to more cards; the scheduled restarts; and the unattended chain after a run's last step."""
+supervisor's handling of finished, failed and stalled lists, of cards without room and of regrouping; the scheduled
+restarts; and the unattended chain after a run's last step."""
 
 import json
 import os
@@ -206,7 +206,7 @@ def test_the_supervisor_hands_regrouped_members_over_at_a_checkpoint(machine):
     assert min(machine.state(m)["step"] for m in "xyz") >= 1  # after a checkpoint of all its members, not before
 
 
-def test_a_failed_member_does_not_hold_up_the_hand_over_or_an_upgrade(machine):
+def test_a_failed_member_does_not_hold_up_a_regrouping_or_an_upgrade(machine):
     """A failed member's step never moves again; the checkpoint the supervisor waits for is the other members'."""
     logs = machine.logs
     machine.state("z", status="failed", step=0)
@@ -217,72 +217,10 @@ def test_a_failed_member_does_not_hold_up_the_hand_over_or_an_upgrade(machine):
     machine.wait(lambda: machine.lines("starts") == ["x,y,z", "x,y,z"])
     assert "for upgrade: x,y,z" in (logs / "supervisor.log").read_text()
     (logs / "upgrade-after").unlink()
-    (logs / "lists").write_text("x,y\nz\n")  # and the hand-over: z alone is finished, and is not started
+    (logs / "lists").write_text("x,y\nz\n")  # and a regrouping: z alone is finished, and is not started
     machine.wait(lambda: machine.lines("starts")[2:] == ["x,y"])
     assert "its list is no longer in lists (x,y,z)" in (logs / "supervisor.log").read_text()
     assert machine.state("z") == {"probes": [], "status": "failed", "step": 0} and not (logs / "stalled").exists()
-
-
-# The hand-over to more cards
-
-def prepared_regroupings(machine) -> None:
-    """One worker of x, y and z on card 90, and what was prepared for two and for three cards."""
-    logs = machine.logs
-    (logs / "gpus").write_text("90\n")
-    (logs / "need-free-mib").write_text("40000\n")
-    (logs / "worker-args").write_text("--one\n")
-    for n, lists in ((2, "x,y\nz\n"), (3, "x\ny\nz\n")):
-        (logs / f"lists.{n}").write_text(lists)
-        (logs / f"worker-args.{n}").write_text(f"--workers {n}\n")
-
-
-def test_the_hand_over_waits_for_the_release_and_regroups_over_the_cards_with_room(machine):
-    logs = machine.logs
-    prepared_regroupings(machine)
-    machine.free(91, 39000)
-    machine.free(92, 39000)
-    machine.supervise("x,y,z\n", {members: "run" for members in ("x,y,z", "x,y", "z", "x", "y")})
-    machine.script("hand_over.sh", "runs/r", "logs/r/released", "91 92")
-    machine.wait(lambda: machine.lines("starts") == ["x,y,z"])
-    time.sleep(1)
-
-    def control() -> tuple[str, str, str]:
-        return tuple((logs / name).read_text() for name in ("gpus", "worker-args", "lists"))
-    assert control() == ("90\n", "--one\n", "x,y,z\n")  # nothing before the release, whatever the cards' memory
-    (logs / "released").write_text("")
-    machine.wait(lambda: "no released card has 40000 MiB free" in (logs / "chain.log").read_text())
-    time.sleep(1)
-    assert control() == ("90\n", "--one\n", "x,y,z\n")  # released, but a worker fits on neither
-    machine.free(91, 45000)
-    machine.wait(lambda: (logs / "hand-over.done").exists())
-    assert control() == ("90 91\n", "--workers 2\n", "x,y\nz\n")  # the card with room joins; 92 is left out
-    chain = (logs / "chain.log").read_text()
-    written = [chain.index(f"hand-over: {line}")
-               for line in ("gpus: 90 91", "worker-args: --workers 2", "lists: x,y z")]
-    assert written == sorted(written)  # the cards and arguments first, the lists last
-    assert machine.lines("cards") == ["x,y,z 90 --one", "x,y 90 --workers 2", "z 91 --workers 2"]
-    assert "2 workers on gpus 90 91" in (logs / "hand-over.done").read_text()
-    assert not (logs / "hand-over.failed").exists() and not (logs / "stalled").exists()
-    assert min(machine.state(m)["step"] for m in "xyz") >= 2  # each has made a step under its new worker
-
-
-def test_the_hand_over_writes_nothing_when_a_regrouping_is_incomplete_or_nobody_would_act_on_it(machine):
-    logs = machine.logs
-    prepared_regroupings(machine)
-    (logs / "lists").write_text("x,y,z\n")
-    (logs / "released").write_text("")
-    (logs / "lists.3").write_text("x\ny\n")  # z would never train again
-    assert machine.script("hand_over.sh", "runs/r", "logs/r/released", "91 92").wait(30) == 1
-    assert "lists.3 must hold exactly the members of logs/r/lists" in (logs / "hand-over.failed").read_text()
-    (logs / "lists.3").write_text("x\ny\nz\n")
-    assert machine.script("hand_over.sh", "runs/r", "logs/r/released", "91 92").wait(30) == 1  # no supervisor
-    assert "no supervisor of runs/r is running" in (logs / "hand-over.failed").read_text()
-    (logs / "stalled").write_text("x,y,z\n")
-    machine.supervise("x,y,z\n", {"x,y,z": "run"})
-    assert machine.script("hand_over.sh", "runs/r", "logs/r/released", "91 92").wait(30) == 1
-    assert "the run has stalled (x,y,z)" in (logs / "hand-over.failed").read_text()
-    assert [(logs / name).read_text() for name in ("gpus", "worker-args", "lists")] == ["90\n", "--one\n", "x,y,z\n"]
-    assert not (logs / "hand-over.done").exists()
 
 
 # The scheduled restarts
