@@ -23,7 +23,9 @@ Written by Round 1's evaluation (the code at the tag `round-1`) and kept as hist
 
 ## Blind families of the long-horizon runs
 
-Appended by `python -m evotaste.harvest blind`, one row per invocation, before the blind families' problems are built or anything is generated on them. The command refuses to run unless the run's harvest manifest (`docs/harvest/<run>.yaml`) is committed and unmodified; the row gives that file's SHA-256. `adapters` are the base model and the adapters the manifest names (every member's last one and the early harvest's), `samples` the attempts per adapter and problem, `shard` the invocation's share of the evaluation, `blind families` the families opened.
+Appended by `python -m evotaste.harvest blind`, one row per invocation, before the blind families' problems are built or anything is generated on them. The command refuses to run unless the run's harvest manifest (`docs/harvest/<run>.yaml`) is committed and unmodified; the row gives that file's SHA-256. `adapters` are the base model and the adapters the manifest names (every member's and baseline's last one, and the early harvest's if the run has one), `samples` the attempts per adapter and problem, `shard` the invocation's share of the evaluation, `blind families` the families opened.
+
+The rows of `long-1` are the one opening its protocol allows. Rows of later runs are evaluations on families that are already spent: they verify nothing and their results are exploratory.
 
 | time | run | revision | manifest sha256 | adapters | samples | shard | blind families |
 |---|---|---|---|---|---|---|---|
