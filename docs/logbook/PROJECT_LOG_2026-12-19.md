@@ -44,6 +44,41 @@ The owner asked for three things before any new long run: a diagnosis of m14 aga
 - To ground the proposal, a second developer is building a census of multi-turn refinement without training: the untrained 4B and 27B models get four turns per problem with sandbox feedback on practice instances. `configs/run/base-27b.yaml` prepares the 27B model on the same fixed problems.
 - After the fact, on the long run's data: ranking members by their mean rank over the five usable selection families would have picked m10 (0.365 on blind, second of sixteen) and correlates with blind scores at 0.62, against 0.55 for the registered mean. m16 stays first when any one selection family but the black box is left out.
 
+## The m14 diagnosis
+
+The auditor's notes are in `results/long-1/diagnosis/m14-m16-wide.md` and their substance is in the findings page. m14's blind lead over the wide baseline is 75% the travelling-salesman family, where it writes one bug-free nearest-neighbour program, and its valid programs there are no better than the base model's. The black-box collapse is a missing `from typing import Callable`, checked over all members: nine crash on it in two thirds or more of their programs.
+
+Three figures from the same data, computed for the proposal:
+
+- On the training families the valid share went from 0.64 for the base model to 0.90 for the members, and the quality of valid programs from 0.48 to 0.54. About three quarters of the gain is validity.
+- On the ten unseen families that are not dead, a member's score varies between families 4.3 times more than members differ (variance 0.0135 against 0.0031). The mean over 6 families then has a reliability of 0.58, over 12 of 0.74 and over 20 of 0.82. Ranks within families give 0.62, 0.77 and 0.84.
+- The variance of the members' means with quality fixed at the family mean is 0.0016 and with validity fixed 0.0017, of 0.0045 in all.
+
+## Replications of the wide baseline
+
+The three workers of `wide-replicas` started at 05:23 host time on GPUs 0, 1 and 3, under the supervisor with a restart every 40 steps and the chain that evaluates and ranks after the last step. The run's fixed problems and stream are byte for byte those of `long-1`. A step takes four to five minutes.
+
+The harvest code now takes a run of baselines only (`24d3dc1`): `rank` writes a manifest with nobody harvested, `blind` goes through the same guard and ledger, and `report --reference` sets every adapter against another run's base model, harvested member, baselines and best of four on the same blind problems. Rebuilding the long run's manifest with the new code reproduces the committed file.
+
+## Refinement census
+
+`evotaste/refine.py` measures, without training, whether a model improves its program from what the sandbox says: four turns per episode, feedback from two practice instances after each turn, and the episode returns the turn with the best practice score. Its report sets the returned program against the best of as many independent first attempts chosen by the same rule, because a gain over the first turn can be nothing but choosing among more attempts.
+
+On 72 probe problems with 8 episodes each, hidden reward:
+
+| Model | First turn | Returned after 4 turns | Best of 4 first attempts | Feedback adds |
+|---|---|---|---|---|
+| 4B, untrained | 0.292 | 0.448 | 0.449 | −0.001 (−0.016 to 0.013) |
+| 27B, untrained | 0.284 | 0.632 | 0.547 | +0.085 (0.059 to 0.112) |
+
+- The valid share of the returned program is 0.87 for the 4B and 0.90 for the 27B, from 0.64 and 0.46 at the first turn. Four attempts with a practice check give the untrained 4B the valid share that 300 steps of training gave the members.
+- After a valid program the 4B's next program is better about as often as worse. The 27B's is worse more often than better, and a quarter to a third of them no longer run. Neither model improves a working program from the feedback as it is worded now.
+- The 27B's first turn in the census (0.284) is below its probe (0.358 on one sample per problem). An evaluation with 8 samples is running to settle that.
+
+Censuses of three trained adapters of the long run (the wide baseline, m16 and m14) follow on the same card, and an auditor is reading the trajectories.
+
+`scripts/hand_over.sh` was removed with its tests: the long run never used it, and its test failed two times in three on a clean tree.
+
 ## Housekeeping
 
 - `docs/summary.md` reports the run and its status.
