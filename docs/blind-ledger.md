@@ -27,3 +27,4 @@ Appended by `python -m evotaste.harvest blind`, one row per invocation, before t
 
 | time | run | revision | manifest sha256 | adapters | samples | shard | blind families |
 |---|---|---|---|---|---|---|---|
+| 2026-12-19T08:12:27+00:00 | long-1 | 5321be6c828e418cc7de3ab226e7758dc179b473 | a34297b61d3c94ec380830d7c88976b13f10e651e0512a7f9948fdbab41b1bcf | base, m16@300, m10@300, m12@300, m11@300, m04@300, m02@300, m13@300, m05@300, m06@300, m14@300, m08@300, m01@300, m09@300, m07@300, m15@300, m03@300, wide@300, m02@25 | 8 | 0/1 | closest-string, colouring, cvrp, strip-packing, tsp, weighted-tardiness |
