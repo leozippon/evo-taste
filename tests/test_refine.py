@@ -1,0 +1,237 @@
+"""The refinement census: the practice instances, the feedback for every outcome (real sandbox runs), the turn an
+episode returns, the blind refusal, and a whole census and its report with a stand-in model and the real sandbox."""
+
+import contextlib
+import json
+import math
+import re
+import types
+
+import pytest
+
+from evotaste import open_tasks, refine
+from evotaste.open_tasks import family, harness, problems
+from evotaste.prompts import SYSTEM_PROMPT, THINK_OFF
+from evotaste.sampler import Sample
+from evotaste.seeds import stable_seed
+from tests import engine_fakes
+from tests.test_open_tasks import CRASH, INVALID, LATE
+
+# every item in a bin of its own, under labels shuffled by an unseeded generator: valid, and not reproducible
+UNSEEDED = ("```python\nimport random\n\ndef pack(sizes, capacity, seed):\n    bins = list(range(len(sizes)))\n"
+            "    random.Random().shuffle(bins)\n    return bins\n```")
+
+
+@pytest.fixture(scope="module")
+def run_dir(tmp_path_factory):
+    """A run whose probe problems are a bin-packing and a blackbox problem, with a stream step of two problems."""
+    return engine_fakes.real_run_dir(tmp_path_factory.mktemp("refine"))
+
+
+def test_practice_instances_are_of_the_problem_s_setting_and_none_of_its_hidden_or_the_stream_s(run_dir):
+    probed = problems.probe(run_dir)
+    others = [x for p in (*probed, *problems.stream(run_dir, 0)) for x in p["instances"]]
+    for p, q in zip(probed, refine.practice_problems(list(probed))):
+        assert len(q["instances"]) == len(q["anchors"]) == refine.PRACTICE
+        same = ("id", "family", "setting", "params", "question", "time_limit_s", "memory_mb")
+        assert {k: q[k] for k in same} == {k: p[k] for k in same}
+        # a function of the problem's id and the index alone, so every episode of the problem sees the same ones
+        assert [x["seed"] for x in q["instances"]] == [stable_seed("practice-run", p["id"], i)
+                                                       for i in range(refine.PRACTICE)]
+        assert not {x["seed"] for x in q["instances"]} & {x["seed"] for x in others}
+        assert not any(x["instance"] == y["instance"] for x in q["instances"] for y in others)
+
+
+def test_the_feedback_says_what_came_of_each_practice_instance(run_dir):
+    q = refine.practice_problems([problems.probe(run_dir)[0]])[0]  # bin-packing
+    fam = family(q["family"])
+    texts = {"ok": engine_fakes.answer("bin-packing", "standard"), "crash": CRASH, "late": LATE, "invalid": INVALID,
+             "nondeterministic": UNSEEDED}
+    scored = dict(zip(texts, harness.evaluate([(fam, q, harness.extract_program(t, fam.function))
+                                               for t in texts.values()])))
+    assert {k: r["status"] for k, r in scored.items()} == {k: k for k in texts}
+    ask = refine.FEEDBACK["ask"]
+    lines = {}
+    for k, r in scored.items():
+        first, *lines[k], last = refine.feedback(r["status"], r).split("\n")
+        assert (first, last, len(lines[k])) == ("Your program was run on 2 practice instances like the hidden ones:",
+                                                ask, 2)
+    assert lines["ok"] == [f"- practice instance {i}: score {x['score']:.2f}"
+                           for i, x in enumerate(scored["ok"]["instances"], 1)]
+    assert lines["crash"] == [f"- practice instance {i}: crashed: ValueError: no" for i in (1, 2)]
+    assert all(re.fullmatch(r"- practice instance \d: ran out of time: used \d\.\d\d s of CPU time", x)
+               for x in lines["late"])
+    assert lines["invalid"] == [f"- practice instance {i}: invalid answer: {x['error']}"
+                                for i, x in enumerate(scored["invalid"]["instances"], 1)]
+    assert all(x["error"].startswith("bin ") for x in scored["invalid"]["instances"])  # the checker's message
+    assert lines["nondeterministic"] == [f"- practice instance {i}: not reproducible (two runs on practice instance "
+                                         "1 differed), so it scores 0" for i in (1, 2)]
+    nothing = harness.evaluate([(fam, q, None)])[0]
+    assert refine.feedback("cut off", nothing) == ("Your answer was cut off at the token limit, so its program was not "
+                                                   f"run.\n{ask}")
+    assert refine.feedback("no program", nothing) == ("Your answer held no complete fenced Python code block, so no "
+                                                      f"program was run.\n{ask}")
+
+
+def test_an_episode_returns_its_best_practice_turn_the_latest_on_ties_and_else_its_first():
+    assert refine.returned([0.4]) == 1
+    assert refine.returned([0.2, 0.5, 0.5, 0.1]) == 3
+    assert refine.returned([0.6, 0.0, 0.3]) == 1
+    assert refine.returned([0.0, 0.0, 0.0]) == 1  # no valid practice result: not the latest of the tied turns
+
+
+def no_server(mp, served: list, sampler=None) -> None:
+    """refine without a server: `sampler` serves in its place (none may be started without one)."""
+    mp.setattr(refine, "revision", lambda name: "rev")
+    mp.setattr(refine, "run_server", lambda run, overrides, label: types.SimpleNamespace())
+
+    @contextlib.contextmanager
+    def serving(server, name):
+        assert sampler is not None, "a server was started"
+        served.append(sampler())
+        yield served[-1]
+    mp.setattr(refine, "serving", serving)
+
+
+def test_a_blind_family_is_refused_before_anything_is_built_or_served(tmp_path, monkeypatch):
+    data = {"name": "blind", "training": {"steps": 1, "problems": 1, "rollouts": 2, "max_tokens": 12, "lr": 1e-3,
+                                          "length": {"free": 6, "slope": 0.25}},
+            "probes": {"every": 1, "max_tokens": 12}, "members": [{"id": "a", "seed": 1}]}
+    run_dir = engine_fakes.write_run(tmp_path, data, [engine_fakes.stub_problem("tsp/x", "tsp")], [])
+    no_server(monkeypatch, [])
+    with pytest.raises(open_tasks.Blind):
+        refine.census(engine_fakes.FakeRun(run_dir), refine.stage_dir(run_dir, "t"), "base", 2, 1, {})
+    assert not (refine.stage_dir(run_dir, "t") / "practice.jsonl.gz").exists()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# A whole census, with a stand-in model that answers by a script and the real sandbox
+
+
+class TextTokenizer(engine_fakes.FakeTokenizer):
+    """The stand-in tokenizer, remembering the text of every prompt it encoded."""
+
+    def __init__(self):
+        self.texts = {}
+
+    def __call__(self, text, add_special_tokens):
+        out = super().__call__(text, add_special_tokens)
+        self.texts[tuple(out.input_ids)] = text
+        return out
+
+
+class TextRun(engine_fakes.FakeRun):
+    def load_tokenizer(self):
+        return TextTokenizer()
+
+
+# By family, per episode the answer of each turn: a reference program, one cut off at the token limit, or no program
+SCRIPT = {"bin-packing": [["invalid", "standard", "trivial"], ["cut off", "trivial", "trivial"]],
+          "blackbox": [[None, "standard", "standard"], ["standard", "trivial", "invalid"]]}
+
+
+class Scripted:
+    """Answers each request by SCRIPT, recognising its problem, episode and turn by its seed."""
+
+    def __init__(self, run):
+        self.run, self.requests = run, []
+        self.script = {stable_seed("refine", "base", p["id"], e, t): (p["family"], kind) for p in run.probed
+                       for e, kinds in enumerate(SCRIPT[p["family"]]) for t, kind in enumerate(kinds, 1)}
+
+    def generate(self, requests):
+        self.requests += requests
+        out = []
+        for r in requests:
+            name, kind = self.script[r.seed]
+            text = engine_fakes.answer(name, "standard" if kind == "cut off" else kind)
+            out.append([Sample(text, [1] * 5, "length" if kind == "cut off" else "stop", [-0.5] * 5)])
+        return out
+
+
+@pytest.fixture(scope="module")
+def censused(run_dir):
+    """A census of two episodes of three turns at each of the run's two probe problems."""
+    run, served = TextRun(run_dir), []
+    with pytest.MonkeyPatch.context() as mp:
+        no_server(mp, served, lambda: Scripted(run))
+        refine.census(run, refine.stage_dir(run_dir, "t3"), "base", 3, 2, {})
+    return run, served
+
+
+def test_a_census_converses_turn_by_turn_and_scores_every_turn(censused, monkeypatch):
+    run, served = censused
+    settings, records = refine.read(run.dir, "t3")
+    assert len(served) == 1 and len(records) == 2 * 2 * 3
+    episodes = {}
+    for r in records:
+        episodes.setdefault((r["family"], r["episode"]), []).append(r)
+    assert all([r["turn"] for r in rs] == [1, 2, 3] for rs in episodes.values())
+    assert {k: [r["status"] for r in rs] for k, rs in episodes.items()} == {
+        ("bin-packing", 0): ["invalid", "ok", "ok"], ("bin-packing", 1): ["cut off", "ok", "ok"],
+        ("blackbox", 0): ["no program", "ok", "ok"], ("blackbox", 1): ["ok", "ok", "invalid"]}
+    assert {k: [r["returned"] for r in rs] for k, rs in episodes.items()} == {
+        ("bin-packing", 0): [1, 2, 2], ("bin-packing", 1): [1, 2, 3], ("blackbox", 0): [1, 2, 3],
+        ("blackbox", 1): [1, 1, 1]}
+    # every episode of a problem has the same practice instances: the trivial program scores the same on them
+    trivial = [[(x["status"], x["value"], x["score"]) for x in r["practice"]["instances"]] for r in records
+               if r["family"] == "bin-packing" and r["turn"] > 1 and (r["episode"], r["turn"]) != (0, 2)]
+    assert len(trivial) == 3 and trivial[0] == trivial[1] == trivial[2]
+    assert [x[2] for x in trivial[0]] == pytest.approx([0.3, 0.3])
+    # what the model is told: the practice scores (never the hidden ones), what went wrong, or why nothing ran
+    b0, b1, x0 = episodes[("bin-packing", 0)], episodes[("bin-packing", 1)], episodes[("blackbox", 0)]
+    assert b0[1]["feedback"] == refine.feedback("ok", b0[1]["practice"])
+    assert [f"score {x['score']:.2f}" in b0[1]["feedback"] for x in b0[1]["practice"]["instances"]] == [True, True]
+    assert b0[0]["feedback"].count(": invalid answer: bin ") == 2
+    assert b1[0]["feedback"].startswith(refine.FEEDBACK["cut off"]) and b1[0]["practice"]["status"] == "no program"
+    assert x0[0]["feedback"].startswith(refine.FEEDBACK["no program"])
+    # turn 1 is an ordinary attempt's prompt; later turns hold the whole conversation
+    sampler = served[0]
+    asked = {(p["id"], e, t): r for p in run.probed for e in (0, 1) for t in (1, 2, 3) for r in sampler.requests
+             if r.seed == stable_seed("refine", "base", p["id"], e, t)}
+    assert len(asked) == len(sampler.requests) == 12
+    assert {(r.n, r.max_tokens, r.temperature) for r in sampler.requests} == {(1, run.cfg.probes.max_tokens, 1.0)}
+    p = run.probed[0]
+    assert asked[(p["id"], 0, 1)].prompt == run.prompt(p["question"])
+    assert run.tokenizer.texts[tuple(asked[(p["id"], 0, 3)].prompt)] == "\n".join(
+        [SYSTEM_PROMPT, p["question"], b0[0]["text"], b0[0]["feedback"], b0[1]["text"], b0[1]["feedback"]]) + THINK_OFF
+    assert all(r["prompt_tokens"] == len(asked[(r["problem"], r["episode"], r["turn"])].prompt) for r in records)
+    # a complete census is not made again, and its tag is one census
+    served.clear()
+    no_server(monkeypatch, served)
+    refine.census(run, refine.stage_dir(run.dir, "t3"), "base", 3, 2, {})
+    with pytest.raises(SystemExit, match="other settings"):
+        refine.census(run, refine.stage_dir(run.dir, "t3"), "base", 4, 2, {})
+    # a prompt that does not leave the answer its tokens in the context stops the census
+    no_server(monkeypatch, served, lambda: Scripted(run))
+    monkeypatch.setattr(refine, "CONTEXT", run.cfg.probes.max_tokens + 3)
+    with pytest.raises(RuntimeError, match="in the context of 15"):
+        refine.census(run, refine.stage_dir(run.dir, "short"), "base", 3, 2, {})
+    assert served[0].requests == []
+
+
+def test_the_report(censused, tmp_path, monkeypatch):
+    run, _ = censused
+    monkeypatch.chdir(tmp_path)
+    text = refine.write_report(run.dir, "t3")
+    out = tmp_path / "results" / "real" / "refine" / "t3"
+    assert (out / "report.txt").read_text() == text
+    fg = json.loads((out / "figures.json").read_text())
+    assert list(fg["scopes"]) == ["all", "training", "selection", "bin-packing", "blackbox"]
+    turns, after = fg["scopes"]["all"]["turns"], fg["scopes"]["all"]["after"]
+    value = lambda key: [t[key]["value"] for t in turns]  # noqa: E731
+    assert value("valid") == [0.25, 1.0, 0.75] and value("cut_off") == [0.25, 0.0, 0.0]
+    assert value("tokens") == [5.0, 5.0, 5.0]
+    assert (after[0]["not_valid"], after[0]["valid_next"]["value"]) == (3, 1.0)
+    assert (after[1]["valid"], after[1]["still_valid"]["value"], after[1]["higher"]["value"],
+            after[1]["lower"]["value"]) == (4, 0.75, 0.0, 0.5)
+    # at turn 3 the episodes return bin-packing's standard and trivial programs and blackbox's standard one twice
+    _, records = refine.read(run.dir, "t3")
+    reward = {(r["family"], r["episode"], r["turn"]): r["reward"] for r in records}
+    b, x = reward[("bin-packing", 0, 2)], reward[("blackbox", 0, 2)]
+    assert reward[("bin-packing", 1, 3)] == pytest.approx(0.3) and reward[("blackbox", 1, 1)] == x
+    assert value("returned")[2] == pytest.approx(((b + 0.3) / 2 + x) / 2, abs=1e-4)
+    assert value("gain")[2] == pytest.approx(((b + 0.3) / 2 + x / 2) / 2, abs=1e-4)
+    assert value("sd")[2] == pytest.approx(abs(b - 0.3) / math.sqrt(2) / 2, abs=1e-4)
+    assert value("best_minus_mean")[2] == pytest.approx(abs(b - 0.3) / 2 / 2, abs=1e-4)
+    assert value("gain")[0] == 0.0 and all(t["returned"]["ci"][0] is not None for t in turns)
+    assert "bin-packing" in text and "3. The next turn" in text

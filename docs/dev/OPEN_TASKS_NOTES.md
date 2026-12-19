@@ -18,6 +18,7 @@ Internal notes on the task environment as it now is: the families and their role
 | `evotaste/method/comparison.py`, `judge.py`, `configs/judge.yaml`, `configs/comparison/` | the method comparison of members: pairs, phase readings, the judge, the reader sample |
 | `evotaste/method/report.py`, `stats.py` | its report |
 | `evotaste/method/run_report.py` | a run at a glance over its probe steps |
+| `evotaste/refine.py` | the refinement census: episodes of several turns with feedback from practice instances, and its report |
 
 All commands run from the repository root after `source scripts/env.sh`.
 
@@ -29,6 +30,8 @@ All commands run from the repository root after `source scripts/env.sh`.
 | Method comparison: pairs, phase readings (no GPU) | `python -m evotaste.method.comparison pairs\|phases configs/comparison/<name>.yaml` |
 | Method comparison: the judge (one card with 42 GB free) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.method.comparison judge configs/comparison/<name>.yaml [--shard i/n]` |
 | Its report (no GPU) | `python -m evotaste.method.report configs/comparison/<name>.yaml [--labels FILE ...] [--boot 1000]` |
+| Refinement census (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.refine run runs/<name> --turns 4 --episodes 8 --tag T [--adapter base]` |
+| Its report (no GPU) | `python -m evotaste.refine report runs/<name> --tag T` |
 
 ## Families and roles
 
@@ -232,6 +235,22 @@ The config (`configs/comparison/example.yaml`) names the run, the evaluation tag
 - the share of attempts importing a library outside the statement, per label and per step, and per label the attempts whose program shows a sign of introspection, with its scores with and without them.
 
 It writes `report.txt` and `figures.json` to `<out>/report/`.
+
+## Refinement census
+
+Can a model improve its program from what the sandbox says about it? The census (`evotaste/refine.py`) measures this without training. An episode is one conversation about one probe problem of a run, by the base model or a kept adapter. Turn 1 is an ordinary attempt: a probe's prompt, sampling settings and token limit. After each turn the turn's program runs on two practice instances, and the next user message gives one line per instance: the score of a valid answer to two decimals, or what went wrong in the harness's words (the last line of a crash's error, the checker's message for an invalid answer, the CPU time of a late run, or that two runs differed). When the answer was cut off or held no program it says so instead. The message ends with a fixed request for a complete improved program in the same form as before. The texts are `refine.FEEDBACK`. The conversation keeps its whole history through the chat template. The server's context is 32,768 tokens, which holds about seven turns at the 4,096-token limit, and a prompt that would leave the answer less than its limit stops the census.
+
+Practice instances are built as hidden ones are (`problems.build_problem`: the problem's setting, its limits, anchors and score map) from seeds of the problem's id, the word `practice` and the instance's index. Every episode of a problem therefore sees the same two, and they are none of its hidden instances and none of the training stream's. Every turn's program is also scored on the hidden instances exactly as an ordinary attempt is, and the model never sees that. An episode returns the turn with the best mean practice score, the latest on ties, or turn 1 when no turn has a practice score above 0.
+
+A census is a stage in `runs/<name>/refine/<tag>/` with one record per problem, episode and turn, and the practice problems beside them. It is made and resumed chunk by chunk like an evaluation. The report gives, overall, by role and by family, with the bootstrap over problems within families:
+
+- per turn, the valid share and mean hidden reward of the turn's program, and its mean practice score;
+- per turn, the hidden reward of the program the episode would return if it stopped there, and its gain over turn 1;
+- after a program that is not valid, the share valid at the next turn; after a valid one, the shares still valid, higher and lower in hidden reward;
+- the spread of the returned reward across a problem's episodes (standard deviation, best minus mean);
+- the answers' mean tokens and the share cut off.
+
+It writes `report.txt` and `figures.json` to `results/<name>/refine/<tag>/`.
 
 ## Known limitations
 

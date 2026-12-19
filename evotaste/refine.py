@@ -1,0 +1,334 @@
+"""The refinement census: can a model improve its program from what the sandbox says about it? No training.
+
+  python -m evotaste.refine run runs/<name> --turns 4 --episodes 8 --tag T [--adapter base] [server overrides]
+  python -m evotaste.refine report runs/<name> --tag T
+
+An episode is one conversation about one of the run's probe problems. Turn 1 is an ordinary attempt: the prompt, the
+sampling settings and the token limit of a probe. After each turn the turn's program is run in the sandbox on PRACTICE
+practice instances, and the next user message says what came of it on each (FEEDBACK) and asks for an improved
+complete program; the conversation keeps its whole history. A problem's practice instances are of its setting, built
+as its hidden instances are, with the same limits, from seeds of the problem's id, the word "practice" and their index:
+every episode of a problem sees the same ones, and they are none of its hidden instances and none of the training
+stream's. Every turn's program is also scored on the problem's hidden instances exactly as an ordinary attempt is; that
+is recorded for analysis and never shown to the model. An episode returns the turn with the best mean practice score,
+the latest on ties, or its first turn when no turn has a valid practice result (`returned`).
+
+A census is a stage (evotaste.stages) in runs/<name>/refine/<tag>/: its jobs are the (problem, episode) pairs, made
+CHUNK at a time through all their turns, so a killed census loses the chunks in flight and the same command resumes
+it. A record is one turn of one episode: the answer and its scoring on the hidden instances as `member.attempt_records`
+gives them, with the episode, the turn, the prompt's length, the scoring on the practice instances, the feedback it
+brought and the turn the episode would return if it stopped there. The practice problems are kept beside the records
+(practice.jsonl.gz). The server's context is CONTEXT tokens, and a prompt that leaves less than the token limit for the
+answer stops the census.
+
+The report reads a complete census and writes report.txt and figures.json to results/<name>/refine/<tag>/.
+
+The probe problems hold no blind family, and building or scoring one is refused (open_tasks.family, harness.evaluate).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from pathlib import Path
+
+import numpy as np
+
+from evotaste import stages
+from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
+from evotaste.evaluate import resolve_adapter
+from evotaste.member import Run, attempt_records
+from evotaste.method.stats import SEED, Boot, fig
+from evotaste.open_tasks import family, harness, problems
+from evotaste.open_tasks.harness import SCORING
+from evotaste.prompts import SYSTEM_PROMPT
+from evotaste.records import read_json, read_jsonl_gz, write_jsonl_gz
+from evotaste.sampler import Request, serving
+from evotaste.seeds import stable_seed
+from evotaste.trainer import adapter_sha256
+from evotaste.worker import run_server
+
+log = logging.getLogger("evotaste.refine")
+PRACTICE = 2  # practice instances per problem
+CHUNK = 64  # episodes per chunk: the unit of resumption
+CONTEXT = 32768  # the server's context; four turns of answers at the 4,096-token limit need about 17,500
+BOOT = 1000  # bootstrap draws of the report
+SCOPES = ("all", "training", "selection")
+# The user message after a turn: the opening, one line per practice instance, the request; or, when no program ran,
+# the reason instead of the opening and the lines.
+FEEDBACK = {
+    "opening": "Your program was run on {n} practice instances like the hidden ones:",
+    "line": "- practice instance {i}: {outcome}",
+    "ok": "score {score:.2f}",
+    "crash": "crashed: {error}",
+    "invalid": "invalid answer: {error}",
+    "late": "ran out of time: {error}",
+    "nondeterministic": "not reproducible (two runs on practice instance 1 differed), so it scores 0",
+    "cut off": "Your answer was cut off at the token limit, so its program was not run.",
+    "no program": "Your answer held no complete fenced Python code block, so no program was run.",
+    "ask": "Give a complete improved program in the same form as before.",
+}
+
+
+def feedback(status: str, practice: dict) -> str:
+    """The user message after a turn whose answer had the outcome `status` on the hidden instances and `practice` (as
+    harness.evaluate scores it) on the practice instances: per instance the score of a valid answer or what went wrong
+    in the harness's words (the last line of a crash's error), or why no program was run."""
+    if status in ("cut off", "no program"):
+        return f"{FEEDBACK[status]}\n{FEEDBACK['ask']}"
+    lines = [FEEDBACK["opening"].format(n=len(practice["instances"]))]
+    for i, x in enumerate(practice["instances"], 1):
+        kind = "nondeterministic" if x["status"] == "ok" and not practice["reproducible"] else x["status"]
+        error = (x["error"] or "").strip().rpartition("\n")[2]
+        lines.append(FEEDBACK["line"].format(i=i, outcome=FEEDBACK[kind].format(score=x["score"], error=error)))
+    return "\n".join([*lines, FEEDBACK["ask"]])
+
+
+def returned(practice_rewards: list[float]) -> int:
+    """The turn (from 1) an episode returns after turns with these mean practice scores: the best, the latest on
+    ties; the first turn when none is above 0 (no valid practice result: a valid answer scores at least 0.01)."""
+    best = max(practice_rewards)
+    return 1 if best <= 0 else max(t for t, r in enumerate(practice_rewards, 1) if r == best)
+
+
+def practice_problems(probed: list[dict]) -> list[dict]:
+    """Per problem, its practice problem: the problem with PRACTICE instances of its setting in place of the hidden
+    ones, built as those are (problems.build_problem) from seeds of its id, "practice" and the instance's index."""
+    jobs = [(p["id"], p["family"], p["setting"], p["params"], "practice", (p["id"],)) for p in probed]
+    return [{**q, "instances": q["instances"][:PRACTICE], "anchors": q["anchors"][:PRACTICE]}
+            for q in problems.build(jobs)]
+
+
+def conversation(tokenizer, messages: list[dict]) -> list[int]:
+    """The prompt ids of a conversation so far, through the chat template as prompts.prompt_ids renders a question."""
+    text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+    return tokenizer(text, add_special_tokens=False).input_ids
+
+
+def episode_records(run: Run, sampler, model: str, sha: str | None, jobs: list[tuple[dict, int]], practice: dict,
+                    turns: int) -> list[dict]:
+    """The records of the episodes `jobs` ((problem, episode) pairs), turn by turn and each turn of all of them at
+    once: generate, score on the hidden and on the practice instances, answer with the feedback."""
+    limit = run.cfg.probes.max_tokens
+    messages = [[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": p["question"]}]
+                for p, _ in jobs]
+    out = [[] for _ in jobs]
+    for t in range(1, turns + 1):
+        prompts = [run.prompt(p["question"]) if t == 1 else conversation(run.tokenizer, m)
+                   for (p, _), m in zip(jobs, messages)]
+        for (p, e), ids in zip(jobs, prompts):
+            if len(ids) + limit > CONTEXT:
+                raise RuntimeError(f"{p['id']} episode {e} turn {t}: a prompt of {len(ids)} tokens leaves less than "
+                                   f"the {limit} answer tokens in the context of {CONTEXT}")
+        samples = sampler.generate([Request(model, ids, 1, limit, stable_seed("refine", sha or "base", p["id"], e, t))
+                                    for (p, e), ids in zip(jobs, prompts)])
+        hidden = attempt_records([(p, g[0]) for (p, _), g in zip(jobs, samples)])
+        practised = harness.evaluate([(family(p["family"]), practice[p["id"]], h["program"])
+                                      for (p, _), h in zip(jobs, hidden)])
+        for k, ((_, e), ids, h, q) in enumerate(zip(jobs, prompts, hidden, practised)):
+            told = feedback(h["status"], q)
+            scores = [r["practice"]["reward"] for r in out[k]] + [q["reward"]]
+            out[k].append({**h, "episode": e, "turn": t, "prompt_tokens": len(ids), "practice": q, "feedback": told,
+                           "returned": returned(scores)})
+            messages[k] += [{"role": "assistant", "content": h["text"]}, {"role": "user", "content": told}]
+    return [r for rs in out for r in rs]
+
+
+def stage_dir(run_dir: Path, tag: str) -> Path:
+    return Path(run_dir) / "refine" / tag
+
+
+def census(run: Run, out: Path, label: str, turns: int, episodes: int, overrides: dict) -> None:
+    """The census stage `out`: `episodes` episodes of `turns` turns of the adapter `label` (evaluate's labels: base,
+    <member>, <member>@<step>) at every probe problem of the run."""
+    if turns < 1 or episodes < 1:
+        raise SystemExit("turns and episodes must be at least 1")
+    path = resolve_adapter(run, label)
+    sha = None if path is None else adapter_sha256(path)
+    probed = list(run.probed)
+    settings = {"run": run.cfg.name, "problems_sha256": stages.sha256_file(problems.fixed_path(run.dir)),
+                "probe_sha256": stages.sha256_file(problems.probe_path(run.dir)), "scoring": SCORING,
+                "adapter": label, "adapter_sha256": sha, "turns": turns, "episodes": episodes, "practice": PRACTICE,
+                "max_tokens": run.cfg.probes.max_tokens, "context": CONTEXT, "feedback": FEEDBACK}
+    jobs = [(p, e) for p in probed for e in range(episodes)]
+    stages.open_stage(out, settings, len(jobs), CHUNK)
+    todo = stages.todo(out)
+    log.info("%s: %d problems x %d episodes x %d turns of %s in %d-episode chunks: %d chunks to do, revision %s", out,
+             len(probed), episodes, turns, label, CHUNK, len(todo), revision(run.cfg.name))
+    if not todo:
+        return
+    if not (out / "practice.jsonl.gz").exists():
+        log.info("building the practice instances of %d problems", len(probed))
+        write_jsonl_gz(out / "practice.jsonl.gz", practice_problems(probed))
+    practice = {q["id"]: q for q in read_jsonl_gz(out / "practice.jsonl.gz")}
+    server = run_server(run, overrides, f"refine-{out.name}")
+    server.max_model_len = CONTEXT
+    with serving(server, run.cfg.name) as sampler:
+        model = run.cfg.profile.path if path is None else sampler.load_existing(label, path)
+
+        def make(c: int) -> list[dict]:  # the whole chunk, in run_chunks' generating threads: two chunks in flight
+            return episode_records(run, sampler, model, sha, [jobs[i] for i in stages.jobs_of(out, c)], practice,
+                                   turns)
+
+        stages.run_chunks(out, todo, make, lambda c, records: records)
+
+
+def read(run_dir: Path, tag: str) -> tuple[dict, list[dict]]:
+    """(settings, records) of a complete census made under the current scoring version."""
+    out = stage_dir(run_dir, tag)
+    if not (out / "manifest.json").exists():
+        raise SystemExit(f"{out}: no census here")
+    settings = read_json(out / "manifest.json")["settings"]
+    if settings["scoring"] != SCORING:
+        raise SystemExit(f"{out} was scored under scoring version {settings['scoring']}, this code is at {SCORING}")
+    return settings, stages.read_stage(out, settings)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# report
+
+
+def figures(settings: dict, records: list[dict], b: int) -> dict:
+    """Per scope (all problems, a role, a family) and turn: the valid share and mean reward of the turn's programs on
+    the hidden instances and their mean practice score; the hidden reward of the program the episode returns if it
+    stops there, its gain over turn 1, its spread across a problem's episodes (sample standard deviation, best minus
+    mean); the answers' tokens and share cut off. Per turn but the last: what the next turn makes of a program that is
+    not valid and of one that is. Means over problems of a problem's mean over its episodes, with the bootstrap over
+    problems within families."""
+    meta = {r["problem"]: (r["family"], r["role"]) for r in records}
+    ids = sorted(meta)
+    row = {u: k for k, u in enumerate(ids)}
+    fam, role = (np.array([meta[u][i] for u in ids], dtype=object) for i in (0, 1))
+    boot = Boot(fam, b, SEED)
+    shape = (len(ids), settings["episodes"], settings["turns"])
+    a = {k: np.zeros(shape) for k in ("reward", "valid", "practice", "returned", "tokens", "cut")}
+    for r in records:
+        i = (row[r["problem"]], r["episode"], r["turn"] - 1)
+        for k, v in (("reward", r["reward"]), ("valid", r["valid"]), ("practice", r["practice"]["reward"]),
+                     ("returned", r["returned"]), ("tokens", r["completion_tokens"]),
+                     ("cut", r["finish_reason"] != "stop")):
+            a[k][i] = v
+    kept = np.take_along_axis(a["reward"], a["returned"].astype(int) - 1, axis=2)  # the returned program's reward
+
+    def scope(m: np.ndarray) -> dict:
+        def mean(x):  # x: per problem
+            return fig(boot.ratio(np.where(m, x, 0.0), m.astype(float)))
+
+        def share(num, den):
+            return fig(boot.ratio(np.where(m, num, 0.0), np.where(m, den, 0.0)))
+
+        per_turn = [{"turn": t + 1, **{k: mean(a[k][:, :, t].mean(1)) for k in ("valid", "reward", "practice")},
+                     "returned": mean(kept[:, :, t].mean(1)),
+                     "gain": mean((kept[:, :, t] - a["reward"][:, :, 0]).mean(1)),
+                     "sd": mean(kept[:, :, t].std(1, ddof=1)),
+                     "best_minus_mean": mean(kept[:, :, t].max(1) - kept[:, :, t].mean(1)),
+                     "tokens": mean(a["tokens"][:, :, t].mean(1)), "cut_off": mean(a["cut"][:, :, t].mean(1))}
+                    for t in range(shape[2])]
+        after = []
+        for t in range(shape[2] - 1):
+            v0, v1 = a["valid"][:, :, t], a["valid"][:, :, t + 1]
+            r0, r1 = a["reward"][:, :, t], a["reward"][:, :, t + 1]
+            bad, good = (1 - v0).sum(1), v0.sum(1)
+            after.append({"turn": t + 1, "not_valid": int(bad[m].sum()),
+                          "valid_next": share(((1 - v0) * v1).sum(1), bad), "valid": int(good[m].sum()),
+                          "still_valid": share((v0 * v1).sum(1), good), "higher": share((v0 * (r1 > r0)).sum(1), good),
+                          "lower": share((v0 * (r1 < r0)).sum(1), good)})
+        return {"problems": int(m.sum()), "turns": per_turn, "after": after}
+
+    masks = {"all": np.ones(len(ids), bool), "training": role == "training", "selection": role == "selection",
+             **{f: fam == f for f in sorted(set(fam))}}
+    return {"boot": b, "roles": dict(zip(fam, role)), "scopes": {k: scope(m) for k, m in masks.items()}}
+
+
+def _f(x: dict, digits: int = 3) -> str:
+    """A figure as `value [low, high]`."""
+    def num(v):
+        return "nan" if v is None else f"{v:.{digits}f}"
+    return f"{num(x['value'])} [{num(x['ci'][0])}, {num(x['ci'][1])}]"
+
+
+def _v(x: dict) -> str:
+    return "  nan" if x["value"] is None else f"{x['value']:5.2f}"
+
+
+def report(settings: dict, fg: dict) -> str:
+    s, sc, w = settings, fg["scopes"], 22
+    lines = [f"Refinement census of {s['run']}, adapter {s['adapter']}: {sc['all']['problems']} probe problems x "
+             f"{s['episodes']} episodes x {s['turns']} turns, {s['practice']} practice instances, answers up to "
+             f"{s['max_tokens']} tokens.",
+             "Means over problems of a problem's mean over its episodes; in brackets the 95% interval of a bootstrap "
+             f"over problems within families ({fg['boot']} draws).", ""]
+
+    def table(title: str, part: str, header: str, row) -> None:
+        lines.extend([title, f"{'scope':<10} {'turn':>4}  {header}"])
+        lines.extend(f"{name:<10} {t['turn']:>4}  {row(t)}" for name in SCOPES for t in sc[name][part])
+        lines.append("")
+
+    table("1. The turn's program: valid share and mean reward on the hidden instances, mean practice score", "turns",
+          f"{'valid':<{w}}  {'reward':<{w}}  practice",
+          lambda t: f"{_f(t['valid']):<{w}}  {_f(t['reward']):<{w}}  {_f(t['practice'])}")
+    table("2. The program the episode returns if it stops after the turn (best practice score so far): hidden reward, "
+          "gain over turn 1", "turns", f"{'returned':<{w}}  gain",
+          lambda t: f"{_f(t['returned']):<{w}}  {_f(t['gain'])}")
+    table("3. The next turn after a program that is not valid (share valid next) and after a valid one (shares still "
+          "valid, higher and lower in hidden reward)", "after",
+          f"{'not valid':>9}  {'valid next':<{w}}  {'valid':>5}  {'still valid':<{w}}  {'higher':<{w}}  lower",
+          lambda t: f"{t['not_valid']:>9}  {_f(t['valid_next']):<{w}}  {t['valid']:>5}  {_f(t['still_valid']):<{w}}  "
+                    f"{_f(t['higher']):<{w}}  {_f(t['lower'])}")
+    table("4. The returned program's hidden reward across a problem's episodes: standard deviation, best minus mean",
+          "turns", f"{'sd':<{w}}  best - mean", lambda t: f"{_f(t['sd']):<{w}}  {_f(t['best_minus_mean'])}")
+    table("5. The answers: mean tokens, share cut off at the token limit", "turns", f"{'tokens':<{w}}  cut off",
+          lambda t: f"{_f(t['tokens'], 0):<{w}}  {_f(t['cut_off'])}")
+
+    def group(figs) -> str:
+        return " ".join(_v(x) for x in figs)
+
+    g = 6 * s["turns"]  # a group of figures by turn and the space after it
+    lines.append("Families, estimates only (figures.json has their intervals): by turn the valid share, the mean "
+                 "reward and the returned program's reward; after each turn but the last the share valid next")
+    lines.append(f"{'family':<24}{'role':<11}" + "".join(f"{h:<{g}}" for h in ("valid", "reward", "returned"))
+                 + "valid next")
+    for name, role in fg["roles"].items():
+        f = sc[name]
+        lines.append(f"{name:<24}{role:<11}" + "".join(f"{group(t[k] for t in f['turns']):<{g}}"
+                                                       for k in ("valid", "reward", "returned"))
+                     + group(t["valid_next"] for t in f["after"]))
+    return "\n".join(lines) + "\n"
+
+
+def write_report(run_dir: Path, tag: str) -> str:
+    settings, records = read(run_dir, tag)
+    fg = figures(settings, records, BOOT)
+    out = Path("results") / settings["run"] / "refine" / tag
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "figures.json").write_text(json.dumps({"settings": settings, **fg}, indent=1))
+    text = report(settings, fg)
+    (out / "report.txt").write_text(text)
+    return text
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("run_dir", type=Path)
+    r.add_argument("--turns", type=int, required=True)
+    r.add_argument("--episodes", type=int, required=True)
+    r.add_argument("--tag", required=True, help="output subdirectory of runs/<name>/refine/")
+    r.add_argument("--adapter", default="base", help="base, <member> (its last kept adapter) or <member>@<step>")
+    server_options(r)
+    p = sub.add_parser("report")
+    p.add_argument("run_dir", type=Path)
+    p.add_argument("--tag", required=True)
+    args = ap.parse_args(argv)
+    if args.cmd == "run":
+        setup_logging(args.run_dir.name, f"refine-{args.tag}")
+        logged(lambda: census(Run(args.run_dir), stage_dir(args.run_dir, args.tag), args.adapter, args.turns,
+                              args.episodes, server_overrides(args)))
+    else:
+        print(write_report(args.run_dir, args.tag), end="")
+
+
+if __name__ == "__main__":
+    main()
