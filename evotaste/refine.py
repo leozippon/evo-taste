@@ -70,11 +70,9 @@ SCOPES = ("all", "training", "selection")
 # logarithmic in the gap to r between them (linear below the family's resolution), FLOOR for the least valid answer.
 FEEDBACK = {
     "opening": "Your program was run on {n} practice instances like the hidden ones.",
-    "scale": "On an instance a valid answer scores 0.3 at the objective value of a trivial valid answer and 1 at the "
-             "reference value (a known optimum, or the best a strong program found with more search than yours gets) "
-             "or better; in between the score follows the logarithm of the gap to the reference, so a step of the "
-             "objective counts more the closer it is to the reference, and a valid answer worse than the trivial one "
-             "scores between 0.01 and 0.3.",
+    "scale": "A valid answer scores 0.3 when its objective value is that of a trivial valid answer and 1 when it "
+             "reaches the reference value, which is a known optimum or the best a strong program found. Each line "
+             "gives your value with those two.",
     "nondeterministic": "Two runs of your program on practice instance 1 gave different results, so it is not "
                         "reproducible and every instance scores 0.",
     "line": "- practice instance {i}: {outcome}",
