@@ -30,6 +30,20 @@ They are in [findings/long-horizon-run.md](../findings/long-horizon-run.md). In 
 - H5, horizon: supported. The late harvest is 0.080 above the early one.
 - The wide baseline matches the harvest (−0.002) and beats the best of four random members by 0.038.
 
+## The phase instrument against the readers
+
+The readers' labels of whether a program has an improvement phase were set against the instrument's readings of the same 240 program sides. They agree on 220 (92%), on families written in November and in December alike. The instrument's known blind spot shows on max-cut, where a search from an all-zero start counts as construction. The full comparison report is under `results/long-1/comparison/report/`. Its mechanical lineage figures from the eight-sample evaluations match the probes: 0.04 and 0.10 at step 25, 0.21 and 0.37 at step 300, on training and selection families.
+
+## Follow-ups asked for by the owner
+
+The owner asked for three things before any new long run: a diagnosis of m14 against m16 and the wide baseline, replications of the wide baseline, and a proposal for the next iteration.
+
+- `configs/run/wide-replicas.yaml` repeats the wide baseline's course on the long run's stream and fixed problems under three other seeds, two at 5e-5 and one at 2.5e-5, as baselines only. It is being prepared and will train on GPUs 0, 1 and 3, one member per card. `scripts/roll_run.sh` replaces the ad-hoc helper that restarted the long run's workers every 40 steps.
+- The harvest code refuses a run without ranked members. A developer sub-agent is extending `rank`, `blind` and `report` so that such a run goes through the same guard and ledger, and can be reported beside a reference run.
+- An auditor sub-agent is reading the programs of m14, m16 and the wide baseline and splitting their gaps into validity and quality.
+- To ground the proposal, a second developer is building a census of multi-turn refinement without training: the untrained 4B and 27B models get four turns per problem with sandbox feedback on practice instances. `configs/run/base-27b.yaml` prepares the 27B model on the same fixed problems.
+- After the fact, on the long run's data: ranking members by their mean rank over the five usable selection families would have picked m10 (0.365 on blind, second of sixteen) and correlates with blind scores at 0.62, against 0.55 for the registered mean. m16 stays first when any one selection family but the black box is left out.
+
 ## Housekeeping
 
 - `docs/summary.md` reports the run and its status.

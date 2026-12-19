@@ -31,7 +31,7 @@ The first table is the registered measure: at each probe step, the share of the 
 | 250 | 0.19 | 0.29 |
 | 300 | 0.20 | 0.38 |
 
-At step 0 the members cannot be told apart. From step 25 on, every figure is beyond what shuffled member labels give (p ≤ 0.01), and from step 75 on the same holds within each learning-rate stratum. The share keeps growing over the whole horizon and is larger on the families no member trains on.
+At step 0 the members cannot be told apart. From step 25 on, every figure is beyond what shuffled member labels give (p ≤ 0.01), and from step 75 on the same holds within each learning-rate stratum. The share keeps growing over the whole horizon and is larger on the families no member trains on. The evaluations with eight samples give the same picture: 0.04 and 0.10 at step 25, 0.21 and 0.37 at step 300.
 
 The judge shows the same thing from the other side. The figure is the share of pairs of programs for one problem that it calls different in method.
 
@@ -43,7 +43,7 @@ The judge shows the same thing from the other side. The figure is the share of p
 
 A member's own programs become more alike, and the programs of different members become less alike. On the training families two attempts of one member differ in 4% of pairs at step 300, against 38% for two members. On the selection families the figures are 23% and 53%. At step 25 a member still varies as much as the base model does.
 
-Readers checked the judge on 120 pairs, each read twice. The readers agree with each other on 118 pairs and with the judge on 88% of labels. Where the judge says different, 75 of the readers' 82 labels say so too. Both readings were made by the same reader model, so they count as one independent check, not two.
+Readers checked the judge on 120 pairs, each read twice. The readers agree with each other on 118 pairs and with the judge on 88% of labels. Where the judge says different, 75 of the readers' 82 labels say so too. Both readings were made by the same reader model, so they count as one independent check, not two. The readers also marked, for each of the 240 programs, whether it has an improvement phase. The mechanical instrument agrees with them on 220 (92%). It misses some searches that start from an empty answer, mostly on max-cut, and it reads a few orderings as improvement.
 
 ## Members spread out, and most lose something (H2: supported)
 
