@@ -1,7 +1,7 @@
 """The operating scripts, each the real script in a scratch repository root with stand-ins for what it starts (the
 worker, the evaluation, the run report, the harvest), cards whose free memory is a file each, and no waiting: the
 supervisor's handling of finished, failed and stalled lists, of cards without room and of regrouping; the unattended
-hand-over to more cards; and the unattended chain after a run's last step."""
+hand-over to more cards; the scheduled restarts; and the unattended chain after a run's last step."""
 
 import json
 import os
@@ -283,6 +283,36 @@ def test_the_hand_over_writes_nothing_when_a_regrouping_is_incomplete_or_nobody_
     assert "the run has stalled (x,y,z)" in (logs / "hand-over.failed").read_text()
     assert [(logs / name).read_text() for name in ("gpus", "worker-args", "lists")] == ["90\n", "--one\n", "x,y,z\n"]
     assert not (logs / "hand-over.done").exists()
+
+
+# The scheduled restarts
+
+def test_the_roll_touches_upgrade_after_at_each_further_multiple_of_its_steps_and_ends_with_the_run(machine):
+    logs, flag = machine.logs, machine.logs / "upgrade-after"
+    (logs / "lists").write_text("a,b\nc\n")
+    machine.state("a", status="active", step=3)
+    machine.state("b", status="active", step=5)
+    machine.state("c", status="failed", step=1)  # a failed member's step never moves again and holds nothing up
+    roll = machine.script("roll_run.sh", "runs/r", "4")
+    time.sleep(1)  # many passes
+    assert not flag.exists()  # a has not committed step 4 yet
+    machine.state("a", status="active", step=4)
+    machine.wait(lambda: flag.exists())
+    assert [line.split(" ", 2)[2] for line in machine.lines("logs/r/chain.log")] == [
+        "roll: upgrade-after touched at step 4"]
+    flag.unlink()  # (touched again, it would be there again)
+    machine.state("a", status="active", step=7)
+    machine.state("b", status="active", step=10)
+    time.sleep(1)
+    assert not flag.exists() and len(machine.lines("logs/r/chain.log")) == 1  # not before the next multiple, 8
+    machine.state("a", status="active", step=9)
+    machine.wait(lambda: flag.exists())
+    assert machine.lines("logs/r/chain.log")[1].endswith("roll: upgrade-after touched at step 9")  # the next is 12
+    machine.state("a", status="done", step=12)
+    time.sleep(1)
+    assert roll.poll() is None and len(machine.lines("logs/r/chain.log")) == 2  # b is on its course, at step 10
+    machine.state("b", status="failed", step=10)
+    assert roll.wait(30) == 0 and len(machine.lines("logs/r/chain.log")) == 2
 
 
 # The chain after the last step
