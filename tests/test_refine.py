@@ -80,6 +80,25 @@ def test_an_episode_returns_its_best_practice_turn_the_latest_on_ties_and_else_i
     assert refine.returned([0.0, 0.0, 0.0]) == 1  # no valid practice result: not the latest of the tied turns
 
 
+def test_feedback_is_set_against_the_best_of_as_many_independent_first_attempts():
+    # by problem, episode and turn: (practice score, hidden reward, returned turn); a reward above 0 is a valid program
+    script = {("a", "training"): [[(.2, .3, 1), (.5, .6, 2), (0, 0, 2)], [(.2, .1, 1), (0, 0, 1), (.4, .45, 3)]],
+              ("b", "selection"): [[(0, 0, 1), (.5, .6, 2), (.5, .7, 3)], [(0, 0, 1), (0, 0, 1), (0, 0, 1)]]}
+    records = [{"problem": f"{f}/x", "family": f, "role": role, "episode": e, "turn": t, "practice": {"reward": p},
+                "reward": r, "valid": r > 0, "returned": k, "completion_tokens": 5, "finish_reason": "stop"}
+               for (f, role), episodes in script.items() for e, turns in enumerate(episodes)
+               for t, (p, r, k) in enumerate(turns, 1)]
+    scopes = refine.figures({"episodes": 2, "turns": 3}, records, 10)["scopes"]
+    assert [x["turn"] for x in scopes["all"]["against"]] == [1, 2]  # k up to the episodes, not the turns
+    keys = ("returned", "best_first", "difference", "returned_valid", "best_first_valid")
+    by_k = {name: [[x[k]["value"] for k in keys] for x in scopes[name]["against"]] for name in refine.SCOPES}
+    # a: the first attempts tie on practice, so the pick is the later one of the order, either of them in turn
+    assert by_k["training"] == [pytest.approx([.2, .2, 0, 1, 1]), pytest.approx([.35, .2, .15, 1, 1])]
+    # b: no first attempt has a practice score, so the pick is the first of the order, and it is not valid
+    assert by_k["selection"] == [pytest.approx([0, 0, 0, 0, 0]), pytest.approx([.3, 0, .3, .5, 0])]
+    assert by_k["all"] == [pytest.approx([.1, .1, 0, .5, .5]), pytest.approx([.325, .1, .225, .75, .5])]
+
+
 def no_server(mp, served: list, sampler=None) -> None:
     """refine without a server: `sampler` serves in its place (none may be started without one)."""
     mp.setattr(refine, "revision", lambda name: "rev")
@@ -234,4 +253,4 @@ def test_the_report(censused, tmp_path, monkeypatch):
     assert value("sd")[2] == pytest.approx(abs(b - 0.3) / math.sqrt(2) / 2, abs=1e-4)
     assert value("best_minus_mean")[2] == pytest.approx(abs(b - 0.3) / 2 / 2, abs=1e-4)
     assert value("gain")[0] == 0.0 and all(t["returned"]["ci"][0] is not None for t in turns)
-    assert "bin-packing" in text and "3. The next turn" in text
+    assert "bin-packing" in text and "3. The next turn" in text and "6. Feedback against independent" in text

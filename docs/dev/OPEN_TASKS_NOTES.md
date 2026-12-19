@@ -248,7 +248,10 @@ A census is a stage in `runs/<name>/refine/<tag>/` with one record per problem, 
 - per turn, the hidden reward of the program the episode would return if it stopped there, and its gain over turn 1;
 - after a program that is not valid, the share valid at the next turn; after a valid one, the shares still valid, higher and lower in hidden reward;
 - the spread of the returned reward across a problem's episodes (standard deviation, best minus mean);
-- the answers' mean tokens and the share cut off.
+- the answers' mean tokens and the share cut off;
+- feedback against independent attempts: for k up to the number of episodes, the returned program after k turns against the best of the first attempts of k distinct episodes of the problem, chosen by the same rule on their practice scores and averaged over the orders of the choice, in hidden reward, their difference and valid shares.
+
+The last is the control for the second. The program returned after k turns is the best of k programs by practice score, so a gain over turn 1 can be nothing but picking among more attempts. The best of k independent first attempts is the same choice without feedback, and only the difference between the two is what feedback adds.
 
 It writes `report.txt` and `figures.json` to `results/<name>/refine/<tag>/`.
 

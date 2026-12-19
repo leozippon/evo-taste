@@ -21,7 +21,11 @@ brought and the turn the episode would return if it stopped there. The practice 
 (practice.jsonl.gz). The server's context is CONTEXT tokens, and a prompt that leaves less than the token limit for the
 answer stops the census.
 
-The report reads a complete census and writes report.txt and figures.json to results/<name>/refine/<tag>/.
+The report reads a complete census and writes report.txt and figures.json to results/<name>/refine/<tag>/. A gain
+over turn 1 can be nothing but picking among more attempts, since the program returned after k turns is the best of k
+by practice score. So the report sets it against the same choice without feedback: the best of the first attempts of k
+distinct episodes of the problem by `returned` on their practice scores, averaged over the ordered choices
+(`best_first`), for k up to the number of episodes.
 
 The probe problems hold no blind family, and building or scoring one is refused (open_tasks.family, harness.evaluate).
 """
@@ -29,6 +33,7 @@ The probe problems hold no blind family, and building or scoring one is refused 
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import logging
 from pathlib import Path
@@ -189,13 +194,26 @@ def read(run_dir: Path, tag: str) -> tuple[dict, list[dict]]:
 # report
 
 
+def best_first(practice: np.ndarray, reward: np.ndarray, valid: np.ndarray, k: int) -> np.ndarray:
+    """Per problem (a row of the arrays, a column per episode, of first attempts): the hidden reward and the valid
+    share of the attempt `returned` picks from the first attempts of k distinct episodes by their practice scores, in
+    the order chosen, averaged over the ordered choices. Rows 0 and 1 of the result."""
+    out = np.zeros((2, len(practice)))
+    for i, scores in enumerate(practice.tolist()):
+        picks = [order[returned([scores[j] for j in order]) - 1]
+                 for order in itertools.permutations(range(len(scores)), k)]
+        out[:, i] = reward[i, picks].mean(), valid[i, picks].mean()
+    return out
+
+
 def figures(settings: dict, records: list[dict], b: int) -> dict:
     """Per scope (all problems, a role, a family) and turn: the valid share and mean reward of the turn's programs on
     the hidden instances and their mean practice score; the hidden reward of the program the episode returns if it
     stops there, its gain over turn 1, its spread across a problem's episodes (sample standard deviation, best minus
     mean); the answers' tokens and share cut off. Per turn but the last: what the next turn makes of a program that is
-    not valid and of one that is. Means over problems of a problem's mean over its episodes, with the bootstrap over
-    problems within families."""
+    not valid and of one that is. Per k up to the episodes: the returned program after k turns against the best of k
+    first attempts (`best_first`), in hidden reward, their difference and valid shares. Means over problems of a
+    problem's mean over its episodes, with the bootstrap over problems within families."""
     meta = {r["problem"]: (r["family"], r["role"]) for r in records}
     ids = sorted(meta)
     row = {u: k for k, u in enumerate(ids)}
@@ -209,7 +227,9 @@ def figures(settings: dict, records: list[dict], b: int) -> dict:
                      ("returned", r["returned"]), ("tokens", r["completion_tokens"]),
                      ("cut", r["finish_reason"] != "stop")):
             a[k][i] = v
-    kept = np.take_along_axis(a["reward"], a["returned"].astype(int) - 1, axis=2)  # the returned program's reward
+    kept, kept_valid = (np.take_along_axis(a[k], a["returned"].astype(int) - 1, axis=2) for k in ("reward", "valid"))
+    alone = [best_first(a["practice"][:, :, 0], a["reward"][:, :, 0], a["valid"][:, :, 0], k)
+             for k in range(1, min(shape[1:]) + 1)]
 
     def scope(m: np.ndarray) -> dict:
         def mean(x):  # x: per problem
@@ -218,8 +238,9 @@ def figures(settings: dict, records: list[dict], b: int) -> dict:
         def share(num, den):
             return fig(boot.ratio(np.where(m, num, 0.0), np.where(m, den, 0.0)))
 
+        returns = [mean(kept[:, :, t].mean(1)) for t in range(shape[2])]
         per_turn = [{"turn": t + 1, **{k: mean(a[k][:, :, t].mean(1)) for k in ("valid", "reward", "practice")},
-                     "returned": mean(kept[:, :, t].mean(1)),
+                     "returned": returns[t],
                      "gain": mean((kept[:, :, t] - a["reward"][:, :, 0]).mean(1)),
                      "sd": mean(kept[:, :, t].std(1, ddof=1)),
                      "best_minus_mean": mean(kept[:, :, t].max(1) - kept[:, :, t].mean(1)),
@@ -234,7 +255,11 @@ def figures(settings: dict, records: list[dict], b: int) -> dict:
                           "valid_next": share(((1 - v0) * v1).sum(1), bad), "valid": int(good[m].sum()),
                           "still_valid": share((v0 * v1).sum(1), good), "higher": share((v0 * (r1 > r0)).sum(1), good),
                           "lower": share((v0 * (r1 < r0)).sum(1), good)})
-        return {"problems": int(m.sum()), "turns": per_turn, "after": after}
+        against = [{"turn": k, "returned": returns[k - 1], "best_first": mean(first[0]),
+                    "difference": mean(kept[:, :, k - 1].mean(1) - first[0]),
+                    "returned_valid": mean(kept_valid[:, :, k - 1].mean(1)), "best_first_valid": mean(first[1])}
+                   for k, first in enumerate(alone, 1)]
+        return {"problems": int(m.sum()), "turns": per_turn, "after": after, "against": against}
 
     masks = {"all": np.ones(len(ids), bool), "training": role == "training", "selection": role == "selection",
              **{f: fam == f for f in sorted(set(fam))}}
@@ -280,6 +305,12 @@ def report(settings: dict, fg: dict) -> str:
           "turns", f"{'sd':<{w}}  best - mean", lambda t: f"{_f(t['sd']):<{w}}  {_f(t['best_minus_mean'])}")
     table("5. The answers: mean tokens, share cut off at the token limit", "turns", f"{'tokens':<{w}}  cut off",
           lambda t: f"{_f(t['tokens'], 0):<{w}}  {_f(t['cut_off'])}")
+    table("6. Feedback against independent attempts: after k turns (the turn column) the returned program, against the "
+          "best of the first attempts of k distinct episodes by the same rule on their practice scores (mean over the "
+          "ordered choices): hidden rewards, their difference, valid shares", "against",
+          f"{'returned':<{w}}  {'best first':<{w}}  {'difference':<{w}}  {'valid returned':<{w}}  valid best first",
+          lambda t: f"{_f(t['returned']):<{w}}  {_f(t['best_first']):<{w}}  {_f(t['difference']):<{w}}  "
+                    f"{_f(t['returned_valid']):<{w}}  {_f(t['best_first_valid'])}")
 
     def group(figs) -> str:
         return " ".join(_v(x) for x in figs)
