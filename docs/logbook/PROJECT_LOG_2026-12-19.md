@@ -73,9 +73,19 @@ On 72 probe problems with 8 episodes each, hidden reward:
 
 - The valid share of the returned program is 0.87 for the 4B and 0.90 for the 27B, from 0.64 and 0.46 at the first turn. Four attempts with a practice check give the untrained 4B the valid share that 300 steps of training gave the members.
 - After a valid program the 4B's next program is better about as often as worse. The 27B's is worse more often than better, and a quarter to a third of them no longer run. Neither model improves a working program from the feedback as it is worded now.
-- The 27B's first turn in the census (0.284) is below its probe (0.358 on one sample per problem). An evaluation with 8 samples is running to settle that.
+- The 27B's first turn in the census (0.284) was below its probe (0.358 on one sample per problem). An evaluation with 8 samples per problem gives 0.288, so the census is right and the probe was a lucky draw. A third of the 27B's first answers are cut off at the token limit (32%), which is why its single attempts score no higher than the 4B's (0.292) although its valid programs are much better.
 
-Censuses of three trained adapters of the long run (the wide baseline, m16 and m14) follow on the same card, and an auditor is reading the trajectories.
+An auditor read the trajectories of both censuses (`results/long-1/refine/reading-base-t4.md` on the compute side) and found no flaw in the measurement. Practice and hidden scores correlate at 0.98.
+
+- The models misread the score. The 4B calls 0.30 excellent, and the 27B reads 0.82 as 82% of the optimum when the program is within 3% of it.
+- Nothing tells them time is left. Valid programs use 0.09 to 0.18 s of the 2 s limit, and only 2% (4B) and 11% (27B) of the next programs add search time.
+- The 4B mostly repeats itself. After a valid program its next one has exactly the same hidden reward 46% of the time (27B 23%), and consecutive programs are 0.71 similar at the median (27B 0.36).
+- The 27B gains by adding a search and loses by retyping. It adds 14 lines per turn and rewrites the whole program, and 29% of its valid programs are followed by one that fails (113 crashes, 76 cut off, 69 late). None of the 32 programs that kept 90% of the previous code broke.
+- A crash message without a line is hard to use. An index error is repaired 14% (4B) and 39% (27B) of the time, a name error, whose message names the variable, 43% and 73%.
+
+The feedback was rewritten on these findings. Each message now says what 0.3 and 1 stand for, gives the program's objective value beside the trivial and the reference value, gives the CPU time used against the limit, names the best program so far and says it is the one that counts. Syntax errors quote the offending line. Runtime crashes still carry no line, because the harness keeps no traceback. That change waits until the replications have finished, so that their training code stays what the long run's was.
+
+The censuses of trained adapters under the first wording were cancelled before they started. The second wording is the one a run would use, so it is the one worth measuring them under. Five censuses with it are queued on one card: the untrained 4B, then the wide baseline, m16 and m14 at step 300, then the untrained 27B.
 
 `scripts/hand_over.sh` was removed with its tests: the long run never used it, and its test failed two times in three on a clean tree.
 
