@@ -302,35 +302,29 @@ The failure rule, the blind evaluation and the harvest report are not part of th
 
 ```
 source scripts/env.sh
-# done on 5 December
+# prepared on 5 December
 CUDA_VISIBLE_DEVICES=3 python -m evotaste.worker prepare configs/run/long-1.yaml --builders 16
 python -m evotaste.open_tasks.selftest --run runs/long-1 --steps 300
 
-# to start: one worker with all seventeen members on GPU 3
+# started on 5 December: one worker with all seventeen members on GPU 3, and what follows the last step
 echo m01,m02,m03,m04,m05,m06,m07,m08,m09,m10,m11,m12,m13,m14,m15,m16,wide > logs/long-1/lists
 echo 3 > logs/long-1/gpus
 echo "--checkpoint-every 1 --max-loras 17" > logs/long-1/worker-args
 echo 41500 > logs/long-1/need-free-mib
 nohup scripts/supervise_run.sh runs/long-1 > logs/long-1/supervisor.out 2>&1 &
-
-# prepared for the cards released later: the members as two workers, and as three
-printf '%s\n' wide,m01,m02,m03,m04,m05,m06 m07,m08,m09,m10,m11,m12,m13,m14,m15,m16 > logs/long-1/lists.2
-echo "--checkpoint-every 1 --max-loras 10" > logs/long-1/worker-args.2
-printf '%s\n' wide,m01,m02 m03,m04,m05,m06,m07,m08,m09 m10,m11,m12,m13,m14,m15,m16 > logs/long-1/lists.3
-echo "--checkpoint-every 1" > logs/long-1/worker-args.3
-
-# unattended: the hand-over once logs/long-1/cards-0-1-released exists, and what follows the last step
-setsid nohup scripts/hand_over.sh runs/long-1 logs/long-1/cards-0-1-released "0 1" >> logs/long-1/hand-over.log 2>&1 < /dev/null &
 setsid nohup scripts/finish_run.sh runs/long-1 8 >> logs/long-1/finish.log 2>&1 < /dev/null &
+
+# on 19 December, after docs/harvest/long-1.yaml was committed and pushed
+CUDA_VISIBLE_DEVICES=0 python -m evotaste.harvest blind runs/long-1
+python -m evotaste.harvest method runs/long-1
+python -m evotaste.harvest report runs/long-1 --boot 2000
 ```
 
-`--max-loras 17` gives the server a slot for every adapter of the one worker (10 for two workers; the profile's 8 are enough for three). The lists are balanced by cost, the baseline counting as four members: of three workers it goes with two members and the other fourteen make two workers of seven, of two workers it goes with six members and the other ten make the second. `--checkpoint-every 1` commits every step, so a death costs the step in flight. The supervisor stops with SIGTERM and leaves its workers running; a worker stopped with SIGTERM resumes from its last checkpoint. `logs/long-1/stalled` appearing means a list was restarted three times without progress: read the worker's log before removing the line.
+`--max-loras 17` gives the server a slot for every adapter of the one worker. `--checkpoint-every 1` commits every step, so a death costs the step in flight. The supervisor stops with SIGTERM and leaves its workers running; a worker stopped with SIGTERM resumes from its last checkpoint. `logs/long-1/stalled` appearing means a list was restarted three times without progress: read the worker's log before removing the line.
 
-**Unattended operation.** Since the night of 5 December two processes wait beside the supervisor, each in its own session, with their output in `logs/long-1/hand-over.log` and `finish.log` and a line for every action in `logs/long-1/chain.log` (`scripts/hand_over.sh` and `scripts/finish_run.sh`, described under "Launching on the shared machine"). Either can be started again with the same command once the cause of a failure is removed.
+**How it ran.** All seventeen adapters stayed in one worker on GPU 3 from 5 to 9 December; a planned move to more cards never happened because the cards were not released. A step took about an hour at the start and about 14 minutes from the second day on, because answers shortened. The worker's host memory grew by about 0.5 GB a step, so it was restarted at a checkpoint every 40 steps (`upgrade-after`), which lost nothing. No member failed and the supervisor restarted nothing on its own. `scripts/finish_run.sh` then evaluated `base,population@300` (tag `final`, 2 h 16 min) and `population@25` (tag `early`, 2 h 53 min) with 8 samples on the one card, wrote `results/long-1/run-report.txt` and ran `harvest rank`. The blind evaluation of 19 December, one shard on one card, took 1 h 27 min for 7,296 attempts.
 
-The hand-over waits for `logs/long-1/cards-0-1-released`, which the session that holds GPUs 0 and 1 creates when it lets them go; until then `gpus` names card 3 alone and nothing of the run starts elsewhere. A worker needs the same memory whatever its list, because the trainer works in micro-batches of a fixed token budget and the members' weights are in host memory: measured on this run with seventeen adapter slots, 26.3 GB for the server and 14.7 GB for the trainer after the first step, 15.3 GB after the second (12.0 to 12.4 GiB allocated at the peak, the baseline's updates like a member's; the rest is the allocator's cache), 41.0 to 41.6 GB in all. Fewer slots take somewhat less (not measured). `need-free-mib` is therefore 41500 for every list: cards 0 and 3, each with 2.7 GB of another user's, have 42.7 GB free and hold a worker; card 1, with 7.8 GB taken on 5 December, has 37.7 GB free and holds none, the baseline's or any other. The hand-over regroups over the released cards that have 41500 MiB free at that moment: two workers on cards 3 and 0 while card 1 is shared like that, three workers if it is not. A card left out stays out; when it has room, regroup by hand with the files prepared for three (`gpus`, then `worker-args`, then `lists`). No list is started on a card with less than that free, at the hand-over or after any later death: it waits, and waiting is not a restart. Its markers are `hand-over.done` and `hand-over.failed`.
-
-The other process waits for every member to be done or failed, then evaluates `base,population@300` (tag `final`) and `population@25` (tag `early`) with 8 samples on the cards `gpus` then names, writes `results/long-1/run-report.txt` and runs `harvest rank`, which leaves `docs/harvest/long-1.yaml` in the working tree. There it stops: committing the manifest and `harvest blind` are done by hand. If `logs/long-1/stalled` gets a line first, or a stage fails twice, it says so and stops. Its markers are `finish.done` and `finish.failed`.
+**Memory.** A worker needs the same memory whatever its list, because the trainer works in micro-batches of a fixed token budget and the members' weights are in host memory: measured on this run with seventeen adapter slots, 26.3 GB for the server and 14.7 GB for the trainer after the first step, 15.3 GB after the second (12.0 to 12.4 GiB allocated at the peak, the baseline's updates like a member's; the rest is the allocator's cache), 41.0 to 41.6 GB in all. `need-free-mib` was therefore 41500.
 
 **Preparing it** (measured): the fixed set of 144 problems 135 s on 16 processes; the stream of 300 steps of 12 problems 46 minutes on 16 processes (9.2 s a step, 12.3 CPU-seconds per problem, 12.3 CPU-hours); the base model's probe of 72 answers 2.5 minutes; the self-test of all 3,744 problems 35 minutes.
 

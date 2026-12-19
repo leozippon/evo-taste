@@ -23,7 +23,17 @@ The full protocol, including what would count as a refutation, is in [design/pro
 
 ## What has been established
 
-The current design is the outcome of three earlier stages.
+The long-horizon run of December 2026 is the first full test of this design ([findings/long-horizon-run.md](findings/long-horizon-run.md)). Sixteen members and one wide baseline of a 4B model trained for 300 steps each on 12 families of open tasks. Members were ranked on 6 further families and verified on 6 blind ones.
+
+- **Members become their own, gradually.** At the start the members cannot be told apart by method. By step 300 two programs of one member differ in method in 14% of pairs and programs of two members in 45%, and a member's habits show equally on families it never trained on.
+- **Members spread out, and most lose something.** On unseen families eleven members end above the untrained model and three below it. Most lose a skill that no training family exercises.
+- **The harvest works, modestly.** The harvested member beats the untrained model by 0.056 and the median member by 0.070 on the blind families, and beats a harvest made at step 25 by 0.080. It keeps 37% of the lead it had over the untrained model on the selection families. The typical member is no better than the untrained model there.
+- **How a member works does not explain how well it does.** A member's method tells nothing about its blind score that its training score does not. What carried over is mostly the ability to write programs that run.
+- **One wide model does as well.** A single member given four times the attempts matches the harvest of sixteen at a quarter of the cost.
+
+So the first two steps of the idea are observed: long training on one's own attempts individuates, and it includes degradation. The third is not: the best member is better than its starting point, but not because of how it works.
+
+The design came out of three earlier stages.
 
 - **Round 1** ([findings/main-run-1.md](findings/main-run-1.md)). A population of 36 members trained for 120 steps on procedural reasoning puzzles did not produce transferable Taste. All members learned the same broad lesson, the differences their seeding created were erased within tens of steps, and the member harvested on the selection suite ranked 27th of 36 on the blind suite. Longer single runs kept improving on their training tasks while losing ground on blind tasks.
 - **Round 2 and a larger model** ([findings/round-2-pilots.md](findings/round-2-pilots.md), [findings/scale.md](findings/scale.md)). On real datasets with one correct answer per problem, members came to differ in manner and in which problems they solved, but every rule that pushed a member along its own direction amplified manner at the cost of accuracy. The reason is in the tasks: a model solves such a problem the same way every time, at 1.7, 4 and 27 billion parameters alike, and a second method, where one can be induced, earns nothing more.
@@ -31,4 +41,4 @@ The current design is the outcome of three earlier stages.
 
 ## Status
 
-The long-horizon run started on 5 December 2026: sixteen members and one wide baseline of a 4B model, 300 steps each, on 24 families of open tasks (12 for training, 6 for selection, 6 blind). The code was reduced to what this run needs. No blind family has been opened.
+The long-horizon run is complete. Its harvest ranking was committed on 19 December 2026 and the blind families were opened once, so they are spent. No further run is registered. A next run would need new blind families and its own protocol.
