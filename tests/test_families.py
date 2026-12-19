@@ -390,6 +390,8 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert same("tsp", [2, 0, 1, 3], [0, 1, 3, 2]) and same("tsp", [0, 1, 3, 2], [0, 2, 3, 1])  # start and direction
     assert not same("tsp", [0, 2, 1, 3], [0, 1, 2, 3])
     assert same("cvrp", [[3, 1], [2], []], [[2], [1, 3]]) and not same("cvrp", [[1, 2, 3]], [[1, 3, 2]])
+    # the phase instrument also compares the answers a program holds on its way, the empty one included
+    assert all(family(n).canonical([]) == [] for n in NAMES if family(n).canonical is not None)
     # everywhere else an answer is its own solution: agents, facilities, positions and orders are not interchangeable
     assert sorted(n for n in NAMES if family(n).canonical is None) == [
         "bandwidth", "blackbox", "closest-string", "facility-location", "flow-shop", "generalised-assignment",

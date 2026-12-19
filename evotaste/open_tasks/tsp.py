@@ -24,7 +24,10 @@ def value(instance: dict, answer) -> float:
 
 
 def canonical(answer: list) -> list:
-    """A tour up to where it starts and which way round it goes."""
+    """A tour up to where it starts and which way round it goes (the empty tour, which a program holds before it has
+    placed a city, is its own form)."""
+    if not answer:
+        return answer
     k = answer.index(min(answer))
     tour = answer[k:] + answer[:k]
     return tour if len(tour) < 3 or tour[1] < tour[-1] else [tour[0], *reversed(tour[1:])]
