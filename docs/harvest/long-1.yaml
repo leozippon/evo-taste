@@ -1,0 +1,53 @@
+run: long-1
+revision: 55ba9eea5cf51e431798848923435f0a24d17bcc
+scoring: 4
+problems_sha256: 4881ad6fd6c8968b3bcc19042795a0645b03195b6c29a5f202b79fe65fe131ba
+base: {training: 0.315294, selection: 0.233989}
+harvest:
+  tag: final
+  step: 300
+  samples: 8
+  harvested: m16
+  top3: [m16, m10, m12]
+  members:
+  - {member: m16, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 300, adapter_sha256: 2b7d7d7aae4d61c4ff37792410d2577d371377f781190c63cd96a6276aa0643e, training: 0.533848, selection: 0.383799, rank: 1}
+  - {member: m10, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 300, adapter_sha256: 1252efe79dedeab20091915863dcc834151ea0c3cef4d38fcff6fb3cedc9b77f, training: 0.541173, selection: 0.341181, rank: 2}
+  - {member: m12, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 300, adapter_sha256: c066b57395f03148ed4ba4876ca09990245fc78f057770dffac2200f9fccf6f4, training: 0.501501, selection: 0.321837, rank: 3}
+  - {member: m11, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 300, adapter_sha256: abce1cdd9578091b472b29fa047347920cc716da98851cbb1a2033858dfdcb77, training: 0.478191, selection: 0.311575, rank: 4}
+  - {member: m04, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 300, adapter_sha256: fe03f533dfb45a02bf033cf3ec2d88b4b2ccea9065e3ba4ae94c31a4c127ba7b, training: 0.570298, selection: 0.311151, rank: 5}
+  - {member: m02, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 300, adapter_sha256: 8b59b5d1e43cbcd1bce1952a95f9c814b7ec847e4098b4aaa65ed6078247f4bf, training: 0.566143, selection: 0.309987, rank: 6}
+  - {member: m13, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 300, adapter_sha256: c614aca78308bba706389d81f370a63df2ff8fc91e23226e21afe9540eab3a48, training: 0.499377, selection: 0.30478, rank: 7}
+  - {member: m05, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 300, adapter_sha256: cda736193b376a154dbe37d9f8409cb62cd3dc8bf0fe1c4fa5e20fba1ef815e8, training: 0.510397, selection: 0.303994, rank: 8}
+  - {member: m06, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 300, adapter_sha256: 73b1f522e96bfc00ee5c35a4840b78c47ee4297ebc8fa0e29a816c3e3d4db4dc, training: 0.50096, selection: 0.294403, rank: 9}
+  - {member: m14, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 300, adapter_sha256: 0cb47c10d63df82a47ecf3aa0ada529dd06ef3c3439b103779c2ace4f881890c, training: 0.504806, selection: 0.28496, rank: 10}
+  - {member: m08, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 300, adapter_sha256: f3812c1b02df93f03dfee4dfc7861a3e9c59a619ba52da027f14417202224bca, training: 0.537256, selection: 0.26125, rank: 11}
+  - {member: m01, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 300, adapter_sha256: 2a742cb3039a840497eea39c13b694e67ebef22d60565d28f8458d4c60fa6112, training: 0.459396, selection: 0.234542, rank: 12}
+  - {member: m09, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 300, adapter_sha256: 104839a2c1618519f575d737f54c3242991e5f8bd9bcbef5ee618accd918708f, training: 0.440231, selection: 0.23237, rank: 13}
+  - {member: m07, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 300, adapter_sha256: 209dc1aac338377dacd7da4739d190304c5805467560e6c78177d7777292c460, training: 0.387957, selection: 0.20563, rank: 14}
+  - {member: m15, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 300, adapter_sha256: a7f5255c4e5cb8299ce187c5eda185e0ca9d976528c05aedce55a2da308c0f28, training: 0.462065, selection: 0.186681, rank: 15}
+  - {member: m03, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 300, adapter_sha256: 201cd6b09c13200d73f376300dc5e91ff186ce6c373e8a0c389152f3f87e1f7c, training: 0.466701, selection: 0.179073, rank: 16}
+  - {member: wide, role: baseline, lr: 5.0e-05, rollouts: 16, status: done, step: 300, adapter_sha256: 28dc9d965a8872ff9255c33d34fff5224820ffd2f52effe8e5bab940c96c86d6, training: 0.571342, selection: 0.294093, rank: null}
+early:
+  tag: early
+  step: 25
+  samples: 8
+  harvested: m02
+  top3: [m02, m07, m09]
+  members:
+  - {member: m02, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 25, adapter_sha256: cd9be35403b2fdce63791b10cb94bea1a2e2072ce3e50a0fbb4abe7e91a9bb63, training: 0.367376, selection: 0.305832, rank: 1}
+  - {member: m07, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 25, adapter_sha256: 0f74b4be7ca51f46ab72da8640238363a9f0453d1dc95e7f80496060db4e3cdd, training: 0.392855, selection: 0.29951, rank: 2}
+  - {member: m09, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 25, adapter_sha256: 0026c3267a042976ea96315faff97f56284b487c60677297c683992122794fc1, training: 0.385348, selection: 0.298788, rank: 3}
+  - {member: m15, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 25, adapter_sha256: f7988d092deb857c950d19360ef055badd65614ca75ea47eea0df8d17b22922c, training: 0.381696, selection: 0.297731, rank: 4}
+  - {member: m12, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 25, adapter_sha256: 2e21d8098ed020bc6b75ef6fc5aaa852954f5a4dbf35c532496676e676f097ee, training: 0.355357, selection: 0.295943, rank: 5}
+  - {member: m04, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 25, adapter_sha256: 488145d7ef8b8206de2f16b9284694546ab9dfe5a707a472f07c078ab545b81c, training: 0.363336, selection: 0.294319, rank: 6}
+  - {member: m06, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 25, adapter_sha256: 2586d9d051ac99fd7593665c0b002287a6c7b723077a8988cf5a3b88f53cf0a6, training: 0.348346, selection: 0.292591, rank: 7}
+  - {member: m16, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 25, adapter_sha256: 2e399fa89746e4f67504d29cc5bb18224df5627e8863d0f7261b1e3f20345e82, training: 0.375746, selection: 0.292233, rank: 8}
+  - {member: m14, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 25, adapter_sha256: d31799ccbce1c6fa5370a94e83e4f1d68abacbf71246e3b6a95c04de001c28d5, training: 0.358378, selection: 0.292093, rank: 9}
+  - {member: m10, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 25, adapter_sha256: 22cabb07d797331ea1fa1620ed0ab32206c5ed62cfc6036844fd84695b07dd6f, training: 0.355815, selection: 0.28932, rank: 10}
+  - {member: m01, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 25, adapter_sha256: b3a9eec8940c61d1bcf8b1ec5109dddf8738f7aea6d3c24015e03c32fb2e854c, training: 0.37388, selection: 0.284376, rank: 11}
+  - {member: m13, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 25, adapter_sha256: 3486c69a5c2935a11c8bf009ad084472965c2ca1dffaf5fdea9c9591d400d9c4, training: 0.400004, selection: 0.27958, rank: 12}
+  - {member: m05, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 25, adapter_sha256: e469a009ef4c737367aee8fc3de1bf61535c0171263ebf605688a5f82b0be0be, training: 0.366107, selection: 0.263786, rank: 13}
+  - {member: m11, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 25, adapter_sha256: fdad57e09c50c15552e3eda55e3baad12997ddfc67783f3a961c572f2f06fdb8, training: 0.373087, selection: 0.25635, rank: 14}
+  - {member: m08, role: member, lr: 2.5e-05, rollouts: 4, status: done, step: 25, adapter_sha256: 17d14f2b64387cf2c0121409b460d47b8e2c9115c5e4be7339511e649300884f, training: 0.352975, selection: 0.250581, rank: 15}
+  - {member: m03, role: member, lr: 5.0e-05, rollouts: 4, status: done, step: 25, adapter_sha256: 8875af28766135bb07477691be00a9d3eb0dbfcde7b35293903de97e48d68fb5, training: 0.346052, selection: 0.250419, rank: 16}
+  - {member: wide, role: baseline, lr: 5.0e-05, rollouts: 16, status: done, step: 25, adapter_sha256: 67670e9ab0a23b951850efe09d9700373f9675d8d0cfed66b43a7de16662bb77, training: 0.44087, selection: 0.26186, rank: null}
