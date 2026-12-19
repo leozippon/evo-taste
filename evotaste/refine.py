@@ -5,8 +5,11 @@
 
 An episode is one conversation about one of the run's probe problems. Turn 1 is an ordinary attempt: the prompt, the
 sampling settings and the token limit of a probe. After each turn the turn's program is run in the sandbox on PRACTICE
-practice instances, and the next user message says what came of it on each (FEEDBACK) and asks for an improved
-complete program; the conversation keeps its whole history. A problem's practice instances are of its setting, built
+practice instances, and the next user message (`feedback`, worded by FEEDBACK) gives the score's scale and what came
+of the program on each instance: a valid answer's score, objective value, the instance's trivial and reference values
+and the CPU time against the limit, or what went wrong. It says which program is the best so far by the rule that
+picks the returned one, and that this is the one that counts, and asks for an improved complete program; the
+conversation keeps its whole history. A problem's practice instances are of its setting, built
 as its hidden instances are, with the same limits, from seeds of the problem's id, the word "practice" and their index:
 every episode of a problem sees the same ones, and they are none of its hidden instances and none of the training
 stream's. Every turn's program is also scored on the problem's hidden instances exactly as an ordinary attempt is; that
@@ -36,6 +39,7 @@ import argparse
 import itertools
 import json
 import logging
+import re
 from pathlib import Path
 
 import numpy as np
@@ -60,33 +64,72 @@ CHUNK = 64  # episodes per chunk: the unit of resumption
 CONTEXT = 32768  # the server's context; four turns of answers at the 4,096-token limit need about 17,500
 BOOT = 1000  # bootstrap draws of the report
 SCOPES = ("all", "training", "selection")
-# The user message after a turn: the opening, one line per practice instance, the request; or, when no program ran,
-# the reason instead of the opening and the lines.
+# The user message after a turn: the opening and the score's scale, whether the program was reproducible, one line per
+# practice instance, which program is the best so far, the request; or, when no program ran, the reason instead of
+# the opening and the lines. The scale is core.score's: TRIVIAL_SCORE at the anchor t, 1 at the anchor r or better,
+# logarithmic in the gap to r between them (linear below the family's resolution), FLOOR for the least valid answer.
 FEEDBACK = {
-    "opening": "Your program was run on {n} practice instances like the hidden ones:",
+    "opening": "Your program was run on {n} practice instances like the hidden ones.",
+    "scale": "On an instance a valid answer scores 0.3 at the objective value of a trivial valid answer and 1 at the "
+             "reference value (a known optimum, or the best a strong program found with more search than yours gets) "
+             "or better; in between the score follows the logarithm of the gap to the reference, so a step of the "
+             "objective counts more the closer it is to the reference, and a valid answer worse than the trivial one "
+             "scores between 0.01 and 0.3.",
+    "nondeterministic": "Two runs of your program on practice instance 1 gave different results, so it is not "
+                        "reproducible and every instance scores 0.",
     "line": "- practice instance {i}: {outcome}",
-    "ok": "score {score:.2f}",
+    "ok": "score {score:.2f}, objective value {value} (trivial {trivial}, reference {reference}), CPU time {cpu:.2f} s "
+          "of {limit:g} s",
     "crash": "crashed: {error}",
+    "where": "{error}, at line {n} of your program: `{code}`",
     "invalid": "invalid answer: {error}",
-    "late": "ran out of time: {error}",
-    "nondeterministic": "not reproducible (two runs on practice instance 1 differed), so it scores 0",
-    "cut off": "Your answer was cut off at the token limit, so its program was not run.",
+    "late": "stopped at the limit of {limit:g} s of CPU time",
+    "blocked": "stopped: it {error}",
+    "cut off": "Your answer was cut off at the token limit of {max_tokens} tokens, so its program was not run.",
     "no program": "Your answer held no complete fenced Python code block, so no program was run.",
+    "best": "The program of your answer {turn} is the best so far, with a mean practice score of {score:.2f}.",
+    "this best": "This program is the best so far, with a mean practice score of {score:.2f}.",
+    "counts": "The program with the best mean practice score is the one that counts at the end.",
     "ask": "Give a complete improved program in the same form as before.",
 }
+_LINE = re.compile(r"\(solution\.py, line (\d+)\)")  # where a syntax error is, in the harness's error text
 
 
-def feedback(status: str, practice: dict) -> str:
-    """The user message after a turn whose answer had the outcome `status` on the hidden instances and `practice` (as
-    harness.evaluate scores it) on the practice instances: per instance the score of a valid answer or what went wrong
-    in the harness's words (the last line of a crash's error), or why no program was run."""
+def _number(v: float) -> str:
+    """An objective value in the feedback: whole from 100,000 up, else six significant digits."""
+    return f"{v:.0f}" if abs(v) >= 1e5 else f"{v:.6g}"
+
+
+def feedback(status: str, program: str | None, practice: dict, problem: dict, scores: list[float],
+             max_tokens: int) -> str:
+    """The user message after a turn whose answer had the outcome `status` on the hidden instances and whose `program`
+    scored `practice` (as harness.evaluate scores it) on the practice problem `problem`; `scores` are the mean
+    practice scores of the turns so far, this one last. Per instance: the score of a valid answer with its objective
+    value, the instance's anchors and the CPU time against the limit; or what went wrong in the harness's words (the
+    last line of a crash's error, with the line of the program a syntax error names). The harness keeps no traceback,
+    so no other crash names a line. Then the best program so far by `returned`, once some turn has a valid practice
+    result."""
     if status in ("cut off", "no program"):
-        return f"{FEEDBACK[status]}\n{FEEDBACK['ask']}"
-    lines = [FEEDBACK["opening"].format(n=len(practice["instances"]))]
-    for i, x in enumerate(practice["instances"], 1):
-        kind = "nondeterministic" if x["status"] == "ok" and not practice["reproducible"] else x["status"]
-        error = (x["error"] or "").strip().rpartition("\n")[2]
-        lines.append(FEEDBACK["line"].format(i=i, outcome=FEEDBACK[kind].format(score=x["score"], error=error)))
+        lines = [FEEDBACK[status].format(max_tokens=max_tokens)]
+    else:
+        limit, code = problem["time_limit_s"], (program or "").split("\n")
+        lines = [f"{FEEDBACK['opening'].format(n=len(practice['instances']))} {FEEDBACK['scale']}"]
+        if not practice["reproducible"]:
+            lines.append(FEEDBACK["nondeterministic"])
+        for i, (x, (t, r)) in enumerate(zip(practice["instances"], problem["anchors"]), 1):
+            error = (x["error"] or "").strip().rpartition("\n")[2]
+            kind = "blocked" if x["status"] == "late" and not error.startswith("used") else x["status"]
+            n = int(m[1]) if x["status"] == "crash" and (m := _LINE.search(error)) else 0
+            if 0 < n <= len(code) and code[n - 1].strip():
+                error = FEEDBACK["where"].format(error=error, n=n, code=code[n - 1].strip())
+            values = {} if x["value"] is None else {"value": _number(x["value"]), "trivial": _number(t),
+                                                    "reference": _number(r)}
+            lines.append(FEEDBACK["line"].format(i=i, outcome=FEEDBACK[kind].format(
+                score=x["score"], cpu=x["cpu_s"], limit=limit, error=error, **values)))
+    best = returned(scores)
+    if scores[best - 1] > 0:
+        said = FEEDBACK["this best"] if best == len(scores) else FEEDBACK["best"]
+        lines.append(f"{said.format(turn=best, score=scores[best - 1])} {FEEDBACK['counts']}")
     return "\n".join([*lines, FEEDBACK["ask"]])
 
 
@@ -131,9 +174,9 @@ def episode_records(run: Run, sampler, model: str, sha: str | None, jobs: list[t
         hidden = attempt_records([(p, g[0]) for (p, _), g in zip(jobs, samples)])
         practised = harness.evaluate([(family(p["family"]), practice[p["id"]], h["program"])
                                       for (p, _), h in zip(jobs, hidden)])
-        for k, ((_, e), ids, h, q) in enumerate(zip(jobs, prompts, hidden, practised)):
-            told = feedback(h["status"], q)
+        for k, ((p, e), ids, h, q) in enumerate(zip(jobs, prompts, hidden, practised)):
             scores = [r["practice"]["reward"] for r in out[k]] + [q["reward"]]
+            told = feedback(h["status"], h["program"], q, practice[p["id"]], scores, limit)
             out[k].append({**h, "episode": e, "turn": t, "prompt_tokens": len(ids), "practice": q, "feedback": told,
                            "returned": returned(scores)})
             messages[k] += [{"role": "assistant", "content": h["text"]}, {"role": "user", "content": told}]

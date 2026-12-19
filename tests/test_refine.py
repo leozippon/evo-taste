@@ -4,7 +4,6 @@ episode returns, the blind refusal, and a whole census and its report with a sta
 import contextlib
 import json
 import math
-import re
 import types
 
 import pytest
@@ -12,14 +11,16 @@ import pytest
 from evotaste import open_tasks, refine
 from evotaste.open_tasks import family, harness, problems
 from evotaste.prompts import SYSTEM_PROMPT, THINK_OFF
+from evotaste.records import read_jsonl_gz
 from evotaste.sampler import Sample
 from evotaste.seeds import stable_seed
 from tests import engine_fakes
-from tests.test_open_tasks import CRASH, INVALID, LATE
+from tests.test_open_tasks import INVALID, LATE
 
 # every item in a bin of its own, under labels shuffled by an unseeded generator: valid, and not reproducible
 UNSEEDED = ("```python\nimport random\n\ndef pack(sizes, capacity, seed):\n    bins = list(range(len(sizes)))\n"
             "    random.Random().shuffle(bins)\n    return bins\n```")
+SYNTAX = "```python\ndef pack(sizes, capacity, seed):\n    return [0] *\n```"  # a syntax error at line 2
 
 
 @pytest.fixture(scope="module")
@@ -45,32 +46,43 @@ def test_practice_instances_are_of_the_problem_s_setting_and_none_of_its_hidden_
 def test_the_feedback_says_what_came_of_each_practice_instance(run_dir):
     q = refine.practice_problems([problems.probe(run_dir)[0]])[0]  # bin-packing
     fam = family(q["family"])
-    texts = {"ok": engine_fakes.answer("bin-packing", "standard"), "crash": CRASH, "late": LATE, "invalid": INVALID,
+    texts = {"ok": engine_fakes.answer("bin-packing", "standard"), "crash": SYNTAX, "late": LATE, "invalid": INVALID,
              "nondeterministic": UNSEEDED}
-    scored = dict(zip(texts, harness.evaluate([(fam, q, harness.extract_program(t, fam.function))
-                                               for t in texts.values()])))
+    programs = {k: harness.extract_program(t, fam.function) for k, t in texts.items()}
+    scored = dict(zip(texts, harness.evaluate([(fam, q, p) for p in programs.values()])))
     assert {k: r["status"] for k, r in scored.items()} == {k: k for k in texts}
-    ask = refine.FEEDBACK["ask"]
-    lines = {}
-    for k, r in scored.items():
-        first, *lines[k], last = refine.feedback(r["status"], r).split("\n")
-        assert (first, last, len(lines[k])) == ("Your program was run on 2 practice instances like the hidden ones:",
-                                                ask, 2)
-    assert lines["ok"] == [f"- practice instance {i}: score {x['score']:.2f}"
-                           for i, x in enumerate(scored["ok"]["instances"], 1)]
-    assert lines["crash"] == [f"- practice instance {i}: crashed: ValueError: no" for i in (1, 2)]
-    assert all(re.fullmatch(r"- practice instance \d: ran out of time: used \d\.\d\d s of CPU time", x)
-               for x in lines["late"])
-    assert lines["invalid"] == [f"- practice instance {i}: invalid answer: {x['error']}"
-                                for i, x in enumerate(scored["invalid"]["instances"], 1)]
+    told = {k: refine.feedback(r["status"], programs[k], r, q, [r["reward"]], 4096).split("\n")
+            for k, r in scored.items()}
+    f, opening = refine.FEEDBACK, f"{refine.FEEDBACK['opening'].format(n=2)} {refine.FEEDBACK['scale']}"
+
+    def each(kind: str, outcome) -> list[str]:  # the instance lines, from each instance's result and anchors
+        return [f"- practice instance {i}: {outcome(x, t, r)}"
+                for i, (x, (t, r)) in enumerate(zip(scored[kind]["instances"], q["anchors"]), 1)]
+
+    assert told["ok"] == [opening, *each("ok", lambda x, t, r: f"score {x['score']:.2f}, objective value "
+                                                               f"{x['value']:g} (trivial {t:g}, reference {r:g}), "
+                                                               f"CPU time {x['cpu_s']:.2f} s of 2 s"),
+                          f"{f['this best'].format(score=scored['ok']['reward'])} {f['counts']}", f["ask"]]
+    # a syntax error names its line, which is the program's line as the model wrote it
+    assert all(x["error"].startswith("SyntaxError") and "(solution.py, line 2)" in x["error"]
+               for x in scored["crash"]["instances"])
+    assert told["crash"] == [opening, *each("crash", lambda x, t, r: f"crashed: {x['error']}, at line 2 of your "
+                                                                     "program: `return [0] *`"), f["ask"]]
+    assert told["late"] == [opening, *[f"- practice instance {i}: stopped at the limit of 2 s of CPU time"
+                                       for i in (1, 2)], f["ask"]]
+    assert told["invalid"] == [opening, *each("invalid", lambda x, t, r: f"invalid answer: {x['error']}"), f["ask"]]
     assert all(x["error"].startswith("bin ") for x in scored["invalid"]["instances"])  # the checker's message
-    assert lines["nondeterministic"] == [f"- practice instance {i}: not reproducible (two runs on practice instance "
-                                         "1 differed), so it scores 0" for i in (1, 2)]
+    # said once; its instances answered validly but score 0
+    assert told["nondeterministic"][:2] == [opening, f["nondeterministic"]] and len(told["nondeterministic"]) == 5
+    assert all(x.startswith(f"- practice instance {i}: score 0.00, objective value ")
+               for i, x in enumerate(told["nondeterministic"][2:4], 1))
     nothing = harness.evaluate([(fam, q, None)])[0]
-    assert refine.feedback("cut off", nothing) == ("Your answer was cut off at the token limit, so its program was not "
-                                                   f"run.\n{ask}")
-    assert refine.feedback("no program", nothing) == ("Your answer held no complete fenced Python code block, so no "
-                                                      f"program was run.\n{ask}")
+    assert refine.feedback("cut off", None, nothing, q, [0.0], 4096) == (
+        f"Your answer was cut off at the token limit of 4096 tokens, so its program was not run.\n{f['ask']}")
+    # the best program so far is the returned one: an earlier answer's, the latest of those tied
+    assert refine.feedback("no program", None, nothing, q, [0.5, 0.5, 0.0], 4096).split("\n") == [
+        "Your answer held no complete fenced Python code block, so no program was run.",
+        f"The program of your answer 2 is the best so far, with a mean practice score of 0.50. {f['counts']}", f["ask"]]
 
 
 def test_an_episode_returns_its_best_practice_turn_the_latest_on_ties_and_else_its_first():
@@ -196,13 +208,18 @@ def test_a_census_converses_turn_by_turn_and_scores_every_turn(censused, monkeyp
                if r["family"] == "bin-packing" and r["turn"] > 1 and (r["episode"], r["turn"]) != (0, 2)]
     assert len(trivial) == 3 and trivial[0] == trivial[1] == trivial[2]
     assert [x[2] for x in trivial[0]] == pytest.approx([0.3, 0.3])
-    # what the model is told: the practice scores (never the hidden ones), what went wrong, or why nothing ran
+    # what the model is told: the practice results (never the hidden ones) of the turn's program on its problem's
+    # practice problem, the best program of the turns so far, or why nothing ran
+    practice = {q["id"]: q for q in read_jsonl_gz(refine.stage_dir(run.dir, "t3") / "practice.jsonl.gz")}
+    assert all(r["feedback"] == refine.feedback(r["status"], r["program"], r["practice"], practice[r["problem"]],
+                                                [s["practice"]["reward"] for s in rs[:r["turn"]]],
+                                                run.cfg.probes.max_tokens) for rs in episodes.values() for r in rs)
     b0, b1, x0 = episodes[("bin-packing", 0)], episodes[("bin-packing", 1)], episodes[("blackbox", 0)]
-    assert b0[1]["feedback"] == refine.feedback("ok", b0[1]["practice"])
-    assert [f"score {x['score']:.2f}" in b0[1]["feedback"] for x in b0[1]["practice"]["instances"]] == [True, True]
+    assert [f"score {x['score']:.2f}, " in b0[1]["feedback"] for x in b0[1]["practice"]["instances"]] == [True, True]
+    assert "The program of your answer 2 is the best so far" in b0[2]["feedback"]
     assert b0[0]["feedback"].count(": invalid answer: bin ") == 2
-    assert b1[0]["feedback"].startswith(refine.FEEDBACK["cut off"]) and b1[0]["practice"]["status"] == "no program"
-    assert x0[0]["feedback"].startswith(refine.FEEDBACK["no program"])
+    assert b1[0]["feedback"].startswith(refine.FEEDBACK["cut off"].format(max_tokens=run.cfg.probes.max_tokens))
+    assert b1[0]["practice"]["status"] == "no program" and x0[0]["feedback"].startswith(refine.FEEDBACK["no program"])
     # turn 1 is an ordinary attempt's prompt; later turns hold the whole conversation
     sampler = served[0]
     asked = {(p["id"], e, t): r for p in run.probed for e in (0, 1) for t in (1, 2, 3) for r in sampler.requests
