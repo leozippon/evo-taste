@@ -30,7 +30,7 @@ All commands run from the repository root after `source scripts/env.sh`.
 | Method comparison: pairs, phase readings (no GPU) | `python -m evotaste.method.comparison pairs\|phases configs/comparison/<name>.yaml` |
 | Method comparison: the judge (one card with 42 GB free) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.method.comparison judge configs/comparison/<name>.yaml [--shard i/n]` |
 | Its report (no GPU) | `python -m evotaste.method.report configs/comparison/<name>.yaml [--labels FILE ...] [--boot 1000]` |
-| Refinement census (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.refine run runs/<name> --turns 4 --episodes 8 --tag T [--adapter base]` |
+| Refinement census (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.refine run runs/<name> --turns 4 --episodes 8 --tag T [--adapter base] [--seeded]` |
 | Its report (no GPU) | `python -m evotaste.refine report runs/<name> --tag T` |
 
 ## Families and roles
@@ -242,14 +242,16 @@ Can a model improve its program from what the sandbox says about it? The census 
 
 Practice instances are built as hidden ones are (`problems.build_problem`: the problem's setting, its limits, anchors and score map) from seeds of the problem's id, the word `practice` and the instance's index. Every episode of a problem therefore sees the same two, and they are none of its hidden instances and none of the training stream's. Every turn's program is also scored on the hidden instances exactly as an ordinary attempt is, and the model never sees that. An episode returns the turn with the best mean practice score, the latest on ties, or turn 1 when no turn has a practice score above 0.
 
+A seeded census (`--seeded`) starts every episode from its family's trivial program, which is valid and scores 0.3 by construction, so that the returned score has that floor and everything above it is quality. The program is turn 0. It is scored as a turn's program is, on the hidden and the practice instances, and the first user message is the question followed by one sentence that gives it as a valid program doing next to nothing to optimise, a starting point and not a suggested method, then the program in a fenced block, its practice lines in the format above and the usual request. It takes part in the returned rule as turn 0, so an episode whose turns all fail returns it, and the best-so-far line calls it the program you were given. The model then has its turns 1 to `--turns`. The texts are `refine.GIVEN`. The option is recorded in the settings only when set, so a seeded tag is not resumed unseeded or the reverse, and a census made before the option reads and reports as it did.
+
 A census is a stage in `runs/<name>/refine/<tag>/` with one record per problem, episode and turn, and the practice problems beside them. It is made and resumed chunk by chunk like an evaluation. The report gives, overall, by role and by family, with the bootstrap over problems within families:
 
 - per turn, the valid share and mean hidden reward of the turn's program, and its mean practice score;
-- per turn, the hidden reward of the program the episode would return if it stopped there, and its gain over turn 1;
+- per turn, the hidden reward of the program the episode would return if it stopped there, and its gain over the first turn (turn 1, or the given program in a seeded census, which also has a row for turn 0 in every per-turn table);
 - after a program that is not valid, the share valid at the next turn; after a valid one, the shares still valid, higher and lower in hidden reward;
 - the spread of the returned reward across a problem's episodes (standard deviation, best minus mean);
 - the answers' mean tokens and the share cut off;
-- feedback against independent attempts: for k up to the number of episodes, the returned program after k turns against the best of the first attempts of k distinct episodes of the problem, chosen by the same rule on their practice scores and averaged over the orders of the choice, in hidden reward, their difference and valid shares.
+- feedback against independent attempts: for k up to the number of episodes or of turns, whichever is smaller, the returned program after k turns against the best of the first attempts of k distinct episodes of the problem, chosen by the same rule on their practice scores and averaged over the orders of the choice, in hidden reward, their difference and valid shares. In a seeded census both choices include the given program.
 
 The last is the control for the second. The program returned after k turns is the best of k programs by practice score, so a gain over turn 1 can be nothing but picking among more attempts. The best of k independent first attempts is the same choice without feedback, and only the difference between the two is what feedback adds.
 

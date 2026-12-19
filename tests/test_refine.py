@@ -10,6 +10,7 @@ import pytest
 
 from evotaste import open_tasks, refine
 from evotaste.open_tasks import family, harness, problems
+from evotaste.open_tasks.core import program_text
 from evotaste.prompts import SYSTEM_PROMPT, THINK_OFF
 from evotaste.records import read_jsonl_gz
 from evotaste.sampler import Sample
@@ -156,9 +157,11 @@ class TextRun(engine_fakes.FakeRun):
         return TextTokenizer()
 
 
-# By family, per episode the answer of each turn: a reference program, one cut off at the token limit, or no program
-SCRIPT = {"bin-packing": [["invalid", "standard", "trivial"], ["cut off", "trivial", "trivial"]],
-          "blackbox": [[None, "standard", "standard"], ["standard", "trivial", "invalid"]]}
+# By family, per episode the answer of each turn: a reference program, one cut off at the token limit, or no program.
+# The third episodes, whose turns all fail, are only in the seeded census.
+SCRIPT = {"bin-packing": [["invalid", "standard", "trivial"], ["cut off", "trivial", "trivial"],
+                          ["invalid", "cut off"]],
+          "blackbox": [[None, "standard", "standard"], ["standard", "trivial", "invalid"], ["invalid", "cut off"]]}
 
 
 class Scripted:
@@ -271,3 +274,59 @@ def test_the_report(censused, tmp_path, monkeypatch):
     assert value("best_minus_mean")[2] == pytest.approx(abs(b - 0.3) / 2 / 2, abs=1e-4)
     assert value("gain")[0] == 0.0 and all(t["returned"]["ci"][0] is not None for t in turns)
     assert "bin-packing" in text and "3. The next turn" in text and "6. Feedback against independent" in text
+
+
+@pytest.fixture(scope="module")
+def seeded(run_dir):
+    """A seeded census of three episodes of two turns at each of the run's two probe problems."""
+    run, served = TextRun(run_dir), []
+    with pytest.MonkeyPatch.context() as mp:
+        no_server(mp, served, lambda: Scripted(run))
+        refine.census(run, refine.stage_dir(run_dir, "s2"), "base", 2, 3, {}, seeded=True)
+    return run, served
+
+
+def test_a_seeded_episode_starts_from_the_trivial_program_as_turn_0(seeded, censused, tmp_path, monkeypatch):
+    run, served = seeded
+    settings, records = refine.read(run.dir, "s2")
+    assert settings["seeded"] is True and settings["given"] == refine.GIVEN
+    turn = {(r["family"], r["episode"], r["turn"]): r for r in records}
+    assert sorted(turn) == [(f, e, t) for f in ("bin-packing", "blackbox") for e in range(3) for t in range(3)]
+    # turn 0 is the trivial program, scored as a turn's program is on the hidden and the practice instances
+    for f in ("bin-packing", "blackbox"):
+        r = turn[(f, 0, 0)]
+        assert r["program"].strip() == program_text(family(f), "trivial").strip()
+        assert (r["status"], r["completion_tokens"], r["prompt_tokens"], r["returned"]) == ("ok", 0, None, 0)
+        assert r["reward"] == pytest.approx(0.3)
+        assert [x["score"] for x in r["practice"]["instances"]] == pytest.approx([0.3, 0.3])
+    # the first message is the question, the program and its feedback
+    p, r = run.probed[0], turn[("bin-packing", 0, 0)]
+    practice = {q["id"]: q for q in read_jsonl_gz(refine.stage_dir(run.dir, "s2") / "practice.jsonl.gz")}
+    assert r["feedback"] == refine.feedback("ok", r["program"], r["practice"], practice[p["id"]],
+                                            [r["practice"]["reward"]], run.cfg.probes.max_tokens, 0)
+    assert r["feedback"].startswith(refine.GIVEN["opening"].format(n=2))
+    assert "- practice instance 1: score 0.30, objective value " in r["feedback"]
+    asked = next(q for q in served[0].requests if q.seed == stable_seed("refine", "base", p["id"], 0, 1))
+    assert run.tokenizer.texts[tuple(asked.prompt)] == "\n".join(
+        [SYSTEM_PROMPT, f"{p['question']}\n\n{refine.given(p)}\n\n{r['feedback']}"]) + THINK_OFF
+    # it is returned while no turn beats it, the latest of the tied on ties, and the best-so-far line names it
+    assert [[turn[("bin-packing", e, t)]["returned"] for t in range(3)] for e in range(3)] == [[0, 0, 2], [0, 0, 2],
+                                                                                               [0, 0, 0]]
+    assert refine.GIVEN["best"].format(score=0.3) in turn[("bin-packing", 2, 2)]["feedback"]
+    # the report: a row for turn 0, an episode whose turns all fail returns the given program's hidden reward, and the
+    # control chooses among the given program too (every first turn at bin-packing fails)
+    monkeypatch.chdir(tmp_path)
+    text = refine.write_report(run.dir, "s2")
+    fg = json.loads((tmp_path / "results" / "real" / "refine" / "s2" / "figures.json").read_text())
+    assert fg["settings"]["seeded"] is True and [t["turn"] for t in fg["scopes"]["all"]["turns"]] == [0, 1, 2]
+    bins, reward = fg["scopes"]["bin-packing"], (lambda e, t: turn[("bin-packing", e, t)]["reward"])
+    assert bins["turns"][2]["returned"]["value"] == pytest.approx((reward(0, 2) + reward(1, 2) + reward(2, 0)) / 3,
+                                                                  abs=1e-4)
+    assert [x["best_first"]["value"] for x in bins["against"]] == pytest.approx([0.3, 0.3], abs=1e-4)
+    assert [x["best_first_valid"]["value"] for x in bins["against"]] == [1.0, 1.0]
+    assert "from its family's trivial program, turn 0" in text
+    # a seeded tag is not resumed unseeded, nor an unseeded one seeded
+    no_server(monkeypatch, [])
+    for tag, turns, episodes, given in (("s2", 2, 3, False), ("t3", 3, 2, True)):
+        with pytest.raises(SystemExit, match="other settings"):
+            refine.census(run, refine.stage_dir(run.dir, tag), "base", turns, episodes, {}, given)
