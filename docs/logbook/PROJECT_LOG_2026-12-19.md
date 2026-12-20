@@ -60,6 +60,17 @@ The three workers of `wide-replicas` started at 05:23 host time on GPUs 0, 1 and
 
 The harvest code now takes a run of baselines only (`24d3dc1`): `rank` writes a manifest with nobody harvested, `blind` goes through the same guard and ledger, and `report --reference` sets every adapter against another run's base model, harvested member, baselines and best of four on the same blind problems. Rebuilding the long run's manifest with the new code reproduces the committed file.
 
+Training ended at 20:15 host time. The replicas wrote ever shorter programs, so steps sped up from five minutes to under two. The chain evaluated the last adapters eight times on the fixed problems and wrote the manifest, which was rebuilt on a clean tree, committed alone (`9149c88`) and pushed before the blind evaluation. The blind evaluation ran under a second ledger row at 20:54.
+
+| Wide member | Learning rate | Selection families | Blind families |
+|---|---|---|---|
+| In the long run | 5e-5 | 0.294 | 0.359 |
+| Seed 1018 | 5e-5 | 0.313 | 0.213 |
+| Seed 1019 | 5e-5 | 0.303 | 0.314 |
+| Seed 1020 | 2.5e-5 | 0.330 | 0.315 |
+
+The base model scored 0.301 in this evaluation and 0.302 in the long run's. So the long run's wide member was a lucky draw: four seeds average 0.300, the untrained model's score, and the harvested member (0.358) beats each replica. Two families decide a wide member's score. Seeds 1018 and 1019 lost closest string (0.15 and 0.27 against the base model's 0.60), and seeds 1018 and 1020 never learned valid tours for the travelling salesman (0.09 and 0.05 against 0.31 to 0.32 for the other two). The findings page and the summary no longer say that one wide model does as well.
+
 ## Refinement census
 
 `evotaste/refine.py` measures, without training, whether a model improves its program from what the sandbox says: four turns per episode, feedback from two practice instances after each turn, and the episode returns the turn with the best practice score. Its report sets the returned program against the best of as many independent first attempts chosen by the same rule, because a gain over the first turn can be nothing but choosing among more attempts.

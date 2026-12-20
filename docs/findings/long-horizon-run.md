@@ -2,11 +2,12 @@
 
 This page reports `long-1`, the run registered in [design/protocol.md](../design/protocol.md): sixteen copies of a 4B model and one wide baseline, each trained for 300 steps on its own attempts at open tasks, with nothing pulling it back and no member rescued or replaced. It ran from 5 to 9 December 2026. The harvest ranking was committed on 19 December, and the six blind families were then opened once ([blind-ledger.md](../blind-ledger.md)).
 
-The short answer has three parts.
+The short answer has four parts.
 
 - **Members do grow a way of working of their own, gradually, and it carries to problems they never trained on.** This is the first time the project sees it.
 - **Picking the best member on unseen families works, modestly.** The harvested member beats the untrained model and the typical member on the blind families, and the long horizon is needed for that.
-- **The way of working is not what makes the winner better, and the population does not beat one model given more attempts.** A member's method tells nothing about its blind score that its training score does not, and a single wide member matches the harvest of sixteen at a quarter of the cost.
+- **The way of working is not what makes the winner better.** A member's method tells nothing about its blind score that its training score does not.
+- **One model given more attempts does not replace the population.** A single wide member matched the harvest in the run, but three replications of it did not. Across four seeds a wide member averages the untrained model's score on the blind families.
 
 ## The run
 
@@ -87,11 +88,26 @@ Members were ranked by their score on the selection families. The first is m16, 
 - **Much of the ranking's signal is the learning rate.** Within the lower-rate stratum the rank correlation is 0.26 (p 0.27). Within the higher-rate stratum it is 0.57 (p 0.08), but that stratum's own harvest does not beat the base model (−0.010, −0.038 to +0.022).
 - **m16's lead on the selection families comes largely from one family.** It is the only member above the base model on the black-box family, 0.44 against a median of 0.03. The blind families have no family of that form, and m16 still leads the median there.
 
-## One wide member does as well
+## The wide baseline, replicated
 
-The wide baseline made four times as many attempts per problem and cost as much as four members. It matches the harvest of all sixteen on the blind families, and it beats the best of four random members, the comparison at equal cost, by 0.038. On this evidence, spending the compute on better-informed updates for one model is at least as good as spending it on a tolerant population and a harvest.
+The wide baseline made four times as many attempts per problem and cost as much as four members. In the run it matched the harvest of all sixteen on the blind families and beat the best of four random members, the comparison at equal cost, by 0.038.
 
-The wide baseline is one lineage. The intervals describe uncertainty over problems, not what another wide member with another seed would do.
+That was one lineage. After the opening the baseline was therefore trained three more times, on the same course under new seeds, two at a learning rate of 5e-5 and one at 2.5e-5 (`wide-replicas`). The replicas were run on the same blind problems. Those were already spent, so the figures replicate a baseline and verify nothing about a harvest.
+
+| Wide member | Learning rate | Training families | Selection families | Blind families | Minus harvested member | Minus best of four members |
+|---|---|---|---|---|---|---|
+| In the run | 5e-5 | 0.571 | 0.294 | 0.359 (0.342 to 0.378) | +0.002 (−0.021 to +0.024) | +0.038 (+0.018 to +0.060) |
+| Replica, seed 1018 | 5e-5 | 0.548 | 0.313 | 0.213 (0.190 to 0.238) | −0.144 (−0.169 to −0.118) | −0.108 (−0.132 to −0.083) |
+| Replica, seed 1019 | 5e-5 | 0.576 | 0.303 | 0.314 (0.290 to 0.336) | −0.044 (−0.075 to −0.013) | −0.008 (−0.031 to +0.016) |
+| Replica, seed 1020 | 2.5e-5 | 0.562 | 0.330 | 0.315 (0.302 to 0.328) | −0.043 (−0.065 to −0.021) | −0.006 (−0.022 to +0.008) |
+
+The base model scored 0.301 on the blind families in the replicas' evaluation and 0.302 in the run's.
+
+- **The run's wide member was a lucky draw.** The four wide members average 0.300 on the blind families, which is the untrained model's score, and the three replicas average 0.281. The harvested member beats each replica.
+- **At equal cost the population is level with a wide member or ahead of it.** The best of four random members scores 0.321. Two replicas are level with that and one is 0.108 below it.
+- **More attempts per update buy training score and not transfer.** All four wide members are at the top of the population's range on the training families (0.55 to 0.58, against 0.39 to 0.57 for members). On the unseen families they sit inside it.
+- **Two families decide a wide member's blind score.** Two of the four kept the base model's level on closest string (0.61 and 0.64) and two lost it (0.15 and 0.27). Two learned to write valid tours for the travelling salesman (0.31 and 0.32) and two did not (0.05 and 0.09). The run's wide member is the one that did both. Their selection scores, all between 0.29 and 0.33, say nothing about which is which.
+- **The lower learning rate changed nothing on the blind families** (0.315 against 0.314 for the nearest replica), on one seed.
 
 ## A member's method is its own and coherent, but not what makes it better (H4: first half supported, second half refuted)
 
@@ -143,11 +159,11 @@ Detailed notes are on the compute side in `results/long-1/diagnosis/m14-m16-wide
 
 The idea has three steps: a model that learns only from its own attempts gradually becomes its own kind of model, most such models may degrade, and the best one is worth having because of how it works.
 
-The first two steps are now observed. Individuation is gradual, it needs hundreds of steps, it reaches unseen families, and it includes loss as well as gain. The third step holds only in part. The best member is better than its starting point, but the lineage traits measured here do not account for that, and the same compute given to one model does as well.
+The first two steps are now observed. Individuation is gradual, it needs hundreds of steps, it reaches unseen families, and it includes loss as well as gain. The third step holds only in part. The best member is better than its starting point, and better than what one model given four members' compute reaches on average. But the lineage traits measured here do not account for that, and which model comes out ahead is decided by one or two families.
 
 ## Limits
 
-- This is one run of one model size, with one wide baseline.
+- This is one run of one model size. The wide baseline has four seeds, three of them trained afterwards and run on blind families that were already spent.
 - Each role has six families, and one family in each of the selection and blind roles is unusable because almost no program is valid (job-shop, strip packing). Intervals treat the families as fixed.
 - The learning rate differs between halves of the population and accounts for much of the spread.
 - Method is measured by one mechanical trait and by a judge's comparison. Traits not measured may matter for the score.
@@ -155,4 +171,4 @@ The first two steps are now observed. Individuation is gradual, it needs hundred
 
 ## Reproduction
 
-The run's config is `configs/run/long-1.yaml` and its manifest `docs/harvest/long-1.yaml`. The commands are in [dev/ENGINE_NOTES.md](../dev/ENGINE_NOTES.md) and [dev/OPEN_TASKS_NOTES.md](../dev/OPEN_TASKS_NOTES.md). Reports are kept on the compute side under `results/long-1/`: `run-report.txt` for the probes, `harvest/report.txt` for the blind comparisons and `comparison/report/` for the judge.
+The run's config is `configs/run/long-1.yaml` and its manifest `docs/harvest/long-1.yaml`. The replications of the wide baseline are `configs/run/wide-replicas.yaml` and `docs/harvest/wide-replicas.yaml`. The commands are in [dev/ENGINE_NOTES.md](../dev/ENGINE_NOTES.md) and [dev/OPEN_TASKS_NOTES.md](../dev/OPEN_TASKS_NOTES.md). Reports are kept on the compute side under `results/long-1/`: `run-report.txt` for the probes, `harvest/report.txt` for the blind comparisons and `comparison/report/` for the judge.

@@ -29,10 +29,10 @@ The long-horizon run of December 2026 is the first full test of this design ([fi
 - **Members spread out, and most lose something.** On unseen families eleven members end above the untrained model and three below it. Most stop writing an import line that only one unseen family needs, and their programs crash there.
 - **The harvest works, modestly.** The harvested member beats the untrained model by 0.056 and the median member by 0.070 on the blind families, and beats a harvest made at step 25 by 0.080. It keeps 37% of the lead it had over the untrained model on the selection families. The typical member is no better than the untrained model there.
 - **How a member works does not explain how well it does.** A member's method tells nothing about its blind score that its training score does not. What carried over is mostly the ability to write programs that run.
-- **One wide model does as well.** A single member given four times the attempts matches the harvest of sixteen at a quarter of the cost.
+- **One model given more attempts does not replace the population.** A single member given four times the attempts matched the harvest in the run. Three replications of it did not: across four seeds such a member averages the untrained model's score on the blind families.
 - **Rankings turn on single families.** The best member on the blind families owes three quarters of its lead to one family, and the harvested member half of its selection lead to another. Six families per role are too few to rank members.
 
-So the first two steps of the idea are observed: long training on one's own attempts individuates, and it includes degradation. The third is not: the best member is better than its starting point, but not because of how it works.
+So the first two steps of the idea are observed: long training on one's own attempts individuates, and it includes degradation. The third is not: the best member is better than its starting point and than one model given more attempts, but not because of how it works.
 
 The design came out of three earlier stages.
 
@@ -42,4 +42,4 @@ The design came out of three earlier stages.
 
 ## Status
 
-The long-horizon run is complete. Its harvest ranking was committed on 19 December 2026 and the blind families were opened once, so they are spent. No further run is registered. A next run would need new blind families and its own protocol.
+The long-horizon run is complete. Its harvest ranking was committed on 19 December 2026 and the blind families were opened once, so they are spent. Its wide baseline has since been replicated under three more seeds. No further run is registered. A next run would need new blind families and its own protocol, and measurements toward its design are under way.

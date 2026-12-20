@@ -4,7 +4,7 @@ Model outputs that exist on blind material outside a recorded opening. The [ledg
 
 ## Open-task blind families
 
-None. Until the opening of 19 December 2026 that the ledger records, no model had been run on a blind family or shown one of its problem statements, and their code was written and tested with the families' own reference programs only. That opening was the one the protocol allows, made after the harvest manifest of `long-1` was committed and pushed. The blind families are now spent: a later run cannot use them as blind.
+None. Until the opening of 19 December 2026 that the ledger records, no model had been run on a blind family or shown one of its problem statements, and their code was written and tested with the families' own reference programs only. That opening was the one the protocol allows, made after the harvest manifest of `long-1` was committed and pushed. The blind families are now spent: a later run cannot use them as blind. Three replications of that run's wide baseline were evaluated on them afterwards under a ledger row of their own, which verifies nothing.
 
 ## The second vault of single-answer items, retired unopened
 
