@@ -81,6 +81,17 @@ The next run's proposal credits each turn of an episode with the change in the e
 
 When the untrained 27B revises a program that works, the new program is better in 34% of cases, the same in 22%, worse in 14% and does not run in 30%.
 
+## Larger limit and longer episodes, so far
+
+Two censuses of the untrained 27B with a given program were still running at 06:40, both slower than estimated: the limit of 6,144 tokens (GPU 0, due about noon) and eight turns with four episodes per problem (GPU 3, due about 13:00). Both had finished the same 32 problems of eight families.
+
+- At 6,144 tokens 30% of first answers are cut off, against 48% at 4,096 on those problems. The episodes score 0.453, 0.573, 0.615 and 0.638 after one to four turns, against 0.406, 0.540, 0.589 and 0.625. Like against like, feedback adds −0.042 (−0.083 to −0.003).
+- With eight turns the episodes score 0.423, 0.527, 0.578, 0.618, 0.665, 0.679, 0.693 and 0.699. The prompt reaches 16,000 tokens at the eighth turn.
+
+## Findings page and proposal
+
+`docs/findings/refinement-census.md` reports the censuses. `docs/design/refinement-run-proposal.md` proposes the next run: eight copies of the 27B trained for 150 steps on episodes of four turns that start from a given valid program, credited turn by turn, ranked by mean rank over about fourteen selection families, with sixteen new families gated before a seeded draw into blind and selection, and a training pilot of four members before any long run. It states that untrained a turn is worth a fresh attempt, so that what the run can newly show is whether training changes that. Nothing is built or launched before the user decides.
+
 ## Costs measured for the proposal
 
 - The long run's 4B worker held 17 members on one card. A late step took 14 minutes: 5 minutes of generation shared by all members, then 8 s of scoring, 3 s of checking and 17 s of update per member.

@@ -97,6 +97,12 @@ The system sentence of every run so far is "Reason step by step, then give your 
 - The 4B is the opposite case. Under the brief sentence its first answers are a quarter as long, none is cut off, and its episodes lose 0.03.
 - The 9B writes until any limit under "Reason step by step": 94% of its first answers are cut off at 4,096 tokens and 91% at 6,144.
 
+A larger answer limit loses fewer first answers. The census of the 27B with a limit of 6,144 tokens was still running when this was written. On the 32 problems it had finished, 30% of first answers are cut off where 48% are at 4,096, and the episodes score 0.453, 0.573, 0.615 and 0.638 after one to four turns against 0.406, 0.540, 0.589 and 0.625. Like against like, feedback adds −0.042 (−0.083 to −0.003) there.
+
+## Longer episodes
+
+A census of the 27B with eight turns and four episodes per problem was also still running. On its first 32 problems the episodes score 0.423, 0.527, 0.578, 0.618, 0.665, 0.679, 0.693 and 0.699 after one to eight turns. The second four turns add 0.08 where the first four add 0.32 over the given program, and the prompt grows from 1,000 tokens at the first turn to 16,000 at the eighth. Since a turn is worth a fresh attempt, this is roughly what drawing eight times would give.
+
 ## Which families can tell programs apart
 
 An auditor read the attempts of the 4B and the 27B family by family and ran the reference programs in the sandbox. For the six blind families of the long run, which are spent, it used the long run's blind evaluation.
@@ -117,7 +123,7 @@ The member picked on some of the families was then scored on four others. Its le
 
 - The censuses measure untrained models, and three 4B adapters trained on single attempts. Whether training on episodes teaches a model to make a turn worth more than a fresh attempt is not measured here.
 - The like-against-like figure leaves out the problems with too few complete first answers, 29 of 72 for the 27B with a given program. On the problems it keeps the scores are higher on both sides.
-- The comparison of system sentences rests on 16 problems of four families.
+- The comparison of system sentences rests on 16 problems of four families, and the censuses with the larger limit and with eight turns are reported on their first 32 problems of eight families.
 - One 9B model was tried. It is not in the repository's model profiles.
 
 ## Where the evidence is
