@@ -30,7 +30,7 @@ All commands run from the repository root after `source scripts/env.sh`.
 | Method comparison: pairs, phase readings (no GPU) | `python -m evotaste.method.comparison pairs\|phases configs/comparison/<name>.yaml` |
 | Method comparison: the judge (one card with 42 GB free) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.method.comparison judge configs/comparison/<name>.yaml [--shard i/n]` |
 | Its report (no GPU) | `python -m evotaste.method.report configs/comparison/<name>.yaml [--labels FILE ...] [--boot 1000]` |
-| Refinement census (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.refine run runs/<name> --turns 4 --episodes 8 --tag T [--adapter base] [--seeded] [--system S]` |
+| Refinement census (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.refine run runs/<name> --turns 4 --episodes 8 --tag T [--adapter base] [--seeded] [--system S] [--max-tokens N]` |
 | Its report (no GPU) | `python -m evotaste.refine report runs/<name> --tag T` |
 
 ## Families and roles
@@ -245,6 +245,8 @@ Practice instances are built as hidden ones are (`problems.build_problem`: the p
 A seeded census (`--seeded`) starts every episode from its family's trivial program, which is valid and scores 0.3 by construction, so that the returned score has that floor and everything above it is quality. The program is turn 0. It is scored as a turn's program is, on the hidden and the practice instances, and the first user message is the question followed by one sentence that gives it as a valid program doing next to nothing to optimise, a starting point and not a suggested method, then the program in a fenced block, its practice lines in the format above and the usual request. It takes part in the returned rule as turn 0, so an episode whose turns all fail returns it, and the best-so-far line calls it the program you were given. The model then has its turns 1 to `--turns`. The texts are `refine.GIVEN`. The option is recorded in the settings only when set, so a seeded tag is not resumed unseeded or the reverse, and a census made before the option reads and reports as it did.
 
 `--system S` gives every episode the system sentence S in place of the engine's (`prompts.SYSTEM_PROMPT`, which asks for step-by-step reasoning and dates from the single-answer rounds). It is recorded in the settings and named in the report, and it exists to measure what another instruction on the form of the answer does to the answers' length and quality.
+
+`--max-tokens N` gives every answer up to N tokens in place of the run's probe limit, for a model that needs more room to reason before its program. The settings and the report's first line carry the limit, as they do the default.
 
 A census is a stage in `runs/<name>/refine/<tag>/` with one record per problem, episode and turn, and the practice problems beside them. It is made and resumed chunk by chunk like an evaluation. The report gives, overall, by role and by family, with the bootstrap over problems within families:
 

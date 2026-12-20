@@ -1,6 +1,7 @@
 """The refinement census: can a model improve its program from what the sandbox says about it? No training.
 
   python -m evotaste.refine run runs/<name> --turns 4 --episodes 8 --tag T [--adapter base] [--seeded] [--system S]
+      [--max-tokens N]
   python -m evotaste.refine report runs/<name> --tag T
 
 An episode is one conversation about one of the run's probe problems. Turn 1 is an ordinary attempt: the prompt, the
@@ -180,12 +181,14 @@ def conversation(tokenizer, messages: list[dict]) -> list[int]:
 
 
 def episode_records(run: Run, sampler, model: str, sha: str | None, jobs: list[tuple[dict, int]], practice: dict,
-                    turns: int, seeded: bool = False, system: str = SYSTEM_PROMPT) -> list[dict]:
+                    turns: int, seeded: bool = False, system: str = SYSTEM_PROMPT,
+                    limit: int | None = None) -> list[dict]:
     """The records of the episodes `jobs` ((problem, episode) pairs), turn by turn and each turn of all of them at
     once: generate, score on the hidden and on the practice instances, answer with the feedback. A seeded episode's
     turn 0 is its given program (`given`) in place of a generated answer, and its text and feedback follow the
-    question in the first user message; its record has no prompt and no tokens."""
-    limit, first = run.cfg.probes.max_tokens, 0 if seeded else 1
+    question in the first user message; its record has no prompt and no tokens. An answer has up to `limit` tokens,
+    a probe's limit if none is given."""
+    limit, first = limit or run.cfg.probes.max_tokens, 0 if seeded else 1
     messages = [[{"role": "system", "content": system}, {"role": "user", "content": p["question"]}]
                 for p, _ in jobs]
     out = [[] for _ in jobs]
@@ -223,20 +226,22 @@ def stage_dir(run_dir: Path, tag: str) -> Path:
 
 
 def census(run: Run, out: Path, label: str, turns: int, episodes: int, overrides: dict, seeded: bool = False,
-           system: str | None = None) -> None:
+           system: str | None = None, max_tokens: int | None = None) -> None:
     """The census stage `out`: `episodes` episodes of `turns` turns of the adapter `label` (evaluate's labels: base,
     <member>, <member>@<step>) at every probe problem of the run, each from the family's trivial program if
     `seeded` and under the system sentence `system` if one is given (each recorded in the settings only then, so that
-    a census made before the option reads as it did)."""
-    if turns < 1 or episodes < 1:
-        raise SystemExit("turns and episodes must be at least 1")
+    a census made before the option reads as it did), with answers of up to `max_tokens` tokens in place of a probe's
+    limit if that is given."""
+    if turns < 1 or episodes < 1 or (max_tokens is not None and max_tokens < 1):
+        raise SystemExit("turns, episodes and the token limit must be at least 1")
+    limit = max_tokens or run.cfg.probes.max_tokens
     path = resolve_adapter(run, label)
     sha = None if path is None else adapter_sha256(path)
     probed = list(run.probed)
     settings = {"run": run.cfg.name, "problems_sha256": stages.sha256_file(problems.fixed_path(run.dir)),
                 "probe_sha256": stages.sha256_file(problems.probe_path(run.dir)), "scoring": SCORING,
                 "adapter": label, "adapter_sha256": sha, "turns": turns, "episodes": episodes, "practice": PRACTICE,
-                "max_tokens": run.cfg.probes.max_tokens, "context": CONTEXT, "feedback": FEEDBACK,
+                "max_tokens": limit, "context": CONTEXT, "feedback": FEEDBACK,
                 **({"seeded": True, "given": GIVEN} if seeded else {}), **({"system": system} if system else {})}
     jobs = [(p, e) for p in probed for e in range(episodes)]
     stages.open_stage(out, settings, len(jobs), CHUNK)
@@ -257,7 +262,7 @@ def census(run: Run, out: Path, label: str, turns: int, episodes: int, overrides
 
         def make(c: int) -> list[dict]:  # the whole chunk, in run_chunks' generating threads: two chunks in flight
             return episode_records(run, sampler, model, sha, [jobs[i] for i in stages.jobs_of(out, c)], practice,
-                                   turns, seeded, system or SYSTEM_PROMPT)
+                                   turns, seeded, system or SYSTEM_PROMPT, limit)
 
         stages.run_chunks(out, todo, make, lambda c, records: records)
 
@@ -444,6 +449,7 @@ def main(argv=None) -> None:
     r.add_argument("--adapter", default="base", help="base, <member> (its last kept adapter) or <member>@<step>")
     r.add_argument("--seeded", action="store_true", help="start every episode from the family's trivial program")
     r.add_argument("--system", help="the system sentence of every episode, in place of prompts.SYSTEM_PROMPT")
+    r.add_argument("--max-tokens", type=int, help="the token limit of an answer, in place of the run's probe limit")
     server_options(r)
     p = sub.add_parser("report")
     p.add_argument("run_dir", type=Path)
@@ -452,7 +458,7 @@ def main(argv=None) -> None:
     if args.cmd == "run":
         setup_logging(args.run_dir.name, f"refine-{args.tag}")
         logged(lambda: census(Run(args.run_dir), stage_dir(args.run_dir, args.tag), args.adapter, args.turns,
-                              args.episodes, server_overrides(args), args.seeded, args.system))
+                              args.episodes, server_overrides(args), args.seeded, args.system, args.max_tokens))
     else:
         print(write_report(args.run_dir, args.tag), end="")
 

@@ -345,3 +345,13 @@ def test_a_census_under_another_system_sentence_prompts_with_it_and_records_it(r
     # a tag made under the default sentence is not resumed under another
     with pytest.raises(SystemExit, match="other settings"):
         refine.census(run, refine.stage_dir(run.dir, "t3"), "base", 3, 2, {}, system="The program only.")
+
+
+def test_a_census_with_another_token_limit_asks_for_it_and_records_it(run_dir, monkeypatch):
+    run, served = TextRun(run_dir), []
+    no_server(monkeypatch, served, lambda: Scripted(run))
+    refine.census(run, refine.stage_dir(run_dir, "roomy"), "base", 2, 2, {}, max_tokens=6144)
+    assert refine.read(run.dir, "roomy")[0]["max_tokens"] == 6144
+    assert {r.max_tokens for r in served[0].requests} == {6144} != {run.cfg.probes.max_tokens}
+    with pytest.raises(SystemExit, match="at least 1"):
+        refine.census(run, refine.stage_dir(run.dir, "none"), "base", 2, 2, {}, max_tokens=0)
