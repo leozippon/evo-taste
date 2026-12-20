@@ -14,21 +14,22 @@ The long run showed that members grow a way of working of their own and that the
 
 A census runs a model through episodes without training it ([findings/refinement-census.md](../findings/refinement-census.md)). An episode is four turns on one problem. After each turn the program is run on two practice instances and the model is told what happened. The episode returns the program with the best practice score, and that program's score on the hidden instances is the episode's score. The census sets this against the best of as many fresh first attempts, because a gain over the first turn can be nothing but choosing among more attempts.
 
-| Untrained model, episodes that start from a given valid program | Episode's score after 4 turns | What feedback adds over as many fresh attempts |
-|---|---|---|
-| 4B | 0.489 | −0.022 (−0.038 to −0.005) |
-| 9B | 0.51 to 0.54 | +0.03 to +0.06 |
-| 27B | 0.667 | +0.005 (−0.023 to 0.037) |
+| Untrained model, episodes that start from a given valid program | Answer limit | Episode's score after 4 turns | What feedback adds over as many fresh attempts |
+|---|---|---|---|
+| 4B | 4,096 | 0.489 | −0.022 (−0.038 to −0.005) |
+| 9B | 4,096 | 0.51 | +0.03 to +0.06 |
+| 27B | 4,096 | 0.667 | +0.005 (−0.023 to 0.037) |
+| 27B | 6,144 | 0.684 | −0.041 (−0.060 to −0.020) |
 
 Five results shape the proposal.
 
-- **Untrained, a turn with feedback is worth what a fresh attempt is worth.** That holds for the 4B and the 27B, and for the three 4B adapters of the long run that were measured. Only the 9B gains, by repairing: more than half of its first programs do not run. An earlier reading credited the 27B with a lead of 0.06 to 0.08. That lead came from its first answers being cut off at the token limit in a third to a half of the cases, and its later answers far less often. Set against first attempts that were complete, it is gone.
+- **Untrained, a turn with feedback is worth no more than a fresh attempt.** That holds for the 4B and the 27B, and for the three 4B adapters of the long run that were measured. Only the 9B gains, by repairing: more than half of its first programs do not run. An earlier reading credited the 27B with a lead of 0.06 to 0.08. That lead came from its first answers being cut off at the token limit in a third to a half of the cases, and its later answers far less often. Set against first attempts that were complete, it is gone, and at the larger limit, where two thirds of first answers are complete, four fresh attempts beat an episode by 0.04.
 - **The 27B is in another class as a programmer.** Its valid programs score 0.65 to 0.70 against 0.48 to 0.50 for the 4B, and its episodes return 0.667 against 0.489. The 9B is dropped: half of its programs still do not run at the fourth turn, and it ends close to the 4B.
-- **The 27B's revisions are aimed, and the 4B's are not.** When the 27B's revision of a working program runs, it is better in 45 to 57% of cases and worse in 17 to 23%. The 4B's has exactly the same score as before in 41 to 67% of cases. What holds the 27B to the level of fresh attempts is that a third of its complete answers do not run, at the fourth turn as at the first, and that a chain of revisions varies less than fresh attempts do.
+- **The 27B's revisions are aimed, and the 4B's are not.** When the 27B's revision of a working program runs, it is better in 45 to 57% of cases and worse in 17 to 23%. The 4B's has exactly the same score as before in 41 to 67% of cases. What keeps the 27B from beating fresh attempts is that a third of its complete answers do not run, at the fourth turn as at the first, and that a chain of revisions varies less than fresh attempts do.
 - **A given starting program takes zeros out of the score.** When an episode starts from the family's trivial valid program, the program it returns runs on the hidden instances in 97% of the 27B's episodes and 99.7% of the 4B's, and the 27B's score after four turns is 0.667 against 0.632 without.
-- **There is far to go.** The 27B's episodes return 0.67 where the standard heuristics score 0.67 to 0.76 and the strong ones above 0.95.
+- **There is far to go.** The 27B's episodes return 0.67 to 0.68 where the standard heuristics score 0.67 to 0.76 and the strong ones above 0.95.
 
-So for an untrained model an episode is worth as many fresh attempts and no more. That sets the question of the run: whether a lineage can learn to make a turn worth more than a fresh attempt. No model can do it untrained, so a member that learns it has acquired a way of working that is consequential by construction and is measured against a baseline of zero.
+So for an untrained model an episode is worth as many fresh attempts at most. That sets the question of the run: whether a lineage can learn to make a turn worth more than a fresh attempt. An episode leaves a member free to set aside what came before and write something new, so a member that uses its turns well can do at least as well as fresh attempts, and better if the feedback is worth anything. The untrained 27B does worse by 0.04. A member that learns to do better has acquired a way of working that is consequential by construction and is measured against a known baseline.
 
 ## The environment
 
@@ -39,7 +40,7 @@ So for an untrained model an episode is worth as many fresh attempts and no more
 | Reward | The program's score on hidden instances, 0 if it does not run | The hidden score of the episode's best program by practice score. The given program counts until a turn beats it | A failed attempt costs a turn and not the episode. Score differences then come from how far a member improves a program. |
 | Feedback | None | Status, score and what 0.3 and 1 stand for, the objective value beside the trivial and the reference value, processor time used against the limit, the line of a crash, which program counts so far | The models misread a bare score, do not know time is left, and repair a crash far more often when its message says where. |
 | Answer length | Return reduced beyond 2,048 tokens, limit of 4,096 | No reduction, limit of 6,144. An answer that reaches the limit loses its turn | A capable model needs its reasoning. Told to be brief, the 27B's programs crash half the time and it returns 0.49 where it returns 0.65 with its reasoning. At 4,096 tokens it loses half of its first answers, at 6,144 three in ten. |
-| Turns | One | Four | Eight turns add 0.08 to the untrained 27B's score where the first four add 0.32, at twice the cost and with prompts of up to 16,000 tokens. |
+| Turns | One | Four | Turns five to eight add 0.07 to the untrained 27B's score where the first four add 0.32, at twice the cost. A conversation of eight turns reaches 16,000 tokens on average and can outgrow the server's context of 32,768. Four turns at the proposed limit always fit. |
 | Statements | As written | Two sentences corrected, in generalised assignment and strip packing | Each invited one mistake that made most programs of that family invalid. |
 
 Hidden scores are never shown to a member. The program that counts is chosen on the practice instances and paid on the hidden ones, so fitting a program to the practice instances does not pay.
@@ -69,7 +70,7 @@ The recommendation is the 27B.
 | Episode's score, untrained | 0.49 | 0.67 |
 | Score of its valid programs | 0.48 to 0.50 | 0.65 to 0.70 |
 | A revision of a working program, when it runs | The same score in 41 to 67% of cases | Better in 45 to 57%, worse in 17 to 23% |
-| What feedback adds over fresh attempts, untrained | −0.02 | 0.00 |
+| What feedback adds over fresh attempts, untrained | −0.02 | 0.00 to −0.04 |
 | Cost of one member for one step of 12 problems, 2 episodes, 4 turns | about 6 card-minutes | about 40 card-minutes |
 | Members a ten-day budget on four cards affords | 16 or more | 8 |
 | Trained on open tasks before | Yes, the long run | No |
@@ -137,8 +138,8 @@ How a member refines is read mechanically from its episodes: how much of the pre
 
 ## What could go wrong
 
-- **Members may only learn to write a better first program.** Then a turn stays worth a fresh attempt, H6 fails, and the run is the long run again with zeros out of the score and a stronger model. H1 to H5 still get their test, and that outcome is a result: long training on one's own episodes does not teach refinement at this scale.
-- **Running programs still count.** A third of the 27B's complete answers do not run and half of its first answers are cut off. A member that mends either gets more useful turns, and every member can learn that, as every member of the long run learned to write valid programs. The reports therefore keep two things apart at every probe: the share of turns that produce a running program, and how much a running program improves on the best so far.
+- **Members may only learn to write a better first program.** Then a turn stays worth no more than a fresh attempt, H6 fails, and the run is the long run again with zeros out of the score and a stronger model. H1 to H5 still get their test, and that outcome is a result: long training on one's own episodes does not teach refinement at this scale.
+- **Running programs still count.** A third of the 27B's complete answers do not run, and a third of its first answers are cut off even at the larger limit. A member that mends either gets more useful turns, and every member can learn that, as every member of the long run learned to write valid programs. The reports therefore keep two things apart at every probe: the share of turns that produce a running program, and how much a running program improves on the best so far.
 - **The 27B may not train well here.** That is what the pilot is for.
 
 ## The training pilot
@@ -176,7 +177,7 @@ The single-attempt path is removed when episodes replace it. An episode of one t
 
 ## Decisions
 
-1. **Environment.** Episodes of four turns with feedback, starting from a given program. Untrained, a turn is worth a fresh attempt, so what the run can newly show is whether training changes that. The cheaper alternative is the same environment with episodes of one turn, which takes zeros out of the score and leaves refinement out.
+1. **Environment.** Episodes of four turns with feedback, starting from a given program. Untrained, a turn is worth no more than a fresh attempt, so what the run can newly show is whether training changes that. The cheaper alternative is the same environment with episodes of one turn, which takes zeros out of the score and leaves refinement out.
 2. **Model.** The 27B with eight members, or the 4B with sixteen at a third of the time.
 3. **Size.** Ten days of four cards for the recommended run, or six and a half for the smaller one.
 4. **Families.** Sixteen new families, gated before a seeded draw into twelve blind and four selection.

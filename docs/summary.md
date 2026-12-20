@@ -34,7 +34,7 @@ The long-horizon run of December 2026 is the first full test of this design ([fi
 
 So the first two steps of the idea are observed: long training on one's own attempts individuates, and it includes degradation. The third is not: the best member is better than its starting point and than one model given more attempts, but not because of how it works.
 
-Measurements without training have since asked whether a model improves its program when it is told what the sandbox made of it ([findings/refinement-census.md](findings/refinement-census.md)). For the untrained 4B and 27B models a turn with feedback is worth a fresh attempt and no more, and training on single attempts did not change that for the long run's members. The 27B is a far better programmer than the 4B, and its revisions go the right way more often than not. Starting from a given valid program takes zeros out of the score.
+Measurements without training have since asked whether a model improves its program when it is told what the sandbox made of it ([findings/refinement-census.md](findings/refinement-census.md)). For the untrained 4B and 27B models a turn with feedback is worth no more than a fresh attempt, and training on single attempts did not change that for the long run's members. The 27B is a far better programmer than the 4B, and its revisions go the right way more often than not. Starting from a given valid program takes zeros out of the score.
 
 The design came out of three earlier stages.
 

@@ -73,7 +73,7 @@ The report now gives the comparison a second time with like against like: only t
 - The 9B alone gains, by repair: among its complete answers 43% run at the first turn and 56% at the fourth.
 - The 27B's revisions are aimed all the same. When its revision of a working program runs, it is better in 57%, 48% and 45% of cases at turns two to four and worse in 17%, 18% and 23%. Its valid programs rise from 0.65 at the first turn to 0.70 at the fourth. The 4B's revision has exactly the same score in 41 to 67% of cases.
 - What holds the 27B to the level of fresh attempts is that two thirds of its complete answers run at every turn, the fourth as the first, and that a chain of revisions varies less than fresh attempts do.
-- With the larger limit of 6,144 tokens the plain figure itself shrinks, to +0.007 on the 32 problems finished so far, as it should if the cut-offs made it.
+- With the larger limit of 6,144 tokens the plain figure itself shrinks to +0.007, as it should if the cut-offs made it (see below).
 
 ## What the proposed credit would carry
 
@@ -81,12 +81,14 @@ The next run's proposal credits each turn of an episode with the change in the e
 
 When the untrained 27B revises a program that works, the new program is better in 34% of cases, the same in 22%, worse in 14% and does not run in 30%.
 
-## Larger limit and longer episodes, so far
+## Larger limit and longer episodes
 
-Two censuses of the untrained 27B with a given program were still running at 06:40, both slower than estimated: the limit of 6,144 tokens (GPU 0, due about noon) and eight turns with four episodes per problem (GPU 3, due about 13:00). Both had finished the same 32 problems of eight families.
+Two more censuses of the untrained 27B with a given program ran until mid-morning.
 
-- At 6,144 tokens 30% of first answers are cut off, against 48% at 4,096 on those problems. The episodes score 0.453, 0.573, 0.615 and 0.638 after one to four turns, against 0.406, 0.540, 0.589 and 0.625. Like against like, feedback adds −0.042 (−0.083 to −0.003).
-- With eight turns the episodes score 0.423, 0.527, 0.578, 0.618, 0.665, 0.679, 0.693 and 0.699. The prompt reaches 16,000 tokens at the eighth turn.
+- **Limit of 6,144 tokens** (GPU 0, ended 10:00, all 72 problems). 32% of first answers are cut off, against 53% at 4,096, and first answers average 4,100 tokens. The episodes score 0.481, 0.604, 0.656 and 0.684 after one to four turns, against 0.410, 0.570, 0.633 and 0.667. The plain lead of feedback is +0.007 (−0.011 to 0.025). Like against like it is −0.041 (−0.060 to −0.020) on 67 problems, and −0.086 on the selection families: the best of four fresh attempts scores 0.746 and an episode 0.705. Where most first answers are complete, a chain of four turns is worth less than four fresh attempts.
+- **Eight turns, four episodes per problem** (GPU 3, stopped 09:15). It finished 48 problems of twelve families and then stopped, as built, on a prompt of 28,752 tokens at an eighth turn, which left less than the answer limit in the context of 32,768. It is not resumed: the same conversation would stop it again. On the 48 problems the episodes score 0.418, 0.529, 0.581, 0.618, 0.658, 0.672, 0.682 and 0.688. The prompt reaches 16,000 tokens on average at the eighth turn.
+
+All four cards are free from 10:00.
 
 ## Findings page and proposal
 

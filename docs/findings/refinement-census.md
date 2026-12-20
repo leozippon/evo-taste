@@ -4,7 +4,7 @@ This page reports what was measured, without any training, between the long-hori
 
 The short answer has five parts.
 
-- **A turn with feedback is worth a fresh attempt, and no more.** That holds for the untrained 4B and 27B and for the trained 4B adapters. Only the 9B gains from feedback, by repairing programs that do not run.
+- **A turn with feedback is worth no more than a fresh attempt.** That holds for the untrained 4B and 27B and for the trained 4B adapters. Where most of the 27B's first answers are complete, four fresh attempts beat an episode of four turns by 0.04. Only the 9B gains from feedback, by repairing programs that do not run.
 - **The 27B is a far better programmer than the 4B, and its revisions are aimed.** When its revision of a working program runs, it is better about half the time and worse about a fifth of the time. The 4B mostly writes the same program again.
 - **Training on single attempts did not teach the long run's members to use feedback**, and most of what it bought on unseen families can be had from the untrained model by drawing four times.
 - **A given valid starting program takes zeros out of an episode's score.**
@@ -35,9 +35,10 @@ After four turns, on hidden instances.
 | 9B, untrained, given program, short plan | 0.513 | +0.025 (0.002 to 0.050) | 64 | +0.057 |
 | 27B, untrained | 0.632 | +0.008 (−0.011 to 0.028) | 63 | +0.057 |
 | 27B, untrained, given program | 0.667 | +0.005 (−0.023 to 0.037) | 43 | +0.081 |
+| 27B, untrained, given program, answers up to 6,144 tokens | 0.684 | −0.041 (−0.060 to −0.020) | 67 | +0.007 |
 
 - The 4B does slightly worse with feedback than with fresh attempts, under two wordings of the feedback, with and without a given program, and under two system sentences.
-- The 27B does neither better nor worse. Its plain figure of +0.06 to +0.08 is made by the cut-off first answers.
+- The 27B does no better with feedback. Its plain figure of +0.06 to +0.08 is made by the cut-off first answers. At the usual limit of 4,096 tokens the like-against-like figure is zero, on the 43 problems that have four complete first answers. At 6,144 tokens two thirds of first answers are complete, the figure rests on 67 problems, and it is −0.04: the best of four fresh attempts scores 0.746 there and an episode 0.705. On the selection families it is −0.09.
 - The 9B gains 0.03 to 0.06. More than half of its first programs do not run, and with the crash message in front of it the share that run rises from 43% of its complete answers at the first turn to 56% at the fourth.
 
 ## How the models revise
@@ -51,7 +52,7 @@ That a turn is worth a fresh attempt does not mean the models ignore the feedbac
 | 27B | 66%, 68% | 0.65, 0.70 | 45 to 57%, 26 to 33%, 17 to 23% |
 
 - The 27B's revisions are aimed. A revision that runs is better than the program before it two to three times as often as it is worse, and its valid programs improve turn by turn.
-- Two things hold its episodes to the level of fresh attempts. A third of its complete answers do not run, at the fourth turn as at the first, because it rewrites the whole program at every turn. And a chain of revisions of one program varies less than fresh attempts do, while the episode returns a maximum.
+- Two things keep its episodes from beating fresh attempts. A third of its complete answers do not run, at the fourth turn as at the first, because it rewrites the whole program at every turn. And a chain of revisions of one program varies less than fresh attempts do, while the episode returns a maximum.
 - The 4B mostly repeats itself. Its revision has exactly the score of the program before it in 41 to 67% of cases.
 - Choosing the returned program on two practice instances costs nothing. The 27B's returned programs score 0.667 on the hidden instances, and the best turn by hidden score would give 0.675.
 
@@ -97,11 +98,11 @@ The system sentence of every run so far is "Reason step by step, then give your 
 - The 4B is the opposite case. Under the brief sentence its first answers are a quarter as long, none is cut off, and its episodes lose 0.03.
 - The 9B writes until any limit under "Reason step by step": 94% of its first answers are cut off at 4,096 tokens and 91% at 6,144.
 
-A larger answer limit loses fewer first answers. The census of the 27B with a limit of 6,144 tokens was still running when this was written. On the 32 problems it had finished, 30% of first answers are cut off where 48% are at 4,096, and the episodes score 0.453, 0.573, 0.615 and 0.638 after one to four turns against 0.406, 0.540, 0.589 and 0.625. Like against like, feedback adds −0.042 (−0.083 to −0.003) there.
+A larger answer limit loses fewer first answers. With a limit of 6,144 tokens 32% of the 27B's first answers are cut off where 53% are at 4,096, and its episodes score 0.481, 0.604, 0.656 and 0.684 after one to four turns against 0.410, 0.570, 0.633 and 0.667. Its first answers then average 4,100 tokens.
 
 ## Longer episodes
 
-A census of the 27B with eight turns and four episodes per problem was also still running. On its first 32 problems the episodes score 0.423, 0.527, 0.578, 0.618, 0.665, 0.679, 0.693 and 0.699 after one to eight turns. The second four turns add 0.08 where the first four add 0.32 over the given program, and the prompt grows from 1,000 tokens at the first turn to 16,000 at the eighth. Since a turn is worth a fresh attempt, this is roughly what drawing eight times would give.
+A census of the 27B with eight turns and four episodes per problem finished 48 problems of twelve families and then stopped, as it is built to, when one conversation outgrew the server's context of 32,768 tokens at its eighth turn. On those problems the episodes score 0.418, 0.529, 0.581, 0.618, 0.658, 0.672, 0.682 and 0.688 after one to eight turns. The second four turns add 0.07 where the first four add 0.32 over the given program. The prompt grows from 1,000 tokens at the first turn to 16,000 at the eighth on average, and to 28,000 at most. Since a turn is worth a fresh attempt, this is roughly what drawing eight times would give.
 
 ## Which families can tell programs apart
 
@@ -122,8 +123,8 @@ The member picked on some of the families was then scored on four others. Its le
 ## Limits
 
 - The censuses measure untrained models, and three 4B adapters trained on single attempts. Whether training on episodes teaches a model to make a turn worth more than a fresh attempt is not measured here.
-- The like-against-like figure leaves out the problems with too few complete first answers, 29 of 72 for the 27B with a given program. On the problems it keeps the scores are higher on both sides.
-- The comparison of system sentences rests on 16 problems of four families, and the censuses with the larger limit and with eight turns are reported on their first 32 problems of eight families.
+- The like-against-like figure leaves out the problems with too few complete first answers: 29 of 72 for the 27B with a given program at 4,096 tokens, and 5 of 72 at 6,144. On the problems it keeps the scores are higher on both sides.
+- The comparison of system sentences rests on 16 problems of four families, and the census with eight turns on 48 problems of twelve.
 - One 9B model was tried. It is not in the repository's model profiles.
 
 ## Where the evidence is
