@@ -34,6 +34,8 @@ The long-horizon run of December 2026 is the first full test of this design ([fi
 
 So the first two steps of the idea are observed: long training on one's own attempts individuates, and it includes degradation. The third is not: the best member is better than its starting point and than one model given more attempts, but not because of how it works.
 
+Measurements without training have since asked whether a model improves its program when it is told what the sandbox made of it ([findings/refinement-census.md](findings/refinement-census.md)). For the untrained 4B and 27B models a turn with feedback is worth a fresh attempt and no more, and training on single attempts did not change that for the long run's members. The 27B is a far better programmer than the 4B, and its revisions go the right way more often than not. Starting from a given valid program takes zeros out of the score.
+
 The design came out of three earlier stages.
 
 - **Round 1** ([findings/main-run-1.md](findings/main-run-1.md)). A population of 36 members trained for 120 steps on procedural reasoning puzzles did not produce transferable Taste. All members learned the same broad lesson, the differences their seeding created were erased within tens of steps, and the member harvested on the selection suite ranked 27th of 36 on the blind suite. Longer single runs kept improving on their training tasks while losing ground on blind tasks.
@@ -42,4 +44,4 @@ The design came out of three earlier stages.
 
 ## Status
 
-The long-horizon run is complete. Its harvest ranking was committed on 19 December 2026 and the blind families were opened once, so they are spent. Its wide baseline has since been replicated under three more seeds. No further run is registered. A next run would need new blind families and its own protocol, and measurements toward its design are under way.
+The long-horizon run is complete. Its harvest ranking was committed on 19 December 2026 and the blind families were opened once, so they are spent. Its wide baseline has since been replicated under three more seeds. No further run is registered. A proposal for the next run is in [design/refinement-run-proposal.md](design/refinement-run-proposal.md) and awaits a decision: a population of the 27B model trained on episodes of several turns with sandbox feedback, to find out whether a lineage can learn to make a turn worth more than a fresh attempt. It needs new blind families and its own protocol.

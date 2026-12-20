@@ -25,7 +25,11 @@ The 9B was measured under both shorter sentences, on all 72 probe problems.
 | At most three sentences | 0.28 | 0.352, 0.417, 0.466, 0.507 | 0.431 | +0.077 (0.056 to 0.096) |
 | Plan of at most ten lines | 0.32 | 0.367, 0.436, 0.482, 0.513 | 0.457 | +0.057 (0.039 to 0.075) |
 
-The 9B uses feedback, but it is a weak programmer. Half of its programs do not run even at the fourth turn, its valid programs score about 0.5, and it ends where the untrained 4B ends (0.489 with a given program).
+| "Reason step by step", limit of 6,144 tokens | 0.08 | 0.331, 0.443, 0.501, 0.535 | 0.369 | not readable |
+
+The 9B uses feedback, but it is a weak programmer. Half of its programs do not run even at the fourth turn, its valid programs score 0.5 to 0.6, and it ends close to where the untrained 4B ends (0.489 with a given program). Under "Reason step by step" it writes until any limit: 91% of its first answers are cut off at 6,144 tokens, as 94% were at 4,096. Its later answers are shorter and fit, so the lead over fresh first attempts in that row measures the cut-offs and not the use of feedback. The 9B is dropped. Its model profile stays out of the repository.
+
+Two censuses were logged as failed by their wrapper script although every chunk was written and nothing was wrong with them: this one and the full 27B census with a given program. The wrapper (`logs/long-1/seeded-census.sh`, outside the repository) was edited at 01:05 while both were running, and a shell reads its script as it goes, so each read the rest of a changed file when its census ended. Their reports were run by hand. A wrapper is not edited again while it runs.
 
 `refine run --max-tokens N` gives a census another answer limit and records it (`4b9093b`).
 
@@ -47,11 +51,35 @@ The long run's evaluations give every member a score on twelve unseen families, 
 
 The member picked on k of the families was then scored on four others. Its lead over the median member there is 0.03 with two families and 0.04 with three to eight, under the mean score and under the mean rank alike, and it comes fifth of sixteen on average. More families make the ranking steadier, but the pick is not much better, because what separated these members was mostly particular to each family.
 
+## A correction: feedback is worth a fresh attempt, also to the 27B
+
+The full census of the untrained 27B with a given program ended at 06:18: 0.410, 0.570, 0.633 and 0.667 after one to four turns on all 72 problems, against 0.632 after four turns without a given program. The returned program runs on the hidden instances in 96.7% of episodes.
+
+Its report gave feedback a lead of 0.081 over the best of four first attempts, and 0.134 on the selection families. That lead is an artefact, and so is the 0.057 reported yesterday. With a given program the 27B's first answer is cut off at the token limit in 53% of cases, and its later answers in 14%, 6% and 5%. A cut-off answer has no program. The control drew its fresh attempts from first answers, cut-off ones included, so it carried a handicap that the later turns of an episode do not.
+
+The report now gives the comparison a second time with like against like: only the episodes whose first answer was complete, against the best of as many complete first attempts, over the problems that have enough of them (`dce5673`). Every finished census was reported again.
+
+| Census, after 4 turns | Feedback adds, as first reported | Like against like | Problems |
+|---|---|---|---|
+| 27B, no given program | +0.057 | +0.008 (−0.011 to 0.028) | 63 |
+| 27B, given program | +0.081 | +0.005 (−0.023 to 0.037) | 43 |
+| 4B, no given program | −0.025 | −0.038 (−0.053 to −0.025) | 69 |
+| 4B, given program | −0.009 | −0.022 (−0.038 to −0.005) | 59 |
+| 4B members at step 300 (wide, m16, m14) | −0.004, −0.008, +0.001 | unchanged, no answer is cut off | 72 |
+| 9B, given program, at most three sentences | +0.077 | +0.064 (0.036 to 0.093) | 67 |
+| 9B, given program, plan of ten lines | +0.057 | +0.025 (0.002 to 0.050) | 64 |
+
+- For an untrained 27B a turn with feedback is worth what a fresh attempt is worth. The statements of yesterday and of this morning that the 27B uses feedback are withdrawn.
+- The 9B alone gains, by repair: among its complete answers 43% run at the first turn and 56% at the fourth.
+- The 27B's revisions are aimed all the same. When its revision of a working program runs, it is better in 57%, 48% and 45% of cases at turns two to four and worse in 17%, 18% and 23%. Its valid programs rise from 0.65 at the first turn to 0.70 at the fourth. The 4B's revision has exactly the same score in 41 to 67% of cases.
+- What holds the 27B to the level of fresh attempts is that two thirds of its complete answers run at every turn, the fourth as the first, and that a chain of revisions varies less than fresh attempts do.
+- With the larger limit of 6,144 tokens the plain figure itself shrinks, to +0.007 on the 32 problems finished so far, as it should if the cut-offs made it.
+
 ## What the proposed credit would carry
 
-The next run's proposal credits each turn of an episode with the change in the episode's final score from that turn on. From the untrained 27B's census, with two episodes drawn per problem, the two differ in this credit in 81 to 84% of cases at the first two turns, 69% at the third and 46% at the fourth. The program chosen on the practice instances scores 0.632 on the hidden instances, and the best turn by hidden score would give 0.641, so choosing on practice instances costs nothing.
+The next run's proposal credits each turn of an episode with the change in the episode's final score from that turn on. From the untrained 27B's census with a given program, with two episodes drawn per problem, the two differ in this credit in 86% and 88% of cases at the first two turns, 76% at the third and 53% at the fourth. The program chosen on the practice instances scores 0.667 on the hidden instances, and the best turn by hidden score would give 0.675, so choosing on practice instances costs nothing.
 
-When the untrained 27B revises a program that works, the new program is better in 31% of cases, the same in 23%, worse in 12% and does not run in 34%.
+When the untrained 27B revises a program that works, the new program is better in 34% of cases, the same in 22%, worse in 14% and does not run in 30%.
 
 ## Costs measured for the proposal
 
