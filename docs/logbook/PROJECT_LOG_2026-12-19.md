@@ -96,9 +96,46 @@ An auditor read the trajectories of both censuses (`results/long-1/refine/readin
 
 The feedback was rewritten on these findings. Each message now says what 0.3 and 1 stand for, gives the program's objective value beside the trivial and the reference value, gives the CPU time used against the limit, names the best program so far and says it is the one that counts. Syntax errors quote the offending line. Runtime crashes still carry no line, because the harness keeps no traceback. That change waits until the replications have finished, so that their training code stays what the long run's was.
 
-The censuses of trained adapters under the first wording were cancelled before they started. The second wording is the one a run would use, so it is the one worth measuring them under. Five censuses with it are queued on one card: the untrained 4B, then the wide baseline, m16 and m14 at step 300, then the untrained 27B.
+The censuses of trained adapters under the first wording were cancelled before they started. The second wording is the one a run would use, so it is the one worth measuring them under. Five censuses with it ran on one card: the untrained 4B, then the wide baseline, m16 and m14 at step 300, then the untrained 27B.
 
 `scripts/hand_over.sh` was removed with its tests: the long run never used it, and its test failed two times in three on a clean tree.
+
+## Censuses under the informed feedback
+
+All 72 probe problems, 8 episodes, 4 turns, hidden reward. "Repairs" is the share of programs that run after a first program that did not.
+
+| Model | First turn | Valid at first turn | Returned after 4 turns | Best of 4 first attempts | Feedback adds | Repairs |
+|---|---|---|---|---|---|---|
+| 4B, untrained | 0.302 | 0.64 | 0.436 | 0.461 | −0.025 (−0.042 to −0.010) | 0.45 |
+| wide at step 300 | 0.486 | 0.85 | 0.533 | 0.537 | −0.004 (−0.018 to 0.010) | 0.26 |
+| m16 at step 300 | 0.476 | 0.87 | 0.509 | 0.517 | −0.008 (−0.019 to 0.003) | 0.16 |
+| m14 at step 300 | 0.421 | 0.84 | 0.457 | 0.456 | +0.001 (−0.011 to 0.013) | 0.23 |
+| 27B, untrained | 0.290 | 0.47 | 0.632 | 0.576 | +0.057 (0.038 to 0.074) | 0.57 |
+
+- The better wording changed nothing for the 4B. Its returned score is 0.436 against 0.448 under the first wording, and feedback still adds nothing over drawing again.
+- The 27B uses feedback under either wording. Its returned score is 0.632 both times. Under the informed wording its lead over as many independent attempts is 0.06 to 0.07 from the second turn on, and under the first wording it was 0.085 after four turns.
+- Training on single attempts did not teach the members to use feedback, and it cost them the ability to repair. After a first program that does not run, the untrained 4B's next one runs 45% of the time and a trained member's 16 to 26%.
+- Training concentrated the members. The best of four first attempts is 0.04 to 0.05 above one attempt for a trained member and 0.16 above for the untrained model.
+- On the selection families, which no member trained on, the untrained 4B's best of four first attempts scores 0.435. The trained members' single attempts score 0.28 to 0.36 there and their best of four 0.36 to 0.46. Most of what 300 steps bought on unseen families can be had from the untrained model by drawing four times and checking on two practice instances.
+
+## Seeded start and the system sentence
+
+`refine run --seeded` starts an episode from the family's trivial valid program, shown in the first message with its feedback. The episode can then never return less than 0.3, and a failed attempt costs a turn and nothing else.
+
+| Untrained model, start, system sentence | Cut off at first turn | Tokens at first turn | Returned after 1, 2, 3, 4 turns | Feedback adds |
+|---|---|---|---|---|
+| 4B, seeded, "Reason step by step" | 26% | 2,248 | 0.411, 0.456, 0.478, 0.489 | −0.009 (−0.023 to 0.007) |
+| 4B, seeded, brief answers | 0% | 516 | 0.394, 0.434, 0.452, 0.462 | −0.026 (−0.038 to −0.013) |
+| 9B, unseeded, "Reason step by step" | 95% | 3,984 | 0.034, 0.234, 0.340, 0.423 | not readable |
+| 9B, seeded, "Reason step by step" | 94% | 4,009 | 0.318, 0.420, 0.484, 0.525 | not readable |
+
+- A seeded episode returns a valid program 99.7% of the time. Validity is out of the episode's score.
+- The system sentence is a relic of the single-answer rounds, and it is what cuts answers off. Under "Reason step by step, then give your final answer" the 9B (`/Data/public/Qwen3.5-9B`, tried as a model between the two) writes prose until the token limit in 95% of first answers, and the 27B in 32%. The 9B's censuses under that sentence measure the cut-offs and not the model, so its "feedback adds" cannot be read.
+- `refine run --system S` replaces the sentence. The brief sentence is "Say in at most three sentences what you will do and why, then give the complete program in one fenced Python code block. Write nothing after the block."
+- With the brief sentence the 4B's answers are a third as long and none is cut off. Its valid programs are slightly weaker (returned 0.462 against 0.489), and the pilot took 30 minutes on one card against 92.
+- No 4B uses feedback. The untrained model does not under either wording, either start or either system sentence, and the trained members do not.
+
+The 9B profile is not in the repository. Its patch and run config are kept on the compute side under `logs/long-1/` until the model is chosen or dropped.
 
 ## Housekeeping
 
