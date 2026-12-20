@@ -112,6 +112,35 @@ def test_feedback_is_set_against_the_best_of_as_many_independent_first_attempts(
     assert by_k["all"] == [pytest.approx([.1, .1, 0, .5, .5]), pytest.approx([.325, .1, .225, .75, .5])]
 
 
+def test_feedback_is_also_set_against_first_attempts_like_with_like():
+    # by problem, episode and turn: (practice score, hidden reward, returned turn), None for a first answer cut off
+    script = {("a", "training"): [[(.2, .3, 1), (.5, .6, 2)], [(.4, .5, 1), (.4, .2, 2)], [None, (.6, .8, 2)]],
+              ("b", "selection"): [[None, (.5, .6, 2)], [None, (0, 0, 1)], [(0, 0, 1), (0, 0, 1)]]}
+    records = [{"problem": f"{f}/x", "family": f, "role": role, "episode": e, "turn": t,
+                "practice": {"reward": p}, "reward": r, "valid": r > 0, "returned": k, "completion_tokens": 5,
+                "finish_reason": "stop" if turn else "length"}
+               for (f, role), episodes in script.items() for e, turns in enumerate(episodes)
+               for t, turn in enumerate(turns, 1) for p, r, k in [turn or (0, 0, 1)]]
+    scopes = refine.figures({"episodes": 3, "turns": 2}, records, 10)["scopes"]
+    keys = ("returned", "best_first", "difference")
+
+    def values(name: str, k: int, part=lambda x: x) -> list:
+        return [part(scopes[name]["against"][k - 1])[key]["value"] for key in keys]
+
+    # a, as reported: the cut-off attempt is one of the three a first attempt is drawn from, and feedback leads
+    assert values("training", 2) == pytest.approx([1.6 / 3, 1.3 / 3, .1], abs=1e-4)
+    # a, like with like: the two episodes that began with a complete answer, against their two first attempts
+    alike = scopes["training"]["against"]
+    assert [x["complete_first"]["problems"] for x in alike] == [1, 1]
+    assert values("training", 1, lambda x: x["complete_first"]) == pytest.approx([.4, .4, 0])
+    assert values("training", 2, lambda x: x["complete_first"]) == pytest.approx([.4, .5, -.1])
+    # b has one complete first answer: it counts for one attempt and is left out for two
+    assert [x["complete_first"]["problems"] for x in scopes["selection"]["against"]] == [1, 0]
+    assert values("selection", 2, lambda x: x["complete_first"]) == [None, None, None]
+    assert [x["complete_first"]["problems"] for x in scopes["all"]["against"]] == [2, 1]
+    assert values("all", 2, lambda x: x["complete_first"]) == pytest.approx([.4, .5, -.1])
+
+
 def no_server(mp, served: list, sampler=None) -> None:
     """refine without a server: `sampler` serves in its place (none may be started without one)."""
     mp.setattr(refine, "revision", lambda name: "rev")

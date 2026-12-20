@@ -38,7 +38,9 @@ The report reads a complete census and writes report.txt and figures.json to res
 over turn 1 can be nothing but picking among more attempts, since the program returned after k turns is the best of k
 by practice score. So the report sets it against the same choice without feedback: the best of the first attempts of k
 distinct episodes of the problem by `returned` on their practice scores, averaged over the ordered choices
-(`best_first`), for k up to the number of episodes.
+(`best_first`), for k up to the number of episodes. A first answer that was cut off at the token limit has no program,
+and first answers are cut off more often than later ones, so the report gives the comparison a second time with like
+against like: only the episodes whose first answer was complete, on both sides.
 
 The probe problems hold no blind family, and building or scoring one is refused (open_tasks.family, harness.evaluate).
 """
@@ -282,17 +284,22 @@ def read(run_dir: Path, tag: str) -> tuple[dict, list[dict]]:
 # report
 
 
-def best_first(practice: np.ndarray, reward: np.ndarray, valid: np.ndarray, k: int, given: bool = False) -> np.ndarray:
+def best_first(practice: np.ndarray, reward: np.ndarray, valid: np.ndarray, k: int, given: bool = False,
+               among: np.ndarray | None = None) -> np.ndarray:
     """Per problem (a row of the arrays, a column per episode, of first attempts): the hidden reward and the valid
     share of the attempt `returned` picks from the first attempts of k distinct episodes by their practice scores, in
     the order chosen, averaged over the ordered choices. Rows 0 and 1 of the result. If `given`, column 0 is a seeded
     census's given program and the attempts are the other columns: it takes part in every choice, ahead of them as
-    turn 0 is."""
-    out = np.zeros((2, len(practice)))
+    turn 0 is. If `among` is given (shaped like the arrays), only the attempts it marks are chosen from, and a problem
+    with fewer than k of them gets nan."""
+    out = np.full((2, len(practice)), np.nan)
     lead = (0,) if given else ()
     for i, scores in enumerate(practice.tolist()):
+        attempts = [j for j in range(len(lead), len(scores)) if among is None or among[i, j]]
+        if len(attempts) < k:
+            continue
         picks = [order[returned([scores[j] for j in order]) - 1]
-                 for order in (lead + o for o in itertools.permutations(range(len(lead), len(scores)), k))]
+                 for order in (lead + o for o in itertools.permutations(attempts, k))]
         out[:, i] = reward[i, picks].mean(), valid[i, picks].mean()
     return out
 
@@ -304,7 +311,10 @@ def figures(settings: dict, records: list[dict], b: int) -> dict:
     problem's episodes (sample standard deviation, best minus mean); the answers' tokens and share cut off. Per turn
     but the last: what the next turn makes of a program that is not valid and of one that is. Per k up to the episodes
     and the turns: the returned program after k turns against the best of k first attempts (`best_first`, which in a
-    seeded census chooses among the given program too), in hidden reward, their difference and valid shares. Means over
+    seeded census chooses among the given program too), in hidden reward, their difference and valid shares; and the
+    same with like against like (`complete_first`): only the episodes whose first answer was not cut off, on both
+    sides, over the problems that have k of them. A first answer is cut off more often than a later one, and a cut-off
+    answer has no program, so without this the first attempts carry a handicap the later turns do not. Means over
     problems of a problem's mean over its episodes, with the bootstrap over problems within families."""
     meta = {r["problem"]: (r["family"], r["role"]) for r in records}
     ids = sorted(meta)
@@ -325,7 +335,12 @@ def figures(settings: dict, records: list[dict], b: int) -> dict:
     # the first attempts, after the given program of episode 0 in a seeded census (every episode is given the same)
     columns = [a[k][:, :, 0] if first else np.concatenate([a[k][:, :1, 0], a[k][:, :, 1]], axis=1)
                for k in ("practice", "reward", "valid")]
-    alone = [best_first(*columns, k, not first) for k in range(1, min(settings["episodes"], settings["turns"]) + 1)]
+    ks = range(1, min(settings["episodes"], settings["turns"]) + 1)
+    alone = [best_first(*columns, k, not first) for k in ks]
+    complete = a["cut"][:, :, 1 - first] == 0  # by problem and episode: the first answer was not cut off
+    count = complete.sum(1)
+    among = complete if first else np.concatenate([np.ones((len(ids), 1), bool), complete], axis=1)
+    alike = [np.nan_to_num(best_first(*columns, k, not first, among)[0]) for k in ks]
 
     def scope(m: np.ndarray) -> dict:
         def mean(x):  # x: per problem
@@ -351,10 +366,18 @@ def figures(settings: dict, records: list[dict], b: int) -> dict:
                           "valid_next": share(((1 - v0) * v1).sum(1), bad), "valid": int(good[m].sum()),
                           "still_valid": share((v0 * v1).sum(1), good), "higher": share((v0 * (r1 > r0)).sum(1), good),
                           "lower": share((v0 * (r1 < r0)).sum(1), good)})
+        def complete_first(k: int, best: np.ndarray) -> dict:
+            has = m & (count >= k)
+            kept_k = (kept[:, :, k - first] * complete).sum(1) / np.maximum(count, 1)
+            return {"problems": int(has.sum()),
+                    **{name: fig(boot.ratio(np.where(has, x, 0.0), has.astype(float)))
+                       for name, x in (("returned", kept_k), ("best_first", best), ("difference", kept_k - best))}}
+
         against = [{"turn": k, "returned": returns[k - first], "best_first": mean(pick[0]),
                     "difference": mean(kept[:, :, k - first].mean(1) - pick[0]),
-                    "returned_valid": mean(kept_valid[:, :, k - first].mean(1)), "best_first_valid": mean(pick[1])}
-                   for k, pick in enumerate(alone, 1)]
+                    "returned_valid": mean(kept_valid[:, :, k - first].mean(1)), "best_first_valid": mean(pick[1]),
+                    "complete_first": complete_first(k, best)}
+                   for k, pick, best in zip(ks, alone, alike)]
         return {"problems": int(m.sum()), "turns": per_turn, "after": after, "against": against}
 
     masks = {"all": np.ones(len(ids), bool), "training": role == "training", "selection": role == "selection",
@@ -410,6 +433,11 @@ def report(settings: dict, fg: dict) -> str:
           f"{'returned':<{w}}  {'best first':<{w}}  {'difference':<{w}}  {'valid returned':<{w}}  valid best first",
           lambda t: f"{_f(t['returned']):<{w}}  {_f(t['best_first']):<{w}}  {_f(t['difference']):<{w}}  "
                     f"{_f(t['returned_valid']):<{w}}  {_f(t['best_first_valid'])}")
+    table("7. The same with like against like: only the episodes whose first answer was not cut off at the token "
+          "limit, against the best of the first attempts of k such episodes, over the problems that have k of them",
+          "against", f"{'problems':>8}  {'returned':<{w}}  {'best first':<{w}}  difference",
+          lambda t: f"{t['complete_first']['problems']:>8}  {_f(t['complete_first']['returned']):<{w}}  "
+                    f"{_f(t['complete_first']['best_first']):<{w}}  {_f(t['complete_first']['difference'])}")
 
     def group(figs) -> str:
         return " ".join(_v(x) for x in figs)
