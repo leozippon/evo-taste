@@ -1,6 +1,6 @@
 """The refinement census: can a model improve its program from what the sandbox says about it? No training.
 
-  python -m evotaste.refine run runs/<name> --turns 4 --episodes 8 --tag T [--adapter base] [--seeded] [overrides]
+  python -m evotaste.refine run runs/<name> --turns 4 --episodes 8 --tag T [--adapter base] [--seeded] [--system S]
   python -m evotaste.refine report runs/<name> --tag T
 
 An episode is one conversation about one of the run's probe problems. Turn 1 is an ordinary attempt: the prompt, the
@@ -21,6 +21,9 @@ construction, so that everything above that floor is the model's improvement. Th
 a turn's program is, on the hidden and the practice instances, and the first user message is the question followed by
 GIVEN's introduction, the program in a fenced block and its feedback. It takes part in the returned rule like any
 turn, and the model then has its turns 1 to `turns`.
+
+`--system S` gives every episode the system sentence S in place of prompts.SYSTEM_PROMPT, to measure what another
+instruction on the form of the answer does to its length and its quality.
 
 A census is a stage (evotaste.stages) in runs/<name>/refine/<tag>/: its jobs are the (problem, episode) pairs, made
 CHUNK at a time through all their turns, so a killed census loses the chunks in flight and the same command resumes
@@ -177,20 +180,21 @@ def conversation(tokenizer, messages: list[dict]) -> list[int]:
 
 
 def episode_records(run: Run, sampler, model: str, sha: str | None, jobs: list[tuple[dict, int]], practice: dict,
-                    turns: int, seeded: bool = False) -> list[dict]:
+                    turns: int, seeded: bool = False, system: str = SYSTEM_PROMPT) -> list[dict]:
     """The records of the episodes `jobs` ((problem, episode) pairs), turn by turn and each turn of all of them at
     once: generate, score on the hidden and on the practice instances, answer with the feedback. A seeded episode's
     turn 0 is its given program (`given`) in place of a generated answer, and its text and feedback follow the
     question in the first user message; its record has no prompt and no tokens."""
     limit, first = run.cfg.probes.max_tokens, 0 if seeded else 1
-    messages = [[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": p["question"]}]
+    messages = [[{"role": "system", "content": system}, {"role": "user", "content": p["question"]}]
                 for p, _ in jobs]
     out = [[] for _ in jobs]
     for t in range(first, turns + 1):
         if t == 0:
             prompts, samples = [None] * len(jobs), [[Sample(given(p), [], "stop", [])] for p, _ in jobs]
         else:
-            prompts = [run.prompt(p["question"]) if t == 1 and not seeded else conversation(run.tokenizer, m)
+            prompts = [run.prompt(p["question"]) if (t, seeded, system) == (1, False, SYSTEM_PROMPT)
+                       else conversation(run.tokenizer, m)
                        for (p, _), m in zip(jobs, messages)]
             for (p, e), ids in zip(jobs, prompts):
                 if len(ids) + limit > CONTEXT:
@@ -218,10 +222,12 @@ def stage_dir(run_dir: Path, tag: str) -> Path:
     return Path(run_dir) / "refine" / tag
 
 
-def census(run: Run, out: Path, label: str, turns: int, episodes: int, overrides: dict, seeded: bool = False) -> None:
+def census(run: Run, out: Path, label: str, turns: int, episodes: int, overrides: dict, seeded: bool = False,
+           system: str | None = None) -> None:
     """The census stage `out`: `episodes` episodes of `turns` turns of the adapter `label` (evaluate's labels: base,
     <member>, <member>@<step>) at every probe problem of the run, each from the family's trivial program if
-    `seeded` (recorded in the settings only then, so that a census made before the option reads as it did)."""
+    `seeded` and under the system sentence `system` if one is given (each recorded in the settings only then, so that
+    a census made before the option reads as it did)."""
     if turns < 1 or episodes < 1:
         raise SystemExit("turns and episodes must be at least 1")
     path = resolve_adapter(run, label)
@@ -231,7 +237,7 @@ def census(run: Run, out: Path, label: str, turns: int, episodes: int, overrides
                 "probe_sha256": stages.sha256_file(problems.probe_path(run.dir)), "scoring": SCORING,
                 "adapter": label, "adapter_sha256": sha, "turns": turns, "episodes": episodes, "practice": PRACTICE,
                 "max_tokens": run.cfg.probes.max_tokens, "context": CONTEXT, "feedback": FEEDBACK,
-                **({"seeded": True, "given": GIVEN} if seeded else {})}
+                **({"seeded": True, "given": GIVEN} if seeded else {}), **({"system": system} if system else {})}
     jobs = [(p, e) for p in probed for e in range(episodes)]
     stages.open_stage(out, settings, len(jobs), CHUNK)
     todo = stages.todo(out)
@@ -251,7 +257,7 @@ def census(run: Run, out: Path, label: str, turns: int, episodes: int, overrides
 
         def make(c: int) -> list[dict]:  # the whole chunk, in run_chunks' generating threads: two chunks in flight
             return episode_records(run, sampler, model, sha, [jobs[i] for i in stages.jobs_of(out, c)], practice,
-                                   turns, seeded)
+                                   turns, seeded, system or SYSTEM_PROMPT)
 
         stages.run_chunks(out, todo, make, lambda c, records: records)
 
@@ -368,7 +374,7 @@ def report(settings: dict, fg: dict) -> str:
     seeded = " Every episode starts from its family's trivial program, turn 0." if s.get("seeded") else ""
     lines = [f"Refinement census of {s['run']}, adapter {s['adapter']}: {sc['all']['problems']} probe problems x "
              f"{s['episodes']} episodes x {s['turns']} turns, {s['practice']} practice instances, answers up to "
-             f"{s['max_tokens']} tokens.{seeded}",
+             f"{s['max_tokens']} tokens.{seeded}", *([f"System sentence: {s['system']}"] if s.get("system") else []),
              "Means over problems of a problem's mean over its episodes; in brackets the 95% interval of a bootstrap "
              f"over problems within families ({fg['boot']} draws).", ""]
 
@@ -437,6 +443,7 @@ def main(argv=None) -> None:
     r.add_argument("--tag", required=True, help="output subdirectory of runs/<name>/refine/")
     r.add_argument("--adapter", default="base", help="base, <member> (its last kept adapter) or <member>@<step>")
     r.add_argument("--seeded", action="store_true", help="start every episode from the family's trivial program")
+    r.add_argument("--system", help="the system sentence of every episode, in place of prompts.SYSTEM_PROMPT")
     server_options(r)
     p = sub.add_parser("report")
     p.add_argument("run_dir", type=Path)
@@ -445,7 +452,7 @@ def main(argv=None) -> None:
     if args.cmd == "run":
         setup_logging(args.run_dir.name, f"refine-{args.tag}")
         logged(lambda: census(Run(args.run_dir), stage_dir(args.run_dir, args.tag), args.adapter, args.turns,
-                              args.episodes, server_overrides(args), args.seeded))
+                              args.episodes, server_overrides(args), args.seeded, args.system))
     else:
         print(write_report(args.run_dir, args.tag), end="")
 

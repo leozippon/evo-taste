@@ -330,3 +330,18 @@ def test_a_seeded_episode_starts_from_the_trivial_program_as_turn_0(seeded, cens
     for tag, turns, episodes, given in (("s2", 2, 3, False), ("t3", 3, 2, True)):
         with pytest.raises(SystemExit, match="other settings"):
             refine.census(run, refine.stage_dir(run.dir, tag), "base", turns, episodes, {}, given)
+
+
+def test_a_census_under_another_system_sentence_prompts_with_it_and_records_it(run_dir, tmp_path, monkeypatch):
+    run, served = TextRun(run_dir), []
+    no_server(monkeypatch, served, lambda: Scripted(run))
+    refine.census(run, refine.stage_dir(run_dir, "brief"), "base", 2, 2, {}, system="The program only.")
+    settings, records = refine.read(run.dir, "brief")
+    assert settings["system"] == "The program only." and len(records) == 2 * 2 * 2
+    prompts = [run.tokenizer.texts[tuple(r.prompt)] for r in served[0].requests]
+    assert len(prompts) == 8 and all("The program only." in p and SYSTEM_PROMPT not in p for p in prompts)
+    monkeypatch.chdir(tmp_path)
+    assert "System sentence: The program only." in refine.write_report(run.dir, "brief")
+    # a tag made under the default sentence is not resumed under another
+    with pytest.raises(SystemExit, match="other settings"):
+        refine.census(run, refine.stage_dir(run.dir, "t3"), "base", 3, 2, {}, system="The program only.")
