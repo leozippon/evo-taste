@@ -1,0 +1,16 @@
+run: wide-replicas
+revision: df3c4c74ec10ea20e65ffefbf166214f24af4a42
+scoring: 4
+problems_sha256: 4881ad6fd6c8968b3bcc19042795a0645b03195b6c29a5f202b79fe65fe131ba
+base: {training: 0.320278, selection: 0.246346}
+harvest:
+  tag: final
+  step: 300
+  samples: 8
+  harvested: null
+  top3: []
+  members:
+  - {member: wide1018, role: baseline, lr: 5.0e-05, rollouts: 16, status: done, step: 300, adapter_sha256: 2ea43bb51a54c978eccce4b89f3ac18225bcbe2f7a2670fd07e522f300014d11, training: 0.547691, selection: 0.312541, rank: null}
+  - {member: wide1019, role: baseline, lr: 5.0e-05, rollouts: 16, status: done, step: 300, adapter_sha256: c4b163454824b758c6a8c2a0dc9460a98912dba0235ffde20bf4592702aa9268, training: 0.575837, selection: 0.303283, rank: null}
+  - {member: gentle1020, role: baseline, lr: 2.5e-05, rollouts: 16, status: done, step: 300, adapter_sha256: 3e5069ea38289f842212e46a2b5dc50d4f6496ca7e1fed2c6eb9af082517817f, training: 0.561663, selection: 0.330344, rank: null}
+early: null
