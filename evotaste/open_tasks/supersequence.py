@@ -1,10 +1,11 @@
 """Shortest common supersequence: a string that contains each of the given strings as a subsequence, as short as
 possible.
 
-Instances are uniform random strings over an alphabet of 2 or 4 letters, as in the random sets of Fraser and of Blum,
-Cotta, Fernandez and Gallardo. No optimum is known; the reference value is the strong program's on the host with
-REFERENCE_EFFORT times its search (its rounds extend the candidate-sized run, so it is never worse than the strong
-program itself).
+Instances are uniform random strings over an alphabet of 4 letters, as in the random sets of Fraser and of Blum,
+Cotta, Fernandez and Gallardo, five strings or more: for k strings of length L a table over all tuples of positions has
+(L + 1)^k cells, which for four strings of 80 letters a program fills within the time limit. No optimum is known; the
+reference value is the strong program's on the host with REFERENCE_EFFORT times its search (its rounds extend the
+candidate-sized run, so it is never worse than the strong program itself).
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import random
 from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, kind_of
 
 REFERENCE_EFFORT = 8
-ALPHABETS = {2: "01", 4: "ACGT"}
+ALPHABETS = {4: "ACGT"}
 
 
 def value(instance: dict, answer) -> float:
@@ -54,12 +55,12 @@ SETTINGS = {  # over 8 or 20 letters majority merge stays 27 to 41% above the re
     # letters with 5 strings or more it comes within 6% and scores above 0.8
     "n5-l100-a4": {"n": 5, "length": 100, "letters": 4},
     "n6-l80-a4": {"n": 6, "length": 80, "letters": 4},
+    "n7-l70-a4": {"n": 7, "length": 70, "letters": 4},
     "n8-l60-a4": {"n": 8, "length": 60, "letters": 4},
+    "n8-l80-a4": {"n": 8, "length": 80, "letters": 4},
     "n10-l50-a4": {"n": 10, "length": 50, "letters": 4},
     "n10-l80-a4": {"n": 10, "length": 80, "letters": 4},
     "n15-l50-a4": {"n": 15, "length": 50, "letters": 4},
-    "n4-l100-a2": {"n": 4, "length": 100, "letters": 2},
-    "n4-l80-a2": {"n": 4, "length": 80, "letters": 2},
 }
 
 FAMILY = Family(
