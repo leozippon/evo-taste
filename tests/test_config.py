@@ -133,9 +133,9 @@ def test_weights_are_a_directory_of_the_model_store_and_nothing_is_fetched(tmp_p
     for name in ("runs/r", "/abs/r", "..", ""):  # a run is named, never located: it cannot land outside the runs root
         with pytest.raises(SystemExit, match="is not a run's name"):
             paths.run(name)
-    for variable in ("EVOTASTE_MODELS", "EVOTASTE_RUNS", "EVOTASTE_RESULTS", "EVOTASTE_LOGS", "EVOTASTE_HANDOFF"):
+    for variable in ("EVOTASTE_MODELS", "EVOTASTE_RUNS", "EVOTASTE_RESULTS", "EVOTASTE_LOGS"):
         monkeypatch.delenv(variable)  # a root that is needed and not set is an error, never a default
-    for root in (lambda: paths.model("m"), paths.runs, paths.results, paths.logs, paths.handoff):
+    for root in (lambda: paths.model("m"), paths.runs, paths.results, paths.logs):
         with pytest.raises(SystemExit, match="is not set"):
             root()
 

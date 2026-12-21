@@ -21,8 +21,7 @@ TINY_PROFILE = {"lora_targets": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_p
                            "max_num_batched_tokens": 8192, "max_loras": 8},
                 "token_budget": 8192, "allocator": None, "check": {"token_mean_abs": 0.04, "seq_abs_per_token": 0.015}}
 TINY = parse_profile(TINY_PROFILE, "tiny")
-ROOTS = {"EVOTASTE_RUNS": "runs", "EVOTASTE_RESULTS": "results", "EVOTASTE_LOGS": "logs", "EVOTASTE_MODELS": "models",
-         "EVOTASTE_HANDOFF": "handoff"}
+ROOTS = {"EVOTASTE_RUNS": "runs", "EVOTASTE_RESULTS": "results", "EVOTASTE_LOGS": "logs", "EVOTASTE_MODELS": "models"}
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -398,7 +398,7 @@ def test_the_judge_stage_asks_once_more_and_the_report_reads_every_stage(evaluat
             return out
 
     @contextlib.contextmanager
-    def serving(server, name):
+    def serving(server):
         yield JudgeSampler()
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: WordTokenizer())
     monkeypatch.setattr(cmp.paths, "model", lambda name: name)

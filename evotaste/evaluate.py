@@ -101,7 +101,7 @@ def evaluate(run: Run, out: Path, tasks: list[dict], tasks_sha256: str, labels: 
     log.info("%s: %d problems x %d adapters x %d episodes in %d-job chunks, shard %s: %d chunks to do, revision %s",
              out, len(tasks), len(labels), episodes, chunk, shard, len(todo), revision(run.cfg.name))
     if todo:
-        with serving(run_server(run, overrides, f"eval-{out.name}"), run.cfg.name) as sampler:
+        with serving(run_server(run, overrides, f"eval-{out.name}")) as sampler:
             needed = dict.fromkeys(jobs[i][0] for c in todo for i in stages.jobs_of(out, c))
             names = {label: run.cfg.model if paths[label] is None else sampler.load_existing(label, paths[label])
                      for label in needed}

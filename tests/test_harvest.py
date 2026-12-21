@@ -48,12 +48,12 @@ def repo(tmp_path, monkeypatch, base_model):
     samplers = []
 
     @contextlib.contextmanager
-    def serving(server, name):
-        samplers.append(engine_fakes.KilledSampler(make_policy(base_model), tmp_path / "shm-eval"))
+    def serving(server):
+        samplers.append(engine_fakes.KilledSampler(make_policy(base_model)))
         yield samplers[-1]
     monkeypatch.setattr(evaluate, "serving", serving)
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b", "c", "w"])
+    engine_fakes.advance(run_dir, base_model, ["a", "b", "c", "w"])
     evaluate.run_evaluation(run_dir, ["base", "population@4"], 2, "0/1", "final", 4, {})
     evaluate.run_evaluation(run_dir, ["population@2"], 2, "0/1", "early", 4, {})
     return run_dir, samplers
@@ -70,7 +70,7 @@ def baselines_only(tmp_path, base_model, name, **sections):
     run_dir = engine_fakes.stub_run_dir(tmp_path, name, [
         {"id": "v1", "seed": 5, "role": "baseline"},
         {"id": "v2", "seed": 6, "role": "baseline", "overrides": {"lr": 5e-4}}], **sections)
-    engine_fakes.advance(run_dir, base_model, tmp_path / f"shm-{name}", ["v1", "v2"])
+    engine_fakes.advance(run_dir, base_model, ["v1", "v2"])
     evaluate.run_evaluation(run_dir, ["base", "population@4"], 2, "0/1", "final", 4, {})
     return run_dir
 

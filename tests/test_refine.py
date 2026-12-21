@@ -85,7 +85,7 @@ def censused(tmp_path_factory):
         mp.setattr(evaluate, "run_server", lambda run, overrides, label: None)
 
         @contextlib.contextmanager
-        def serving(server, name):
+        def serving(server):
             served.append(CensusScript(run.fixed))
             yield served[-1]
         mp.setattr(evaluate, "serving", serving)

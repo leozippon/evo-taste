@@ -29,7 +29,7 @@ def state(run_dir, member):
 def test_a_member_below_half_the_base_model_at_two_consecutive_probes_has_failed(tmp_path, base_model):
     # a base model that scores 2.0 on the training families: every probe of every member is below half of it
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS, steps=6, base_training=2.0)
-    run = engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+    run = engine_fakes.advance(run_dir, base_model, ["a", "b"])
     for m in ("a", "b"):
         s = state(run_dir, m)
         assert s["status"] == "failed" and s["step"] == 2 and [p["step"] for p in s["probes"]] == [0, 2]
@@ -38,9 +38,9 @@ def test_a_member_below_half_the_base_model_at_two_consecutive_probes_has_failed
         assert [h["step"] for h in read_jsonl(run_dir / "members" / m / "history.jsonl")] == [0, 1]  # it stopped
         for d in ("checkpoints", "adapters"):  # its committed step's checkpoint, and the adapter kept at step 2
             assert sorted(p.name for p in (run_dir / "members" / m / d).iterdir()) == ["step_000002"]
-    assert run.sampler.calls == 2 * 4 * TURNS  # each: the probes at steps 0 and 2 and two steps, nothing after
-    again = engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a", "b"])  # a restart leaves them stopped
-    assert again.sampler.calls == 0 and state(run_dir, "a")["status"] == "failed"
+    assert run.stand_in.calls == 2 * 4 * TURNS  # each: the probes at steps 0 and 2 and two steps, nothing after
+    again = engine_fakes.advance(run_dir, base_model, ["a", "b"])  # a restart leaves them stopped
+    assert again.stand_in.calls == 0 and state(run_dir, "a")["status"] == "failed"
 
 
 def test_one_probe_below_half_is_not_a_failure(tmp_path, base_model, monkeypatch):
@@ -53,7 +53,7 @@ def test_one_probe_below_half_is_not_a_failure(tmp_path, base_model, monkeypatch
             out["score_by_role"] = {**out["score_by_role"], "training": 0.01}
         return out
     monkeypatch.setattr(episode, "summary", low_at_step_2_only)
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+    engine_fakes.advance(run_dir, base_model, ["a", "b"])
     for m in ("a", "b"):
         s = state(run_dir, m)
         assert s["status"] == "done" and s["failure"] is None and s["probes"][1]["score_by_role"]["training"] == 0.01
@@ -77,22 +77,22 @@ def unperturbed(tmp_path_factory, base_model):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(episode, "score_attempts", engine_fakes.stub_scores)
         tmp_path = tmp_path_factory.mktemp("plain")
-        run = engine_fakes.advance(engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS), base_model, tmp_path / "shm",
+        run = engine_fakes.advance(engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS), base_model,
                                    ["a", "b"])
-        return engine_fakes.outcome(run.dir), run.sampler.calls
+        return engine_fakes.outcome(run.dir), run.stand_in.calls
 
 
 def test_a_step_that_fails_once_is_tried_again_on_a_fresh_adapter_and_fresh_episodes(unperturbed, tmp_path, base_model,
                                                                                     monkeypatch):
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
     tried = faulty(monkeypatch, "b", 1, times=1)
-    run = engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
-    assert len(tried) == 1 and tried[0] != run.sampler.requests[-1].model  # republished before the second try
+    run = engine_fakes.advance(run_dir, base_model, ["a", "b"])
+    assert len(tried) == 1 and tried[0] != run.stand_in.requests[-1].model  # loaded afresh by a new server
     got = engine_fakes.outcome(run_dir)
     # the retry plays the same episodes with the same seeds: the run ends as one in which nothing went wrong
     assert got == unperturbed[0]
     assert state(run_dir, "b")["status"] == "done"
-    assert run.sampler.calls == unperturbed[1] + TURNS  # b's step 1 played once more
+    assert run.stand_in.calls == unperturbed[1] + TURNS  # b's step 1 played once more
 
 
 @pytest.mark.parametrize("error", [ConsistencyError("trainer and sampler disagree"), NonFiniteError("the loss is nan")])
@@ -100,7 +100,7 @@ def test_a_step_that_fails_twice_fails_the_member_and_the_others_go_on(unperturb
                                                                        error):
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
     tried = faulty(monkeypatch, "b", 1, times=99, error=error)
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+    engine_fakes.advance(run_dir, base_model, ["a", "b"])
     assert len(tried) == 2 and tried[0] != tried[1]
     b = state(run_dir, "b")
     assert b["status"] == "failed" and b["step"] == 1 and b["failure"]["step"] == 1
@@ -112,8 +112,8 @@ def test_a_step_that_fails_twice_fails_the_member_and_the_others_go_on(unperturb
     assert sorted(p.name for p in (run_dir / "members" / "b" / "checkpoints").iterdir()) == ["step_000001"]
     got = engine_fakes.outcome(run_dir)
     assert got["a"] == unperturbed[0]["a"]  # the other member is untouched by it
-    again = engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a", "b"])
-    assert again.sampler.calls == 0  # nothing restarts a failed member
+    again = engine_fakes.advance(run_dir, base_model, ["a", "b"])
+    assert again.stand_in.calls == 0  # nothing restarts a failed member
 
 
 def test_a_kill_before_the_failure_is_recorded_leaves_a_member_that_fails_again(tmp_path, base_model, monkeypatch):
@@ -129,10 +129,10 @@ def test_a_kill_before_the_failure_is_recorded_leaves_a_member_that_fails_again(
         real_write(path, data)
     monkeypatch.setattr(member_module, "write_json", killed)
     with pytest.raises(KeyboardInterrupt):
-        engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+        engine_fakes.advance(run_dir, base_model, ["a", "b"])
     monkeypatch.setattr(member_module, "write_json", real_write)
     assert state(run_dir, "b")["status"] == "active" and state(run_dir, "b")["step"] == 1
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a", "b"])
+    engine_fakes.advance(run_dir, base_model, ["a", "b"])
     assert state(run_dir, "b")["status"] == "failed" and state(run_dir, "a")["status"] == "done"
 
 

@@ -22,7 +22,7 @@ def trained(tmp_path_factory, base_model):
         mp.setattr(episode, "score_attempts", engine_fakes.stub_scores)
         tmp_path = tmp_path_factory.mktemp("eval")
         run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS, steps=2)
-        engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+        engine_fakes.advance(run_dir, base_model, ["a", "b"])
         return run_dir
 
 
@@ -37,8 +37,8 @@ def evaluator(trained, tmp_path, monkeypatch, base_model):
     samplers = []
 
     @contextlib.contextmanager
-    def serving(server, name):
-        samplers.append(engine_fakes.KilledSampler(make_policy(base_model), tmp_path / "shm", serving.fail_at))
+    def serving(server):
+        samplers.append(engine_fakes.KilledSampler(make_policy(base_model), serving.fail_at))
         yield samplers[-1]
     serving.fail_at = None
     monkeypatch.setattr(evaluate, "serving", serving)
@@ -141,11 +141,11 @@ def test_the_population_at_a_step_is_every_member_s_last_kept_adapter_by_then(tm
     members = [*MEMBERS, {"id": "w", "seed": 3, "role": "baseline"}]
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", members)
     faulty(monkeypatch, "b", 3, times=99)  # b fails at step 3, after its adapter of step 2 is kept
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+    engine_fakes.advance(run_dir, base_model, ["a", "b"])
     run = engine_fakes.FakeRun(run_dir)
     with pytest.raises(SystemExit, match="no kept adapter of w yet"):
         evaluate.expand_adapters(run, ["population@4"])
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["w"])
+    engine_fakes.advance(run_dir, base_model, ["w"])
     assert evaluate.expand_adapters(run, ["base", "population@4"]) == ["base", "a@4", "b@2", "w@4"]
     assert evaluate.expand_adapters(run, ["population@3", "a@2"]) == ["a@2", "b@2", "w@2"]  # baselines included
     with pytest.raises(SystemExit, match="no kept adapter of a, b, w yet"):  # none at step 0: it is the base model

@@ -6,7 +6,6 @@ error, never a default.
     EVOTASTE_RESULTS   reports and the stages that read evaluations: <name>/ of every run
     EVOTASTE_LOGS      every command's log and the servers': <name>/ of every run
     EVOTASTE_MODELS    the model store: one directory per model, named as a run's config names its model
-    EVOTASTE_HANDOFF   where adapters are handed to the server, on fast local storage
 """
 
 from __future__ import annotations
@@ -43,10 +42,6 @@ def results() -> Path:
 
 def logs() -> Path:
     return _root("EVOTASTE_LOGS")
-
-
-def handoff() -> Path:
-    return _root("EVOTASTE_HANDOFF")
 
 
 def model(name: str) -> Path:

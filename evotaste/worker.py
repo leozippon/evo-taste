@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import gc
 import json
 import logging
 import os
@@ -110,7 +111,7 @@ def prepare(name: str, overrides: dict, stream_steps: int | None = None, builder
     build_stream(run, stream_steps, builders)
     problems.choose_probe(run.dir, cfg.fixed_seed, cfg.probes.settings)
     if not (run.dir / "base" / "probe_summary.json").exists():
-        with serving(run_server(run, overrides, "prepare"), cfg.name) as sampler:
+        with serving(run_server(run, overrides, "prepare")) as sampler:
             run.sampler = sampler
             records = [{"step": None, **r} for r in probe(run, cfg.model, "base")]
         write_jsonl_gz(run.dir / "base" / "probe.jsonl.gz", records)
@@ -180,28 +181,60 @@ def describe(name: str) -> dict:
 
 # -- run -----------------------------------------------------------------------------------------------------------
 
-def advance(run: Run, m: Member) -> None:
-    """Advance a restored member to the end of its course: a probe of the committed weights when one is due (a new
-    member's at step 0, as the base model it still is), then steps, each committed. A member that fails
+def advance(run: Run, m: Member, overrides: dict) -> None:
+    """Advance the member from its committed step to the end of its course, a step at a time on the one card it owns:
+    a server phase, then a trainer phase. The server and the trainer are never open together. A member that fails
     (member.Member.fail) stops."""
     while not m.finished:
-        if m.version is None:
-            m.publish()
-        if m.probe_due():
-            t0 = time.perf_counter()
-            m.finish_probe(m.play_probe())
-            log.info("%s probe at step %d: %.0f s", m.id, m.state.step, time.perf_counter() - t0)
-            continue
-        t0 = time.perf_counter()
-        batch, played, play_s = m.play_step()
+        played = server_phase(run, m, overrides)
+        if played is not None:
+            trainer_phase(run, m, *played)
+
+
+def server_phase(run: Run, m: Member, overrides: dict) -> tuple | None:
+    """Start vLLM on the card, serve the committed weights, record the probe if one is due (at step 0 the member's, as
+    the base model it still is), play the step's episodes unless the member is finished, and stop the server. The
+    episodes stay in memory for the trainer phase (None when there are none)."""
+    with serving(run_server(run, overrides, m.id)) as sampler:
+        run.sampler = sampler
         try:
-            m.update(batch, played, play_s)
-        except FAULTS as e:  # the member's own: it tries the step once more, or has failed
-            m.step_failed(e)
-            continue
-        log.info("%s step %d committed (episodes %.0f s, all %.0f s)", m.id, m.state.step, play_s,
+            m.serve()
+            if m.probe_due():
+                t0 = time.perf_counter()
+                m.finish_probe(m.play_probe())
+                log.info("%s probe at step %d: %.0f s", m.id, m.state.step, time.perf_counter() - t0)
+            return None if m.finished else m.play_step()
+        finally:
+            run.sampler = None
+
+
+def trainer_phase(run: Run, m: Member, batch: list[dict], played: list, play_s: float) -> None:
+    """Load the base model in this process, check and update on the step's episodes and commit (member.Member.update),
+    then unload. A fault of the step's own is recorded (member.Member.step_failed) and the step is played again."""
+    t0 = time.perf_counter()
+    load_policy(run)
+    m.load_weights()
+    try:
+        m.update(batch, played, play_s)
+        log.info("%s step %d committed (episodes %.0f s, trainer %.0f s)", m.id, m.state.step, play_s,
                  time.perf_counter() - t0)
-    m.retire()
+    except FAULTS as e:
+        m.step_failed(e)
+    unload(run, m)
+
+
+def unload(run: Run, m: Member) -> None:
+    """End a trainer phase: the policy and the member's weights go, and the process must hold no GPU memory any more
+    (cuBLAS's workspaces included, which emptying the cache leaves), so that the next server phase has the card."""
+    m.weights = run.policy = None
+    gc.collect()
+    if torch.cuda.is_initialized():
+        torch.cuda.empty_cache()
+        torch._C._cuda_clearCublasWorkspaces()
+        left = torch.cuda.memory_allocated()
+        if left:
+            raise SystemExit(f"{m.id}: {left} bytes of GPU memory are still allocated after the trainer phase; the "
+                             "server phase needs the card")
 
 
 # CPU threads of a worker's torch: its CPU work is small (dtype conversion of an adapter, copies), and with torch's
@@ -229,6 +262,9 @@ def prepared(run_dir: Path, member_id: str) -> Run:
 
 
 def load_policy(run: Run) -> None:
+    """The trainer's base model on the card, for a trainer phase."""
+    if run.sampler is not None:
+        raise RuntimeError("the trainer cannot load while a server phase is open")
     run.policy = Policy(run.cfg.profile, run.cfg.lora, run.cfg.trainer, path=paths.model(run.cfg.model))
 
 
@@ -246,33 +282,34 @@ def run_member(run_dir: Path, member_id: str, overrides: dict) -> None:
     log.info("member %s, pid %d, GPU %s, token %s, revision %s, scoring version %d; the training stream is built to "
              "step %d of %d", member_id, os.getpid(), gpu, m.token, revision(run.cfg.name), SCORING,
              problems.built(run.dir), run.cfg.training.steps)
-    with serving(run_server(run, overrides, member_id), run.cfg.name, lambda: load_policy(run)) as sampler:
-        run.sampler = sampler
-        m.restore()
-        try:
-            advance(run, m)
-        except torch.OutOfMemoryError:  # before vLLM stops: who holds the card
-            log.error("CUDA out of memory in pid %d; GPU memory now:\n%s", os.getpid(), gpu_processes())
-            raise
+    m.restore()
+    try:
+        advance(run, m, overrides)
+    except torch.OutOfMemoryError:  # on a card the member owns, a defect: who holds the card, and stop
+        log.error("CUDA out of memory in pid %d; GPU memory now:\n%s", os.getpid(), gpu_processes())
+        raise
     log.info("%s %s at step %d", member_id, m.state.status, m.state.step)
 
 
 def measure_check(run_dir: Path, member_id: str, overrides: dict) -> dict:
     """The consistency check's measures on every row of the member's first step, played by the untrained member (as
-    a new member is: B = 0) and not trained, on the one visible card: over all rows, by turn, on the rows the check
-    takes (check_rows) beside the profile's limits, and per row. Nothing of the member is written."""
+    a new member is: B = 0, the base model) and not trained, on the one visible card in a server phase and a trainer
+    phase as a step is: over all rows, by turn, on the rows the check takes (check_rows) beside the profile's limits,
+    and per row. Nothing of the member is written."""
     run, gpu = prepared(run_dir, member_id), one_card()
     m = Member(run, member_id)
     log.info("measuring the consistency check on %s's first step, untrained, on GPU %s", member_id, gpu)
-    with serving(run_server(run, overrides, f"check-{member_id}"), run.cfg.name, lambda: load_policy(run)) as sampler:
+    with serving(run_server(run, overrides, f"check-{member_id}")) as sampler:
         run.sampler = sampler
-        m.weights = run.policy.new_member(m.state.seed)
-        m.publish()
+        m.serve()
         batch, played, _ = m.play_step()
-        answered = [(r, a) for records, turns in played for r, a in zip(records[1:], turns)]
-        rows = m.row_checks([Sequence(a.prompt, a.sample.token_ids) for _, a in answered],
-                            [a.sample.token_logprobs for _, a in answered], list(range(len(answered))))
-        m.retire()
+        run.sampler = None
+    answered = [(r, a) for records, turns in played for r, a in zip(records[1:], turns)]
+    load_policy(run)
+    m.load_weights()
+    rows = m.row_checks([Sequence(a.prompt, a.sample.token_ids) for _, a in answered],
+                        [a.sample.token_logprobs for _, a in answered], list(range(len(answered))))
+    unload(run, m)
     turns, n = run.cfg.episode.turns, run.cfg.training.episodes
     return {"run": run.cfg.name, "member": member_id, "step": 0, "limits": dataclasses.asdict(run.cfg.profile.check),
             "all": check_stats(rows), "check": check_stats([rows[i] for i in check_rows(len(batch), n, turns, 0)]),

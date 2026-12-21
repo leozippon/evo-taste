@@ -3,13 +3,14 @@ member's whole life runs on the CPU with the tiny model of conftest.py."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import random
-import shutil
 import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import torch
 import yaml
@@ -56,38 +57,21 @@ class FakeRun(Run):
 
 class FakeSampler:
     """Draws token ids from the request's seed (sample k from seed + k, as vLLM) and reports the log-probabilities
-    of the version it serves, which it loads from the bf16 adapter directory the member saved, as vLLM does."""
+    of the adapter it serves, which it loads from an adapter directory cast to bf16, as vLLM does."""
 
-    def __init__(self, policy, root: Path):
-        self.policy, self.root = policy, root
+    def __init__(self, policy):
+        self.policy = policy
         self.versions: dict[str, MemberWeights] = {}
-        self.current: dict[str, str] = {}
         self.counter = 0
         self.requests = []
         self.lock = threading.Lock()  # one model for every caller: a stage generates two chunks at a time
 
-    def publish(self, member, save):
-        self.counter += 1
-        name = f"{member}@{self.counter}"
-        save(self.root / name)
-        self.versions[name] = MemberWeights(self.policy.load_adapter(self.root / name))
-        shutil.rmtree(self.root / name)
-        self.retire(member)
-        self.current[member] = name
-        return name, {"save_s": 0.0, "load_s": 0.0, "unload_s": 0.0, "cleanup_s": 0.0}
-
-    def retire(self, member):
-        if member in self.current:
-            del self.versions[self.current.pop(member)]
-
     def load_existing(self, label, path):
         self.counter += 1
         name = f"{label}@{self.counter}"
-        self.versions[name] = MemberWeights(self.policy.load_adapter(path))
+        lora = self.policy.load_adapter(path)
+        self.versions[name] = MemberWeights({n: t.to(torch.bfloat16).float() for n, t in lora.items()})
         return name
-
-    def close(self):
-        pass
 
     def generate(self, requests):
         self.requests += requests
@@ -117,8 +101,8 @@ class ProgramSampler(FakeSampler):
     family of the problem the prompt asks, by the sample's seed (standard, trivial, invalid, or no program), and every
     answer stopped."""
 
-    def __init__(self, policy, root, tokenizer: FakeTokenizer, family_of: dict):
-        super().__init__(policy, root)
+    def __init__(self, policy, tokenizer: FakeTokenizer, family_of: dict):
+        super().__init__(policy)
         self.tokenizer, self.family_of = tokenizer, family_of  # question -> family
 
     def generate(self, requests):
@@ -194,8 +178,8 @@ class KilledSampler(FakeSampler):
     generation raises, and a generation for a member in `slow` takes longer. `threads` are the threads that generated
     besides the main one."""
 
-    def __init__(self, policy, root, fail_at=None, slow=()):
-        super().__init__(policy, root)
+    def __init__(self, policy, fail_at=None, slow=()):
+        super().__init__(policy)
         self.calls, self.fail_at, self.slow, self.threads = 0, fail_at, set(slow), set()
 
     def generate(self, requests):
@@ -209,24 +193,46 @@ class KilledSampler(FakeSampler):
         return super().generate(requests)
 
 
-def advance(run_dir: Path, base_model, shm: Path, ids: list[str], fail_at=None, slow=()) -> FakeRun:
-    """The members' processes on the run directory, one after the other, with one sampler between them: each takes
-    its member, restores it from disk and advances it to the end of its course (`fail_at`: the generation, counted
-    over all of them, that dies)."""
+def advance(run_dir: Path, base_model, ids: list[str], fail_at=None, slow=()) -> FakeRun:
+    """The members' processes on the run directory, one after the other, with one stand-in sampler between them: each
+    takes its member, restores it from disk and advances it to the end of its course (`fail_at`: the generation,
+    counted over all of them, that dies)."""
     run = FakeRun(run_dir)
-    run.policy = make_policy(base_model)
-    run.sampler = KilledSampler(make_policy(base_model), shm, fail_at, slow)
+    run.base_model, run.stand_in = base_model, KilledSampler(make_policy(base_model), fail_at, slow)
     run_members(run, ids)
     return run
 
 
 def run_members(run: FakeRun, ids: list[str]) -> None:
-    """What `worker run` does for each member in turn, with the run's policy and sampler."""
+    """What `worker run` does for each member in turn, with the run's stand-ins (phases)."""
     for member_id in ids:
         m = Member(run, member_id)
         m.take()
         m.restore()
-        worker.advance(run, m)
+        with phases(run):
+            worker.advance(run, m, {})
+
+
+@contextlib.contextmanager
+def phases(run: FakeRun):
+    """worker's phases with stand-ins: a server phase serves the run's stand-in sampler (`run.stand_in`), a trainer
+    phase loads a fresh copy of the tiny policy (`run.base_model`). Neither opens while the other is open, and
+    `run.phases` lists them in order."""
+    run.phases = getattr(run, "phases", [])
+
+    @contextlib.contextmanager
+    def serving(server):
+        assert run.policy is None and run.sampler is None, "a server opened beside the trainer or another server"
+        run.phases.append("server")
+        yield run.stand_in
+
+    def load_policy(r):
+        assert r.sampler is None and r.policy is None, "the trainer loaded beside a server or another trainer"
+        r.phases.append("trainer")
+        r.policy = make_policy(r.base_model)
+    with mock.patch.object(worker, "serving", serving), mock.patch.object(worker, "load_policy", load_policy), \
+            mock.patch.object(worker, "run_server", lambda run, overrides, label: None):
+        yield
 
 
 def outcome(run_dir: Path) -> dict:
@@ -269,13 +275,10 @@ def real_run_dir(tmp_path: Path, episode: dict = EPISODE) -> Path:
         "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]}, fixed, stream)
 
 
-def program_run(run_dir: Path, base_model, shm: Path) -> FakeRun:
-    """A worker process on a run with real problems, whose sampler answers with reference programs."""
-    from evotaste.open_tasks import problems
-
+def program_run(run_dir: Path, base_model) -> FakeRun:
+    """A worker process on a run with real problems, whose stand-in sampler answers with reference programs."""
     run = FakeRun(run_dir)
-    run.policy = make_policy(base_model)
     asked = [*run.fixed, *problems.stream(run.dir, 0)]
-    run.sampler = ProgramSampler(make_policy(base_model), shm, run.tokenizer,
-                                 {p["question"]: p["family"] for p in asked})
+    run.base_model = base_model
+    run.stand_in = ProgramSampler(make_policy(base_model), run.tokenizer, {p["question"]: p["family"] for p in asked})
     return run

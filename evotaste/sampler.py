@@ -1,9 +1,9 @@
-"""vLLM server lifecycle, concurrent generation, and adapter versions (docs/dev/INFRA_NOTES.md).
+"""vLLM server lifecycle, concurrent generation, and adapters (docs/dev/INFRA_NOTES.md).
 
-    with serving(Server(...), name) as sampler:    a server of its own for the block, and its client
+    with serving(Server(...)) as sampler:    a server of its own for the block, and its client
 
-Every adapter version gets a new name and a new directory; the previous version is unloaded and its directory
-removed. Requests address adapters by exact version name, so a request can never run on stale weights.
+An adapter is loaded from a directory that never changes, under a name of its own, into a server that lives only as
+long as the block; requests address it by that name.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ import ctypes
 import logging
 import os
 import re
-import shutil
 import signal
 import socket
 import subprocess
@@ -24,8 +23,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
-
-from evotaste import paths
 
 log = logging.getLogger(__name__)
 READY_TIMEOUT_S = 1200
@@ -145,81 +142,35 @@ class Sample:
 
 
 @contextlib.contextmanager
-def serving(server: Server, name: str, meanwhile=lambda: None):
-    """Start `server`, run `meanwhile()` while it starts (loading the trainer's model, say), and yield its Sampler
-    (handoff directory <EVOTASTE_HANDOFF>/<name>/); on leaving, the adapters are retired and the server stopped."""
+def serving(server: Server):
+    """Start `server` and yield its Sampler; on leaving, the server is stopped."""
     server.start()
-    sampler = None
     try:
-        meanwhile()
         server.wait_ready()
-        sampler = Sampler(server.url, server.name, name)
-        yield sampler
+        yield Sampler(server.url, server.name)
     finally:
-        if sampler:
-            sampler.close()
         server.stop()
 
 
 class Sampler:
-    """Client of one server: seeded generation (at temperature 1 unless a request says otherwise), and adapter
-    versions under a private directory of the hand-off root (paths.handoff)."""
+    """Client of one server: seeded generation (at temperature 1 unless a request says otherwise), and adapters loaded
+    from directories under names of their own."""
 
-    def __init__(self, url: str, base_model: str, run_name: str):
+    def __init__(self, url: str, base_model: str):
         self.url, self.base_model = url, base_model
         served = httpx.get(f"{url}/v1/models", timeout=30).json()["data"]
         if not any(m["id"] == base_model and not m.get("parent") for m in served):
             raise RuntimeError(f"server at {url} does not serve {base_model}")
-        self.root = paths.handoff() / run_name / str(os.getpid())
-        self.root.mkdir(parents=True, exist_ok=True)
-        for other in self.root.parent.iterdir():  # versions left behind by killed processes of this run
-            if other != self.root and not Path(f"/proc/{other.name}").exists():
-                shutil.rmtree(other, ignore_errors=True)
-        self.current: dict[str, tuple[str, Path]] = {}  # member -> (version name, directory)
         self.counter = 0
 
-    # -- adapters ---------------------------------------------------------------------------------------------
-    def publish(self, member: str, save) -> tuple[str, dict]:
-        """Save a new version with save(path), load it under a new name, then retire the previous version.
-        Returns the name and the seconds spent saving, loading, unloading and removing the old directory."""
-        self.counter += 1
-        name = f"{member}@{os.getpid()}-{self.counter}"
-        path = self.root / name
-        t0 = time.perf_counter()
-        save(path)
-        t1 = time.perf_counter()
-        self._post("/v1/load_lora_adapter", {"lora_name": name, "lora_path": str(path)})
-        t2 = time.perf_counter()
-        unload_s, cleanup_s = self.retire(member)
-        self.current[member] = (name, path)
-        return name, {"save_s": round(t1 - t0, 3), "load_s": round(t2 - t1, 3), "unload_s": round(unload_s, 3),
-                      "cleanup_s": round(cleanup_s, 3)}
-
     def load_existing(self, label: str, path: Path) -> str:
-        """Serve an immutable adapter directory (evaluation of a checkpoint) under a new name."""
+        """Serve the adapter directory `path`, which must not change while the server lives, under a new name. vLLM
+        casts the adapter's tensors to the model's dtype as it loads them, so an fp32 checkpoint serves as its bf16
+        copy would."""
         self.counter += 1
         name = f"{label}@{os.getpid()}-{self.counter}"
         self._post("/v1/load_lora_adapter", {"lora_name": name, "lora_path": str(Path(path).resolve())})
         return name
-
-    def retire(self, member: str) -> tuple[float, float]:
-        """Unload the member's current version and remove its directory; returns the seconds of each."""
-        if member not in self.current:
-            return 0.0, 0.0
-        name, path = self.current.pop(member)
-        t0 = time.perf_counter()
-        self._post("/v1/unload_lora_adapter", {"lora_name": name})
-        t1 = time.perf_counter()
-        shutil.rmtree(path)
-        return t1 - t0, time.perf_counter() - t1
-
-    def close(self) -> None:
-        for member in list(self.current):
-            try:
-                self.retire(member)
-            except httpx.HTTPError:  # the server may already be gone; the directories are removed below
-                pass
-        shutil.rmtree(self.root, ignore_errors=True)
 
     def _post(self, route: str, body: dict) -> None:
         r = httpx.post(f"{self.url}{route}", json=body, timeout=300)

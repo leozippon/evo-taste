@@ -62,16 +62,13 @@ def test_no_retry_on_http_errors_or_timeouts(monkeypatch, outcome):
     assert len(calls) == 1
 
 
-def test_publish_reports_its_parts_and_retires_the_old_version(tmp_path):
+def test_every_load_of_an_adapter_has_a_name_of_its_own(tmp_path):
     s = Sampler.__new__(Sampler)
-    s.root, s.current, s.counter, posts = tmp_path, {}, 0, []
-    s._post = lambda route, body: posts.append((route, body["lora_name"]))
-    first, parts = s.publish("m0", lambda p: p.mkdir())
-    assert set(parts) == {"save_s", "load_s", "unload_s", "cleanup_s"}
-    second, _ = s.publish("m0", lambda p: p.mkdir())
-    assert first != second and not (tmp_path / first).exists() and (tmp_path / second).exists()
-    assert posts == [("/v1/load_lora_adapter", first), ("/v1/load_lora_adapter", second),
-                     ("/v1/unload_lora_adapter", first)]  # the new version is loaded before the old one goes
+    s.counter, posts = 0, []
+    s._post = lambda route, body: posts.append((route, body))
+    first, second = s.load_existing("m0", tmp_path / "a"), s.load_existing("m0", tmp_path / "a")
+    assert first != second and posts == [("/v1/load_lora_adapter", {"lora_name": name, "lora_path": str(tmp_path / "a")})
+                                         for name in (first, second)]
 
 
 def test_a_server_runs_on_its_card_with_the_profile_flags_and_reports_why_it_failed(tmp_path, monkeypatch):

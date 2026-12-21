@@ -82,7 +82,7 @@ A run cannot be extended or changed after it is prepared: the population is the 
 
 ## Model profiles
 
-The engine supports two models on purpose. The long-horizon run trained the 4B on one card. The 27B in 8-bit storage is the model of the next run on 80 GB cards; on this machine it is the judge of the method comparison. Every member runs on one card of its own. The 27B's server and trainer do not fit on one card together, so it trains only with the two taking turns on the card. Nothing in the engine is there for the 27B alone but the profile keys `loader`, `allocator`, `adapter_prefix` and `packed_rows` and `evotaste/fp8.py`.
+The engine supports two models on purpose. The long-horizon run trained the 4B on one card. The 27B in 8-bit storage is the model of the next run on 80 GB cards; on this machine it is the judge of the method comparison. Every member runs on one card of its own, where its server and its trainer take turns (A step on its card, below), so a profile's server settings are those of the card alone. Nothing in the engine is there for the 27B alone but the profile keys `loader`, `allocator`, `adapter_prefix` and `packed_rows` and `evotaste/fp8.py`.
 
 Everything that depends on the base model is one entry of `configs/models.yaml`, selected by the run's `model`; the engine refuses a model without one. The model's name is also the name of its directory in the model store (`EVOTASTE_MODELS`, below) and the name the server gives the base model. Nothing is fetched from a hub: a directory without a model stops the command, and `scripts/env.sh` puts the Hugging Face libraries offline.
 
@@ -107,7 +107,9 @@ There are two profiles. `Qwen3-4B-Instruct-2507` is a standard bf16 model whose 
 
 ## A member's life
 
-**Start.** A member's LoRA tensors are drawn from its seed with B = 0, so it starts as the base model. It is probed at step 0. It has no checkpoint before its first update, since its weights at step 0 follow from its seed.
+**Start.** A member's LoRA tensors are drawn from its seed with B = 0, so it starts as the base model. It is probed at step 0. It has no checkpoint before its first update, since its weights at step 0 follow from its seed, and until then its server serves the base model itself.
+
+**A step on its card.** A step is a server phase and then a trainer phase, and the two are never open together. The server phase starts vLLM on the card, loads the committed checkpoint once as the member's adapter, plays the probe if one is due and then the step's episodes, and stops the server; the episodes stay in memory. The trainer phase loads the base model in the member's process, loads the committed weights from the checkpoint (verified by its hashes), checks and updates, commits the step, and unloads; the process then refuses to go on unless its allocated GPU memory is back to zero (cuBLAS's workspaces included, which emptying torch's cache leaves). The probe after the last step is a server phase of its own. A server starts in 1 to 4 minutes and the trainer's model loads in under a minute, every step, which is the price of a whole card for each.
 
 **A step.** The member's batch is its step of the run's training stream (`docs/dev/OPEN_TASKS_NOTES.md`): the same problems for every member. It plays `training.episodes` episodes of each through its current adapter (`docs/dev/OPEN_TASKS_NOTES.md`, "Episodes"), all of them turn by turn; turn t of episode e of the step's problem j at step s is sampled with seed `stable_seed("episode", member seed, s, j, e, t)`. Every program is scored in the sandbox on the hidden and the practice instances. An episode's reward is the hidden score of the program that counts after its last turn.
 
@@ -117,7 +119,7 @@ There are two profiles. `Qwen3-4B-Instruct-2507` is a standard bf16 model whose 
 
 over the step's rows. There is no other term: nothing pulls a member toward the base model, toward its past or toward other members, and nothing is replayed. The fixed scale sets no step size by itself (the update is one AdamW step); what it fixes is the relative weight of groups, so that two valid programs 0.01 apart stay a small signal next to a valid program against a crashed one.
 
-The trainer scores exactly the sampled token ids behind exactly the prompt ids sent to vLLM; on GPU its LoRA matmuls run in bf16 like vLLM's, over fp32 master weights. With `shared_prefix`, rows with the same prompt (the first turns of a problem's episodes) hold it once followed by as many completions as fit in `token_budget`, with a mask that lets each completion see only the prompt and itself; a row longer than the budget is a micro-batch of its own, with the gradient of a plain forward of it. Output projections run only at completion positions, in chunks of 1,024 positions recomputed in the backward pass. Each adapter version is saved in bf16 to a new directory under the hand-off root's `<run>/<pid>/` (`EVOTASTE_HANDOFF`) and loaded under a new name `<member>@<pid>-<counter>`; the previous version is then unloaded and its directory removed, so no request can be served by a stale version.
+The trainer scores exactly the sampled token ids behind exactly the prompt ids sent to vLLM; on GPU its LoRA matmuls run in bf16 like vLLM's, over fp32 master weights. With `shared_prefix`, rows with the same prompt (the first turns of a problem's episodes) hold it once followed by as many completions as fit in `token_budget`, with a mask that lets each completion see only the prompt and itself; a row longer than the budget is a micro-batch of its own, with the gradient of a plain forward of it. Output projections run only at completion positions, in chunks of 1,024 positions recomputed in the backward pass. The server loads the committed checkpoint's directory under a name of its own, `<member>@<pid>-<counter>`, and casts its fp32 tensors to bf16 as it loads them, which is exactly what a bf16 copy would hold. No server outlives its phase, so no request can be served by weights other than the committed ones.
 
 **The consistency check.** Before every update the trainer re-scores one row of each of the step's problems, of its first episode, at a turn that cycles with the problem's position and the step (`member.check_rows`), and compares with vLLM's log-probabilities. The check fails if the per-token mean |Δ| exceeds the profile's `check.token_mean_abs` plus `check.token_mean_abs_per_deviation` times the member's |deviation| on the same rows, or Σ|ΔΣ| / Σ tokens exceeds `check.seq_abs_per_token` plus `check.seq_abs_per_token_per_deviation` times it, and then raises `ConsistencyError`, a fault of the step (Failure, below). A wrong, stale or swapped adapter shifts every token, while twelve rows of thousands of tokens dilute an isolated bf16 near-tie token. The check is no longer repeated on the whole step before it fails: twelve rows already hold tens of thousands of tokens, a step's rows would cost about as much as the update, and a failure is tried once more on a fresh step anyway.
 
@@ -158,7 +160,7 @@ Then the process restores the member: everything left by a step in flight is dis
 
 What is exact on resume is the state, the seeds, the problems and every committed file. A step done again is a fresh draw under the same seeds: vLLM reproduces draws only approximately, and a program near the time limit can be late in one run and not the next. Nothing of an unfinished step is kept, whatever it contained.
 
-Running out of GPU memory stops the member with an error and a report of what holds the card; nothing retries. An error inside vLLM, a sandbox run that stays undecided and a step of the stream that is not built end the process too; a step's own faults are handled inside it (Failure, above). A member's process limits its torch CPU threads to 4.
+The member owns its card, so running out of GPU memory there is a defect: it stops the member with an error and a report of what holds the card, and nothing retries. An error inside vLLM, a sandbox run that stays undecided and a step of the stream that is not built end the process too; a step's own faults are handled inside it (Failure, above). A member's process limits its torch CPU threads to 4.
 
 ## Evaluation
 
@@ -221,7 +223,6 @@ Every place the engine writes or reads is a root that an environment variable gi
 | `EVOTASTE_RESULTS` | reports and the comparison's stages | `results/` |
 | `EVOTASTE_LOGS` | one directory of logs per run | `logs/` |
 | `EVOTASTE_MODELS` | one directory per model, named as `configs/models.yaml` names it | `/Data/public` |
-| `EVOTASTE_HANDOFF` | adapters handed to the server | `/dev/shm/evotaste` |
 
 ```
 runs/<name>/
@@ -372,10 +373,10 @@ Nothing in the worker or the server had to change for seventeen members. The one
 - The second try of a step draws its attempts with the same seeds, which vLLM reproduces only approximately: a consistency failure at the margin of the limits may pass the second time. That is its purpose, and it means the limits, not the retry, decide what a fault is.
 - The blind evaluation's guard checks the manifest against HEAD of the repository it runs in. It cannot know whether that commit is pushed or who made it, and it writes its ledger row for every invocation, also one whose server then fails to start.
 - Two shards of the blind evaluation started together both build the blind problems (the same bytes, twice the CPU); start the others when the first has written them.
-- The consistency check cannot tell two consecutive versions of an adapter apart; stale weights are excluded by the version naming, not by the check.
+- The consistency check cannot tell two consecutive versions of an adapter apart; stale weights are excluded by a server that lives one phase and loads only the committed checkpoint, not by the check.
 - Sampling is seeded, but vLLM's numerics depend on batch composition, so a resumed step or a rerun reproduces samples only approximately.
 - Shared-prefix rows are padded to the longest row of their micro-batch.
-- A worker with more members than `server.max_loras` still works, but generation for the extra adapters queues; an evaluation of many adapters loads them all in one server, which serves `max_loras` of them at a time.
+- An evaluation of many adapters loads them all in one server, which serves `server.max_loras` of them at a time.
 - The scoring version is bumped by hand. A change of scoring code that forgets it is caught only by the revision recorded next to every record.
 - Building the training stream costs 12 CPU-seconds per problem on average (the references are long searches): the long run's 3,600 problems are 12 CPU-hours. A longer stream can be built in blocks for that reason, and a run that outpaces its builder stops.
 - Commands use paths relative to the repository root and must be started there.

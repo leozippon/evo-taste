@@ -39,9 +39,9 @@ def uninterrupted(tmp_path_factory, base_model):
         writes = []
         real_mine = Member.mine
         mp.setattr(Member, "mine", lambda self: writes.append(self.id) or real_mine(self))
-        run = engine_fakes.advance(engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS), base_model, tmp_path / "shm",
+        run = engine_fakes.advance(engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS), base_model,
                                    ["a", "b"])
-        return engine_fakes.outcome(run.dir), run.sampler.calls, writes.count("a")
+        return engine_fakes.outcome(run.dir), run.stand_in.calls, writes.count("a")
 
 
 def _records(gz: bytes) -> list:
@@ -72,8 +72,7 @@ def test_a_run_leaves_what_its_config_says(uninterrupted):
 
 
 def test_kept_adapters_are_bf16_and_serve_as_the_checkpoint_does(tmp_path, base_model):
-    run = engine_fakes.advance(engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS[:1], steps=2), base_model,
-                               tmp_path / "shm", ["a"])
+    run = engine_fakes.advance(engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS[:1], steps=2), base_model, ["a"])
     d = run.dir / "members" / "a"
     kept, exact = load_file(d / "adapters/step_000002/adapter_model.safetensors"), load_file(
         d / "checkpoints/step_000002/adapter_model.safetensors")
@@ -85,8 +84,8 @@ def test_a_member_killed_at_any_generation_resumes_to_the_same_end(uninterrupted
     for fail_at in range(1, 7 * TURNS + 1):
         run_dir = engine_fakes.stub_run_dir(tmp_path / str(fail_at), "r", MEMBERS)
         with pytest.raises(RuntimeError, match="killed"):
-            engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", ["a"], fail_at)
-        engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a"])
+            engine_fakes.advance(run_dir, base_model, ["a"], fail_at)
+        engine_fakes.advance(run_dir, base_model, ["a"])
         assert engine_fakes.outcome(run_dir) == {"a": uninterrupted[0]["a"]}, f"killed at generation {fail_at}"
 
 
@@ -103,9 +102,9 @@ def test_a_member_killed_before_any_write_resumes_to_the_same_end(uninterrupted,
             real_mine(self)
         monkeypatch.setattr(Member, "mine", mine)
         with pytest.raises(Killed):
-            engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", ["a"])
+            engine_fakes.advance(run_dir, base_model, ["a"])
         monkeypatch.setattr(Member, "mine", real_mine)
-        engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a"])
+        engine_fakes.advance(run_dir, base_model, ["a"])
         assert engine_fakes.outcome(run_dir) == {"a": uninterrupted[0]["a"]}, f"killed before write {kill_at}"
 
 
@@ -125,10 +124,10 @@ def test_a_member_killed_in_the_middle_of_a_write_resumes_to_the_same_end(uninte
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
     monkeypatch.setattr(*target, dies)
     with pytest.raises(Killed):
-        engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", ["a"])
+        engine_fakes.advance(run_dir, base_model, ["a"])
     monkeypatch.setattr(*target, real)
     assert any(p.name.startswith(".") for p in (run_dir / "members" / "a").rglob("*"))  # half-written
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a"])
+    engine_fakes.advance(run_dir, base_model, ["a"])
     assert engine_fakes.outcome(run_dir) == {"a": uninterrupted[0]["a"]}
     assert not any(p.name.startswith(".") for p in (run_dir / "members" / "a").rglob("*"))
 
@@ -137,26 +136,27 @@ def test_of_two_processes_on_one_member_exactly_one_goes_on(uninterrupted, tmp_p
     """A second process takes the member while the first generates a step: the first stops at its next write,
     writing nothing more, and the second, after its grace period, resumes from the last commit to the same end."""
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
-    first = engine_fakes.advance(run_dir, base_model, tmp_path / "shm0", [])
-    second = engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", [])
+    first = engine_fakes.advance(run_dir, base_model, [])
+    second = engine_fakes.advance(run_dir, base_model, [])
     held = Member(first, "a")
     held.take()
     held.restore()
-    newcomer, generate = Member(second, "a"), first.sampler.generate
+    newcomer, generate = Member(second, "a"), first.stand_in.generate
 
     def taken_meanwhile(requests):
-        if first.sampler.calls == 2 * TURNS:  # the first process plays step 1, its step 0 committed
+        if first.stand_in.calls == 2 * TURNS:  # the first process plays step 1, its step 0 committed
             newcomer.take()
         return generate(requests)
-    first.sampler.generate = taken_meanwhile
-    with pytest.raises(SystemExit, match="a was taken by another process") as stopped:
-        worker.advance(first, held)
+    first.stand_in.generate = taken_meanwhile
+    with pytest.raises(SystemExit, match="a was taken by another process") as stopped, engine_fakes.phases(first):
+        worker.advance(first, held, {})
     assert stopped.value.code not in (None, 0)  # an error: the member is neither done nor ended
     assert read_json(run_dir / "members" / "a" / "state.json")["step"] == 1  # nothing written after the takeover
     monkeypatch.setattr(member_module, "GRACE_S", 0.2)
     newcomer.restore()
     assert time.monotonic() - newcomer.taken >= 0.2  # it waited for the first process's last write
-    worker.advance(second, newcomer)
+    with engine_fakes.phases(second):
+        worker.advance(second, newcomer, {})
     assert engine_fakes.outcome(run_dir) == {"a": uninterrupted[0]["a"]}
 
 
@@ -165,15 +165,17 @@ def halfway(tmp_path, base_model):
     """Member a of a four-step run, stopped by a kill after committing step 2."""
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
     with pytest.raises(RuntimeError, match="killed"):
-        engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a"], fail_at=3 * TURNS + 1)  # the probe at 2
+        engine_fakes.advance(run_dir, base_model, ["a"], fail_at=3 * TURNS + 1)  # the probe at 2
     d = run_dir / "members" / "a"
     assert read_json(d / "state.json")["step"] == 2
 
-    def restore():
-        run = engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", [])
+    def restore():  # and load the weights, as a trainer phase does
+        run = engine_fakes.advance(run_dir, base_model, [])
         m = Member(run, "a")
         m.take()
         m.restore()
+        run.policy = make_policy(base_model)
+        m.load_weights()
         return m
     return d, restore
 

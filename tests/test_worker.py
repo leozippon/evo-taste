@@ -40,16 +40,15 @@ def workdir(tmp_path, monkeypatch, base_model):
     monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2))
     monkeypatch.setattr(problems, "build", lambda jobs, **how: (engine_fakes.stub_problem(j[0], j[1]) for j in jobs))
     monkeypatch.setattr(episode, "score_attempts", engine_fakes.stub_scores)
-    served = []
+    served = []  # the label of every server started, and "trainer" for every policy loaded, in order
 
     @contextlib.contextmanager
-    def serving(server, name, meanwhile=lambda: None):
-        served.append(name)
-        meanwhile()
-        yield engine_fakes.FakeSampler(make_policy(base_model), tmp_path / "shm")
+    def serving(label):
+        served.append(label)
+        yield engine_fakes.FakeSampler(make_policy(base_model))
     monkeypatch.setattr(worker, "serving", serving)
-    monkeypatch.setattr(worker, "run_server", lambda run, overrides, label: None)
-    monkeypatch.setattr(worker, "Policy", lambda *args, **kw: make_policy(base_model))
+    monkeypatch.setattr(worker, "run_server", lambda run, overrides, label: label)
+    monkeypatch.setattr(worker, "Policy", lambda *args, **kw: served.append("trainer") or make_policy(base_model))
     return tmp_path, served
 
 
@@ -69,13 +68,13 @@ def test_prepare_freezes_the_config_builds_the_problems_and_probes_the_base_mode
     base = read_jsonl_gz(run_dir / "base" / "probe.jsonl.gz")  # an episode of each fixed problem, turn by turn
     assert [(r["problem"], r["turn"]) for r in base] == [(p["id"], t) for p in problems.fixed(run_dir)
                                                          for t in range(TURNS + 1)] and base[0]["step"] is None
-    assert read_json(run_dir / "base" / "probe_summary.json")["episodes"] == 2 and served == ["r"]
+    assert read_json(run_dir / "base" / "probe_summary.json")["episodes"] == 2 and served == ["prepare"]
 
     # again: nothing is built or generated twice, and what the run was prepared with stays
     files = {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()}
     monkeypatch.setattr(problems, "build", lambda jobs, **how: pytest.fail("built again"))
     worker.prepare("r", {})
-    assert served == ["r"] and files == {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()}
+    assert served == ["prepare"] and files == {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()}
     (tmp_path / "configs" / "run" / "r.yaml").write_text(yaml.safe_dump({**CONFIG, "seed": 4}))
     with pytest.raises(SystemExit, match="exists with a different config"):
         worker.prepare("r", {})
@@ -139,7 +138,7 @@ def test_probes_use_a_recorded_choice_of_fixed_settings_and_evaluation_uses_them
     # the base model and every member play exactly these, at every probe step; the failure rule compares like
     assert [r["problem"] for r in episode.returned(read_jsonl_gz(run_dir / "base" / "probe.jsonl.gz"))] == chosen
     assert read_json(run_dir / "base" / "probe_summary.json")["episodes"] == 6
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+    engine_fakes.advance(run_dir, base_model, ["a", "b"])
     for m in ("a", "b"):
         for step in (0, 1, 2):
             probe = read_jsonl_gz(run_dir / "members" / m / "probes" / f"step_{step:06d}.jsonl.gz")
@@ -173,14 +172,14 @@ def test_the_stream_is_built_in_blocks_and_a_worker_stops_at_a_step_that_is_not_
     for m in ("a", "b"):
         with pytest.raises(RuntimeError, match="built to step 1 only; build it further with `python -m evotaste.worker "
                                                "stream`"):
-            engine_fakes.advance(run_dir, base_model, tmp_path / f"shm-{m}", [m])
+            engine_fakes.advance(run_dir, base_model, [m])
     # it stopped at the step it could not make, with the one before committed: nothing skipped, nothing waited for
     assert [read_json(run_dir / "members" / m / "state.json")["step"] for m in ("a", "b")] == [1, 1]
     with pytest.raises(SystemExit, match="the run has 2 steps; 3 asked for"):
         worker.build_stream(engine_fakes.FakeRun(run_dir), 3, 2)
     worker.build_stream(engine_fakes.FakeRun(run_dir), None, 2)  # `worker stream`: the rest, beside a run or not
     assert problems.built(run_dir) == 2
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a", "b"])
+    engine_fakes.advance(run_dir, base_model, ["a", "b"])
     assert [read_json(run_dir / "members" / m / "state.json")["status"] for m in ("a", "b")] == ["done", "done"]
 
 
@@ -237,8 +236,11 @@ def test_a_member_runs_in_a_process_of_its_own_and_says_when_a_step_is_committed
     worker.main(["run", "r", "--member", "a"])
     assert capsys.readouterr().out == "member a committed step 1 of 2\nmember a committed step 2 of 2\n"
     assert read_json(run_dir / "members" / "a" / "state.json")["status"] == "done"
+    # a step is a server phase (the due probe and the step's episodes) and then a trainer phase; the last probe a
+    # server phase of its own
+    assert served == ["prepare", "a", "trainer", "a", "trainer", "a"]
     worker.main(["run", "r", "--member", "a"])  # done: no server, nothing printed
-    assert served == ["r", "r"] and capsys.readouterr().out == ""
+    assert served == ["prepare", "a", "trainer", "a", "trainer", "a"] and capsys.readouterr().out == ""
     worker.main(["files", "r", "--member", "a"])
     files = json.loads(capsys.readouterr().out)
     assert files == {"resume": ["members/a/state.json", "members/a/writer", "members/a/history.jsonl",
@@ -264,14 +266,14 @@ def test_a_step_trains_one_row_per_turn_on_the_ids_sent_and_check_measures_it_un
     worker.prepare("r", {})
     run_dir = tmp_path / "runs" / "r"
     run = engine_fakes.FakeRun(run_dir)
-    run.policy, run.sampler = make_policy(base_model), engine_fakes.FakeSampler(make_policy(base_model), tmp_path / "s")
-    sent, generate = {}, run.sampler.generate
+    run.base_model, run.stand_in = base_model, engine_fakes.FakeSampler(make_policy(base_model))
+    sent, generate = {}, run.stand_in.generate
 
     def remembered(requests):
         out = generate(requests)
         sent.update({r.seed: (r, g[0]) for r, g in zip(requests, out)})
         return out
-    run.sampler.generate = remembered
+    run.stand_in.generate = remembered
     trained, update = [], Policy.update
     monkeypatch.setattr(Policy, "update", lambda self, member, seqs, lr: trained.append(seqs) or update(
         self, member, seqs, lr))
@@ -332,7 +334,9 @@ def test_an_adoption_killed_between_its_two_files_is_completed_not_recorded_twic
 
 def base_probe(run):
     """What `prepare` records of the base model, with the run's stand-in sampler."""
+    run.sampler = run.stand_in
     records = [{"step": None, **r} for r in member_module.probe(run, engine_fakes.MODEL, "base")]
+    run.sampler = None
     worker.write_jsonl_gz(run.dir / "base" / "probe.jsonl.gz", records)
     worker.write_json(run.dir / "base" / "probe_summary.json", {"time": "t", **episode.summary(records)})
 
@@ -340,7 +344,7 @@ def base_probe(run):
 @pytest.fixture(scope="module")
 def trained_run(tmp_path_factory, base_model):
     tmp_path = tmp_path_factory.mktemp("real")
-    run = engine_fakes.program_run(engine_fakes.real_run_dir(tmp_path), base_model, tmp_path / "shm")
+    run = engine_fakes.program_run(engine_fakes.real_run_dir(tmp_path), base_model)
     base_probe(run)
     engine_fakes.run_members(run, ["a", "b"])
     return run.dir

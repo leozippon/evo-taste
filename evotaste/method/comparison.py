@@ -276,7 +276,7 @@ def run_judge(cfg: dict, shard: str, overrides: dict) -> None:
     log.info("%s judge shard %s: %d pairs, %d chunks to do here, revision %s", out, shard, len(pairs), len(todo),
              revision(cfg["run"]))
     if todo:
-        with serving(judge.server(j, paths.logs() / cfg["run"], overrides), "judge") as sampler:
+        with serving(judge.server(j, paths.logs() / cfg["run"], overrides)) as sampler:
             def generate(c: int):
                 idx = stages.jobs_of(out / "judge", c)
                 return judge.ask(sampler, j, model, [pairs[i] for i in idx], [built[i][0] for i in idx])

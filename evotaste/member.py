@@ -202,8 +202,8 @@ class Member:
         self.token = token or uuid.uuid4().hex  # this process's hold on the member
         self.taken: float | None = None  # when it took the member (time.monotonic)
         self.state = State(member_id, self.spec.seed, course(run.cfg, self.spec))
-        self.weights: MemberWeights | None = None
-        self.version: str | None = None  # adapter version currently served for this member
+        self.weights: MemberWeights | None = None  # the trainer phase's
+        self.version: str | None = None  # what serves the member in the server phase: an adapter's name, or the model
         self.fault: str | None = None  # why the current step could not be made at its first try, if so
 
     def __repr__(self):
@@ -245,9 +245,9 @@ class Member:
     def restore(self) -> None:
         """Bring the member back to its last committed step, after the grace period that lets a process that held it
         before finish the write it was in. Whatever a step in flight left (records, a checkpoint, a kept adapter, a
-        probe, files in the making) is discarded, and the checkpoint is loaded only if it has the hashes the state
-        names. Refused: an unreadable state, a state of another seed or course, a committed step without its history
-        line, a checkpoint that is missing or differs."""
+        probe, files in the making) is discarded. Refused: an unreadable state, a state of another seed or course, a
+        committed step without its history line, a checkpoint that is missing or differs from what the state names
+        (verified now, and again whenever a trainer phase loads it)."""
         wait = GRACE_S - (time.monotonic() - self.taken)
         if wait > 0:
             log.info("%s taken; waiting %.0f s before touching its files", self.id, wait)
@@ -271,17 +271,34 @@ class Member:
         if self.state.checkpoint is None:
             if s != 0:
                 raise SystemExit(f"{self.dir}: step {s} is committed without a checkpoint")
-            self.weights = self.run.policy.new_member(self.state.seed)  # B = 0: the base model
             return
-        ckpt, expected = self.checkpoint_dir(s), self.state.checkpoint
+        log.info("%s resumed at step %d from %s", self.id, s, self.verified_checkpoint())
+
+    def verified_checkpoint(self) -> Path:
+        """The committed step's checkpoint, refused unless it has the hashes state.json names."""
+        ckpt, expected = self.checkpoint_dir(self.state.step), self.state.checkpoint
         optimizer = ckpt / "optimizer.pt"
         found = {"adapter_sha256": adapter_sha256(ckpt) if (ckpt / "adapter_model.safetensors").exists() else None,
                  "optimizer_sha256": sha256_file(optimizer) if optimizer.exists() else None}
         if found != expected:
             raise SystemExit(f"{ckpt} is not the checkpoint state.json commits: it has {found}, the state names "
                              f"{expected}")
-        self.weights = MemberWeights(self.run.policy.load_adapter(ckpt), load_optimizer(optimizer))
-        log.info("%s resumed at step %d from %s", self.id, s, ckpt)
+        return ckpt
+
+    def serve(self) -> None:
+        """Serve the committed weights for a server phase, loaded once: the committed checkpoint as an adapter, or at
+        step 0 the base model itself, which is what a member with B = 0 is."""
+        self.version = (self.run.cfg.model if self.state.checkpoint is None else
+                        self.run.sampler.load_existing(self.id, self.checkpoint_dir(self.state.step)))
+
+    def load_weights(self) -> None:
+        """The committed weights, for a trainer phase's policy: drawn from the seed at step 0 (B = 0, the base model),
+        else the verified checkpoint, fp32 with the optimizer state."""
+        if self.state.checkpoint is None:
+            self.weights = self.run.policy.new_member(self.state.seed)
+            return
+        ckpt = self.verified_checkpoint()
+        self.weights = MemberWeights(self.run.policy.load_adapter(ckpt), load_optimizer(ckpt / "optimizer.pt"))
 
     def discard_leftovers(self) -> None:
         """Remove what is not committed: the records of the committed step and later (a probe's only if the state
@@ -301,17 +318,6 @@ class Member:
             path.unlink()
         self.mine()
         filter_jsonl(self.dir / "history.jsonl", lambda r: r["step"] < s)
-
-    def publish(self) -> dict:
-        """Hand the current weights to the sampler as a new adapter version (bf16, as vLLM serves them); returns the
-        seconds spent saving, loading, unloading the previous version and removing its directory."""
-        self.version, parts = self.run.sampler.publish(
-            self.id, lambda path: self.run.policy.save_adapter(self.weights, path, torch.bfloat16))
-        return parts
-
-    def retire(self) -> None:
-        self.run.sampler.retire(self.id)
-        self.version = None
 
     # -- a step --------------------------------------------------------------------------------------------------
     def step_problems(self) -> list[dict]:
@@ -333,8 +339,7 @@ class Member:
     def update(self, batch: list[dict], played: list, play_s: float) -> None:
         """One update on the step's episodes (play_step). Every answered turn is a row: the conversation before it, as
         sent to the server, and the answer's token ids, weighted by the turn's credit (episode.credit) relative to the
-        member's other episodes of the same problem at the same turn (trainer.advantages). Then commit the step and
-        publish the new weights."""
+        member's other episodes of the same problem at the same turn (trainer.advantages). Then commit the step."""
         t, n, turns = self.state.step, self.training.episodes, self.run.cfg.episode.turns
         credits = [episode.credit(records) for records, _ in played]
         weights = [[None] * (turns + 1) for _ in played]  # by episode (problem-major) and turn
@@ -365,17 +370,15 @@ class Member:
             "problems": len(batch), **stats, "check": check,
             "timing": {"play_s": round(play_s, 3), "check_s": round(check_s, 3), "update_s": stats["update_s"]}})
         self.fault = None
-        self.publish()
 
     def step_failed(self, error: Exception) -> None:
         """The step's update could not be made (one of FAULTS; the member is as it was before it). The first time, the
-        adapter is published afresh, which rules out a serving fault, and the step will be tried again on freshly
-        played episodes; a second failure in a row is the member's own: it has failed."""
+        step will be tried again on episodes played afresh by a new server, which loads the adapter anew and so rules
+        out a serving fault; a second failure in a row is the member's own: it has failed."""
         if self.fault is None:
             self.fault = f"{type(error).__name__}: {error}"
             log.warning("%s step %d could not be made (%s); it will be tried once more", self.id, self.state.step,
                         self.fault)
-            self.publish()
         else:
             self.fail(f"step {self.state.step} could not be made twice: {type(error).__name__}: {error}")
 
