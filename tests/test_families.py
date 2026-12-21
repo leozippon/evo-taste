@@ -611,6 +611,19 @@ def test_pairwise_coverage_validity():
     ])
 
 
+def test_low_autocorrelation_validity():
+    inst = {"n": 4, "weights": [3, 2, 1]}
+    value = family("low-autocorrelation").value
+    assert value(inst, [1, 1, 1, 1]) == 36 and value(inst, [1, -1, 1, -1]) == 36 and value(inst, [1, 1, -1, 1]) == 4
+    assert value(inst, [1, -1, 1, 1]) == 4 and value(inst, [-1, -1, 1, -1]) == 4 and value(inst, [1, -1, -1, -1]) == 4
+    assert value(inst, [1, 1, -1, -1]) == 12 and value(inst, core.plain(np.array([1, 1, -1, 1]))) == 4
+    _invalid("low-autocorrelation", inst, COMMON + [
+        [1, 0, 1, 1], [1, 1, 1], [1, 1, 1, 1, 1], [], [1, 1, 1, 2], [1, 1, 1, -2],
+        [1, 1, 1, 1.0], [1, 1, 1, -1.0], [1, 1, 1, True], [1, 1, 1, NAN], [1, 1, 1, "1"], [1, 1, 1, None],
+        [[1, 1, 1, 1]], [1, 1, 1, [1]], [0, 0, 1, 0],  # nested, bits for signs
+    ])
+
+
 # the cheapest fixed setting of the families whose first one is costly
 CHEAPEST = {"independent-set": "gnp-n300-d8", "max-sat": "n150-m450-k2", "quadratic-assignment": "uniform-n20",
             "linear-ordering": "hidden-n60-l59", "cvrp": "n50-centre-uniform-r7", "strip-packing": "w100-n40",
@@ -664,6 +677,9 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert not same("maximum-parsimony", [[0, 1], [2, [3, 4]]], [[0, 2], [1, [3, 4]]])
     assert same("pairwise-coverage", [[1, 0], [0, 2]], [[0, 2], [1, 0]])  # the order of the rows
     assert not same("pairwise-coverage", [[1, 0], [0, 2]], [[0, 0], [1, 2]])
+    for other in ([1, -1, 1, 1], [-1, -1, 1, -1], [1, -1, -1, -1]):  # turned around, negated, every other negated
+        assert same("low-autocorrelation", [1, 1, -1, 1], other)
+    assert not same("low-autocorrelation", [1, 1, -1, 1], [1, 1, -1, -1])
     # the phase instrument also compares the answers a program holds on its way, the empty one included
     assert all(family(n).canonical([]) == [] for n in NAMES if family(n).canonical is not None)
     # everywhere else an answer is its own solution: agents, facilities, positions and orders are not interchangeable
@@ -939,6 +955,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "communication-tree": "n100-uniform-w100", "sequence-alignment": "k12-l120-c03-i02",
     "lattice-folding": "n80-h40", "graph-drawing": "n50-m130", "maximum-parsimony": "n80-l200-c45",
     "target-set-selection": "n160-attach-d6-c100", "pairwise-coverage": "k20-l2-4-s12",
+    "low-autocorrelation": "n48-w10",
 }
 
 
@@ -1111,6 +1128,16 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "a level as a float": "[[float(answer[0][0])] + answer[0][1:]] + answer[1:]",
         "a level as a bool": "[[answer[0][0] == 1] + answer[0][1:]] + answer[1:]",
         "the rows flattened": "[x for row in answer for x in row]",
+    },
+    "low-autocorrelation": {
+        "a sign too many": "answer + [1]",
+        "a sign too few": "answer[1:]",
+        "a zero": "[0] + answer[1:]",
+        "a two": "[2 * answer[0]] + answer[1:]",
+        "a sign as a float": "[float(answer[0])] + answer[1:]",
+        "a sign as a bool": "[answer[0] == 1] + answer[1:]",
+        "the signs as bits": "[(x + 1) // 2 for x in answer]",
+        "the signs nested": "[answer]",
     },
 }
 
