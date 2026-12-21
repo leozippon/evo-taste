@@ -1,0 +1,110 @@
+# Zenith notes
+
+Internal notes on running EvoTaste on the Zenith GPU platform as low-priority batch jobs: what the platform gives, how the code, the environment and the weights get there, how programs are sandboxed without namespaces, and the procedure. Everything goes through `compute zenith ...` on the Compute side, and the platform wrapper's own rules (`~/compute/zgca-zenith/README.md`) are binding. The facts were verified on 21 December 2026 against API 4.25.0.
+
+## The platform
+
+| | Development machine | Job |
+|---|---|---|
+| GPU | A100-SXM4 80 GB, driver 535.129.03 (CUDA 12.2) | the same offerings, 1, 2 or 4 cards |
+| Image | `pytorch:2.9.1-cu13.0.3-py3.12-ubuntu24.04` (preset) | the same image |
+| Host | 112 CPUs (Xeon Platinum 8362), 227 GB RAM, kernel 5.4 | not yet observed |
+| User | root, no namespaces, no CAP_SYS_ADMIN | not yet observed |
+| Storage | `/personal_fast_storage` (ours), `/public_fast_storage`, `/public-dataset` (read-only) | not yet observed |
+| Cost | one card-hour per hour from the weekly 168 | low priority: free |
+
+`/` is a 20 GB overlay and `/dev/shm` a 159 GB tmpfs, and neither survives the container. `/personal_fast_storage` has a hard 100 GiB quota shared with the account's other projects. Writing beyond it fails with errno 122, and `df` does not show it. Everything of this project lives under `/personal_fast_storage/evo-taste/`, and nothing is ever written to `/public_fast_storage`.
+
+A CUDA 13 build of torch sees the GPU only with the image's forward-compatibility libraries first: `LD_LIBRARY_PATH=/usr/local/cuda-13.0/compat`. The machine reaches the PyPI mirrors of Aliyun, Tencent, Huawei Cloud, SJTU and BFSU, the platform's own mirror (`mirrors.ivolces.com`, which lacks most of `uv.lock`'s recent releases), `modelscope.cn`, `hf-mirror.com` and npmmirror. It does not reach pypi.org, files.pythonhosted.org, GitHub or download.pytorch.org. SSH sessions to the machine drop now and then, more often while it downloads, so long work runs in tmux there.
+
+## Layout on personal storage
+
+| Path | What | Made by |
+|---|---|---|
+| `code/` | a commit's tracked files and `REVISION` (its full hash) | `scripts/zenith/zenith.py deploy` |
+| `tools/uv/` | uv 0.13.7 | `scripts/zenith/setup_env.sh` |
+| `python/` | uv-managed CPython 3.12.16 | `setup_env.sh` |
+| `venv/` | the environment of `uv.lock` | `setup_env.sh` |
+| `jobs/<time>-<host>/` | a job's standard output and error and exit status | `scripts/zenith/job.sh` |
+
+On 21 December the project held 9.4 GiB (10,054,860,177 bytes): the environment 9.23 GiB, the interpreter 0.10 GiB, uv 0.04 GiB and the code 2 MB. Most of the environment is the lock's CUDA stack: the NVIDIA libraries 3.5 GiB, torch 1.1 GiB, Triton 0.9 GiB, FlashInfer 0.6 GiB, vLLM 0.5 GiB and CUTLASS DSL 0.5 GiB. Its compiled bytecode is 0.53 GiB. Removing it would save that much, but every new container would then compile the code again at each import. The account's other projects used 76,454,729,216 bytes (71.2 GiB) at 14:05 UTC that day. That leaves 19.4 GiB of the 100 GiB quota if their use has not changed since.
+
+That budget holds no 27B weights (28.8 GiB, see Weights). One member's resumable state is 2.8 GB (adapter 0.93, optimizer 1.87), so about five members' states (13 GiB) plus run outputs and logs is the practical limit.
+
+## Environment
+
+`scripts/zenith/setup_env.sh`, run on the machine from the deployed code, installs uv with pip, the interpreter with `uv python install` from npmmirror's copy of python-build-standalone, and then the lock's packages: `uv export --frozen` writes the lock as hashed requirements and `uv pip sync --require-hashes` installs exactly those files from the Aliyun mirror. `uv sync --frozen` cannot be used, because it fetches every wheel from the URL recorded in the lock, on files.pythonhosted.org. The project itself is not installed, and its code is imported from `code/`. The uv cache lives in `/dev/shm` and is removed afterwards, so personal storage holds no cache.
+
+`scripts/zenith/env.sh` is sourced before every command. It sets the CUDA 13 compatibility path and `CUDA_HOME`, keeps compiled kernels and other caches in `/dev/shm`, sets the offline and hash-seed variables of `scripts/env.sh`, `EVOTASTE_SANDBOX=chroot` and the import path of `code/`, and activates the environment.
+
+## Sandbox without namespaces
+
+bwrap cannot run here: every `unshare` fails, there is no CAP_SYS_ADMIN and no Landlock (kernel 5.4). The process is root with CAP_SYS_CHROOT, CAP_SETUID, CAP_SETGID and CAP_MKNOD, and seccomp filters can be stacked. `EVOTASTE_SANDBOX=chroot` selects a second way to make sandboxes (`evotaste/sandbox/chroot.py`). It is never a fallback, and a process that selects it without being root stops at its first sandbox.
+
+A sandbox is a slot: its own uid and gid (1500000 + slot, owning nothing outside the slot's `/tmp`) and its own root tree, held through a lock file while the sandbox lives, up to 64 on a machine. The trees are hard-linked copies of one template on the container's root file system (`/var/lib/evotaste-sandbox`), built on first use: the interpreter's directory, the venv's links and `pyvenv.cfg`, NumPy and SciPy with their compiled modules and bundled libraries, the system libraries ldd finds for them, the device nodes null, zero, full, random and urandom, and `/tmp` owned by the slot's uid, the only writable place. There is no `/proc`, `/etc`, `/sys`, repository, personal or public storage inside.
+
+The supervisor runs as root outside the tree, a child subreaper, under `setpriv --pdeathsig KILL`. Each job's process chroots into the slot, drops to the slot's uid and gid with no supplementary groups, dies with the supervisor, sets no_new_privs and installs a seccomp filter before its interpreter starts. The filter refuses the bwrap filter's calls (kernel keys, x32) and also `socket` (no network namespace of its own), every System V IPC call and `mq_open` (no IPC namespace of its own) and every i386 call. After the job every process of the uid is killed and reaped, then `/tmp` is emptied without following links. The supervisor writes job files only into an empty `/tmp` of a uid without processes, and refuses links. When the host kills a supervisor it kills the uid's processes too, and a slot taken over from a process that died is cleared before its first job.
+
+Limits, timeouts and answers are those of the bwrap sandbox, and `harness.SCORING` stays 4. The job bootstrap is the same, and so are the CPU, address-space, file-size and wall-clock limits and the blocked clocks. A job gets the same 31 tasks of its own (bwrap counts the supervisor among the 32). A program could notice these differences:
+
+- There is no `/proc` (bwrap mounts its own).
+- No binaries of `/usr` and no packages besides NumPy and SciPy are on disk. The harness refuses those imports either way.
+- `socket` and System V IPC are refused rather than confined.
+- The total size of `/tmp` has no cap. bwrap's tmpfs holds 64 MiB. Here only the 8 MiB limit per file and the time limits bound what a job can write before `/tmp` is emptied, on the container's 20 GB root file system.
+
+Verified on the machine as root on 21 December. The chroot tests (`tests/test_sandbox_chroot.py`, eleven) pass. They cover what a program sees, writes refused outside its `/tmp` (personal and public storage included), links planted in `/tmp`, no network or shared IPC, the limits and blocked clocks, killing a hanging program with everything it started, a slot taken over from a dead process, no signal or trace of the supervisor or the host, and concurrent slots. Locally as a user, the two negative tests (chroot selected without root, an unknown way) and the unchanged bwrap tests pass. The platform's own seccomp filter kills an x32 call (SIGSYS) before ours can refuse it.
+
+The four reference programs of 159 development-seed problems (one draw of every family) got the same statuses under chroot on the machine as under bwrap locally. Rewards differ in the last bits on 4 of 636 attempts and instance values on 16, all blackbox. The same programs run without any sandbox on the machine give exactly the chroot values, so the cause is the CPU (Xeon there, EPYC here), not the sandbox.
+
+## Weights
+
+Our 27B is Hugging Face `Qwen/Qwen3.8-27B-FP8` at revision `017b9c7a`, as its local download records. The published `/public-dataset/Models/Qwen/Qwen3.5-27B-FP8` is another model (Qwen3.5, eleven shards and a different configuration). No weight file is in common, and of its thirteen other files only the vocabulary, the merges and two preprocessor configurations are ours. `/public-dataset` holds no Qwen3.8-27B.
+
+ModelScope publishes `Qwen/Qwen3.8-27B-FP8` without credentials, with a SHA-256 per file. Its 76 weight, configuration and tokenizer files have the same hashes as ours. It differs in `chat_template.jinja`, `tokenizer_config.json`, `README.md`, `LICENSE` and `.gitattributes`, and adds `configuration.json`. Its chat template wraps assistant turns in `{% generation %}` markers, and its tokenizer configuration carries a `response_template` instead of an embedded chat template. A copy on the platform therefore takes the weights from ModelScope and those five files from ours, and is checked against the SHA-256 of our copy. The machine fetched it with eight parallel connections in about an hour (3,622 s, while the environment was downloading too), and ten of the 82 files had to be fetched again after connection resets. `hf-mirror.com` gives about 110 KB/s. The copy (28.8 GiB) lives in `/dev/shm` and does not survive the container, because it does not fit on personal storage beside the environment (see the budget above).
+
+## Jobs
+
+`scripts/zenith/zenith.py` drives jobs from the Compute side. Its `body()` is the one definition of a job's request: a name starting `evotaste-`, the entrypoint `bash <home>/code/scripts/zenith/job.sh COMMAND...`, zone 5, the preset image, `execution_class: low_priority`, one replica and the published datasets disk (`/public-dataset`, read-only). Storage fields are left out: personal storage is mounted by default, and the explicit mount flags are refused for API tokens. No `project_id` is sent, so the job is personal and free.
+
+```
+python3 scripts/zenith/zenith.py submit NAME [--gpus 1|2] -- COMMAND...
+python3 scripts/zenith/zenith.py show ID | logs ID | wait ID | cancel ID
+```
+
+`submit` refuses while another `evotaste-` job has not ended. It runs the platform's pre-check, which reserves nothing, and submits only when the answer is `allowed`. It prints the fresh idempotency key it uses, so an uncertain submission can be retried with the same key and never with a new one. It then prints the job's ID, which is the ID of its creation operation. A low-priority submission first waits in the platform's own queue, where it is not yet a job. There `show` prints the operation's `submission_state` and `queue_reason`, and `wait` follows the operation until the job exists before handing over to `compute wait zenith`. `logs` prints the platform's last 1,000 lines. `job.sh` keeps a job's whole standard output, error and exit status in `<home>/jobs/<time>-<host>/`. `cancel` asks the platform to stop the job, which keeps its logs and storage.
+
+The first smoke job (one A100) was submitted at 16:17 UTC on 21 December and was still in the platform's queue at 16:52. The queue reasons alternated between "the queue serves standard jobs and reserved capacity first", "the fair share of low-priority jobs in this zone is 0 cards and no idle capacity can be borrowed" and "the current share is 3 cards, waiting for a reclaimable whole job or idle capacity". The job column of the table above is filled in from that job once it runs.
+
+The interface does not say what happens to a low-priority job that is stopped for capacity (API 4.25.0, `openapi.json`, read without testing). The description of `createTrainingJob` says only that the low-priority class "follow[s] the console on Volcengine" (zone 5's provider), and that no native `queue_id`, `priority`, `preemptible`, `flavor_id` or storage overrides are accepted. `CreateTrainingJobRequest` has no restart or retry field, and `max_runtime_seconds` was removed. `TrainingJob.status` is a free string ("last observed unified status") beside the provider's `raw_state` and `state_message`, with no list of values. The wrapper's `compute wait` (`~/compute/lib/wait.py`) counts `stopped`, `preempted`, `killed` and `terminated` as failed ends, and `recovering` and `restarting` as still active. So a job cannot be given a restart policy, and a stopped job must be taken as ended. Whatever it did not save to personal storage is lost, and it is submitted again to resume.
+
+## GPU check
+
+`scripts/zenith/gpu_check.py` measured the existing engine on the machine's one A100 on 21 December. It used our weights in `/dev/shm` with the `Qwen3.8-27B-FP8` profile and the CUDA 13 compatibility path, with nothing else on the card.
+
+The vLLM server, as the profile sets it up (8 GiB KV cache, about 108,700 tokens), needs 39.6 GiB of the card. Its first start in a fresh container took about 5 minutes, about 3 of them compiling. Later starts took 95 to 226 s, using the compilation cache in `/dev/shm`. Reading the weights from `/dev/shm` took 11 to 13 s of that. A 36 GiB KV cache (490,000 tokens) brings the server to 67.6 GiB. Each server answered 96 conversations of one 74-token prompt with up to 6,144 tokens each:
+
+| KV cache | Answer tokens | Reached 6,144 | Seconds | Tokens per second |
+|---|---|---|---|---|
+| 8 GiB | 562,775 | 67 of 96 | 695 | 810 |
+| 36 GiB | 557,881 | 74 of 96 | 419 | 1,331 |
+
+The trainer, with the profile's FP8 loader and LoRA, loaded in 23 to 37 s and then held 28.3 GiB (33.9 GB on the card). It made one update on one row at a time. The table gives the time once the kernels were compiled. In a fresh container, the first update of each new length took longer while Triton compiled them (the first 4,096-token row took 135 s, and the first rows of the other lengths took 34 to 57 s).
+
+| Row tokens | Update seconds | Peak allocated GiB | Card MiB at peak |
+|---|---|---|---|
+| 4,096 | 8.0 | 36.5 | 39,461 |
+| 10,240 | 13.4 | 41.9 | 45,071 |
+| 16,384 | 21.8 | 47.2 | 51,095 |
+| 24,576 | 32.9 | 58.4 | 61,855 |
+| 28,672 | 36.7 | 63.1 | 67,735 |
+
+The trainer takes 28,672-token rows on a card of its own, with about 14 GiB to spare. The transformers library reports that it runs the gated-delta layers' causal convolution in its slower PyTorch reference code, because `causal_conv1d` is not in the lock.
+
+The server and the trainer cannot share one 80 GB card. With the server at the profile's settings (39.6 GiB) and the trainer loaded (about 39 GiB), the card is full, and every update ran out of memory, the 4,096-token row included. One card per member therefore needs the server to give its memory back while the trainer works, for example by stopping (a later start takes 95 s or more). Two cards per member keep the server and trainer each on their own card, with room for a larger KV cache.
+
+## Procedure
+
+1. Commit, then deploy from the Compute side with the machine running: `ZGCA_INSTANCE=<machine> python3 scripts/zenith/zenith.py deploy [COMMIT]`. It copies the commit's tracked files (`git archive`, never the working tree, `.env`, `runs/` or `.venv`) and its hash in `REVISION` to `<home>/code`. Personal storage is reachable only through a machine: the platform's object-storage routes serve buckets, not these files.
+2. When `uv.lock` changes, on the machine in tmux: `bash <home>/code/scripts/zenith/setup_env.sh` (about 15 minutes from the Aliyun mirror).
+3. On the machine, `source <home>/code/scripts/zenith/env.sh` before any command, and run long work in tmux.
+4. Submit a job with `zenith.py submit NAME -- COMMAND...` (for example `bash scripts/zenith/smoke.sh`), follow it with `wait`, `logs` and `show`, and read its output in `<home>/jobs/`. One job at a time. Cancel any job that hangs.
