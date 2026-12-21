@@ -3,7 +3,8 @@
 A problem is a dict: `id`, `family`, `setting` (the name of one of the family's fixed settings, None for a drawn one),
 `params`, `question` (the statement and the answer instruction, what the model is asked), `instances` (INSTANCES
 hidden instances, each with the `seed` its program is called with), `anchors` ([t, r] per instance: the trivial
-program's value and the reference value of the score) and the limits of a run of a program (`time_limit_s`,
+program's value and the reference value of the score), `practice` (PRACTICE practice instances of the same setting
+with their anchors, what an episode's feedback reports on) and the limits of a run of a program (`time_limit_s`,
 `memory_mb`). Everything in it is a pure function of seeds and of the family's code.
 
   fixed set   every fixed setting (FAMILY.settings) of every registered training and selection family, with
@@ -47,6 +48,7 @@ DIR = "problems"  # under the run directory
 # What every problem states and is scored under: the families' settings, score resolutions and reference programs
 # were chosen for these.
 INSTANCES = 4  # hidden instances per problem; the first is also run a second time (determinism)
+PRACTICE = 2  # practice instances per problem: what an episode's feedback is about (evotaste.episode)
 TIME_LIMIT_S = 2  # CPU seconds per run of a program on an instance, Python's start included
 MEMORY_MB = 1024
 
@@ -57,25 +59,35 @@ def question(fam, params: dict) -> str:
             f"function `{fam.function}`.")
 
 
+def _instances(uid: str, fam, params: dict, n: int, tag: str, parts: tuple) -> tuple[list[dict], list[list[float]]]:
+    """n instances of a setting with their anchors: instance i is generated from stable_seed(tag + "-instance", *parts,
+    i) and its program called with stable_seed(tag + "-run", *parts, i)."""
+    instances, anchors = [], []
+    for i in range(n):
+        inst = fam.generate(params, stable_seed(f"{tag}-instance", *parts, i))
+        run_seed = stable_seed(f"{tag}-run", *parts, i)
+        t, r = trivial_value(fam, inst, run_seed), fam.reference(inst, run_seed)
+        if not gap(fam, t, r) > 0:
+            raise RuntimeError(f"{uid} {tag} instance {i}: the trivial value {t} is not worse than the reference {r}")
+        instances.append({"instance": inst, "seed": run_seed})
+        anchors.append([t, r])
+    return instances, anchors
+
+
 def build_problem(job: tuple) -> dict:
-    """One problem. job = (id, family, setting name or None, params, seed tag, seed parts): instance i is generated
-    from stable_seed(tag + "-instance", *parts, i) and its program called with stable_seed(tag + "-run", *parts, i)."""
+    """One problem. job = (id, family, setting name or None, params, seed tag, seed parts): its INSTANCES hidden
+    instances from seeds of (tag, *parts), and its PRACTICE practice instances, built alike from seeds of ("practice",
+    id) alone, so that they are none of the hidden ones and every episode of the problem sees the same ones."""
     from threadpoolctl import threadpool_limits
 
     uid, name, setting, params, tag, parts = job
     fam = family(name)  # refuses a blind family
-    instances, anchors = [], []
     with threadpool_limits(1):
-        for i in range(INSTANCES):
-            inst = fam.generate(params, stable_seed(f"{tag}-instance", *parts, i))
-            run_seed = stable_seed(f"{tag}-run", *parts, i)
-            t, r = trivial_value(fam, inst, run_seed), fam.reference(inst, run_seed)
-            if not gap(fam, t, r) > 0:
-                raise RuntimeError(f"{uid} instance {i}: the trivial value {t} is not worse than the reference {r}")
-            instances.append({"instance": inst, "seed": run_seed})
-            anchors.append([t, r])
+        instances, anchors = _instances(uid, fam, params, INSTANCES, tag, parts)
+        seen, known = _instances(uid, fam, params, PRACTICE, "practice", (uid,))
     return {"id": uid, "family": name, "setting": setting, "params": params, "question": question(fam, params),
-            "instances": instances, "anchors": anchors, "time_limit_s": TIME_LIMIT_S, "memory_mb": MEMORY_MB}
+            "instances": instances, "anchors": anchors, "practice": {"instances": seen, "anchors": known},
+            "time_limit_s": TIME_LIMIT_S, "memory_mb": MEMORY_MB}
 
 
 def build(jobs: list[tuple], seal=None, processes: int = WORKERS):

@@ -89,6 +89,16 @@ class Trainer:
 
 
 @dataclass(frozen=True)
+class Episode:
+    """What an episode is (evotaste.episode): `turns` answers of up to `max_tokens` tokens each, in a server context of
+    `context` tokens, under the system sentence `system`."""
+    turns: int
+    max_tokens: int
+    context: int
+    system: str
+
+
+@dataclass(frozen=True)
 class Length:
     """return = reward - slope * clip((tokens - free) / (max_tokens - free), 0, 1)"""
     free: int = 2048
