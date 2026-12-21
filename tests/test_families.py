@@ -437,6 +437,17 @@ def test_fixed_charge_transport_validity():
     ])
 
 
+def test_feedback_vertex_set_validity():
+    inst = {"n": 4, "arcs": [[0, 1], [1, 2], [2, 0], [1, 0], [2, 3]]}
+    value = family("feedback-vertex-set").value
+    assert value(inst, [0]) == 1 and value(inst, [1]) == 1 and value(inst, [3, 0]) == 2
+    assert value(inst, [0, 1, 2, 3]) == 4 and value(inst, core.plain(np.array([1]))) == 1
+    _invalid("feedback-vertex-set", inst, COMMON + [
+        [], [2], [3], [2, 3],  # the cycle 0 -> 1 -> 0 (or 0 -> 1 -> 2 -> 0) is left
+        [0, 0], [1, 1, 2], [4], [-1], [0, 4], [0.0], [True], [0, NAN], ["0"], [[0]],
+    ])
+
+
 def test_boolean_factorisation_validity():
     inst = {"matrix": [[1, 1, 0], [1, 1, 1], [0, 0, 1]], "rank": 2}
     value = family("boolean-factorisation").value
@@ -484,7 +495,8 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
         return family(name).canonical(a) == family(name).canonical(b)
     for name in ("bin-packing", "makespan", "max-cut", "graph-partition", "colouring"):  # the names of the labels
         assert same(name, [0, 0, 1, 2], [2, 2, 0, 1]) and not same(name, [0, 0, 1, 2], [0, 1, 1, 2])
-    for name in ("knapsack", "p-median", "set-cover", "steiner-tree", "independent-set"):  # the order of a set
+    for name in ("knapsack", "p-median", "set-cover", "steiner-tree", "independent-set",
+                 "feedback-vertex-set"):  # the order of a set
         assert same(name, [3, 1, 2], [1, 2, 3]) and not same(name, [3, 1, 2], [1, 2, 4])
     assert same("tsp", [2, 0, 1, 3], [0, 1, 3, 2]) and same("tsp", [0, 1, 3, 2], [0, 2, 3, 1])  # start and direction
     assert not same("tsp", [0, 2, 1, 3], [0, 1, 2, 3])
@@ -760,7 +772,7 @@ UNASSIGNED = sorted(open_tasks.UNASSIGNED)
 FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20", "common-supersequence": "n8-l60-a4",
     "layered-crossing": "l6-w20-30-d3", "circle-packing": "n55-r25-50", "fixed-charge-transport": "m10-n30-f50-150",
-    "boolean-factorisation": "r80-c60-k6-d20-n5",
+    "boolean-factorisation": "r80-c60-k6-d20-n5", "feedback-vertex-set": "n200-d3",
 }
 
 
@@ -828,6 +840,14 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "bits as booleans": "[[[bool(b) for b in row] for row in answer[0]], answer[1]]",
         "bits as floats": "[answer[0], [[float(b) for b in row] for row in answer[1]]]",
         "L and R swapped": "[answer[1], answer[0]]",
+    },
+    "feedback-vertex-set": {
+        "nothing removed": "[]",
+        "the last vertex chosen kept": "answer[:-1]",
+        "a vertex twice": "answer + answer[:1]",
+        "a vertex out of range": "answer + [n]",
+        "vertices as floats": "[float(v) for v in answer]",
+        "a vertex not a number": "answer[:-1] + [float('nan')]",
     },
 }
 
