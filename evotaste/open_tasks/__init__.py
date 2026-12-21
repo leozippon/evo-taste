@@ -20,7 +20,8 @@ read that evaluation's attempts. And the self-test (open_tasks.selftest --blind)
 may build a blind family's problems and run the family's own reference programs on them (harness.references), and
 everything that runs a candidate program (harness.evaluate, the phase instrument) still refuses it.
 
-A family is one module exposing FAMILY, with its reference programs under programs/<module>/; MODULES registers it.
+A family is one module exposing FAMILY, with its reference programs under programs/<module>/; MODULES registers it,
+or UNASSIGNED holds it, reachable by name but listed nowhere, until a draw gives it a role.
 """
 
 from __future__ import annotations
@@ -52,6 +53,11 @@ MODULES = {  # every family of the three draws, by role
     "closest-string": "closeststring", "colouring": "colouring", "cvrp": "cvrp", "strip-packing": "strippacking",
     "tsp": "tsp", "weighted-tardiness": "tardiness",
 }
+# Families written after the last draw, held without a role until a usability gate and a seeded draw assign them (then
+# they move to MODULES with their draw file). They are reached by name only: `families` never lists them, so no run
+# trains, probes, selects or evaluates on them, and the self-test runs them when named (--families).
+UNASSIGNED = {"orienteering": "orienteering", "project-scheduling": "project",
+              "common-supersequence": "supersequence"}
 
 
 class Blind(Exception):
@@ -151,13 +157,14 @@ def roles() -> dict[str, str]:
 
 
 def module(name: str):
-    """The module of the registered family `name`. Refuses a blind family (unless the process is unsealed) and an
-    unknown or unregistered name."""
+    """The module of the registered or unassigned family `name`. Refuses a blind family (unless the process is
+    unsealed) and an unknown name."""
     if roles().get(name) == "blind" and _UNSEALED is None:
         raise Blind(f"{name} is a blind family ({SPLIT_FILE.name}, {ROLES_2_FILE.name}): nothing may be run on it")
-    if name not in MODULES:
+    found = MODULES.get(name) or UNASSIGNED.get(name)
+    if found is None:
         raise KeyError(f"unknown open-task family {name!r}; the registered families are {', '.join(families())}")
-    return importlib.import_module(f"evotaste.open_tasks.{MODULES[name]}")
+    return importlib.import_module(f"evotaste.open_tasks.{found}")
 
 
 def family(name: str):

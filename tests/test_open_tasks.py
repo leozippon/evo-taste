@@ -39,6 +39,20 @@ def test_every_role_is_a_seeded_draw_of_a_committed_file():
         open_tasks.families("held-back")
 
 
+def test_families_without_a_role_are_reached_by_name_and_listed_nowhere():
+    held = sorted(open_tasks.UNASSIGNED)
+    assert held and not set(held) & set(open_tasks.MODULES) and not set(held) & set(open_tasks.roles())
+    for role in ("training", "selection", None):
+        assert not set(held) & set(open_tasks.families(role))
+    assert not set(held) & {j[1] for j in problems.fixed_jobs(0)}  # no run's fixed set, probe or evaluation
+    assert not set(held) & {j[1] for step in range(3) for j in problems.stream_jobs(0, step, 24)}
+    for name in held:
+        assert open_tasks.family(name).name == name
+        open_tasks.candidates([name])  # the usability gate runs the model's programs on them
+    with pytest.raises(KeyError):
+        open_tasks.family("no-such-family")
+
+
 @pytest.mark.parametrize("file, old, new", [
     ("SPLIT_FILE", "held_back: [colouring, cvrp,", "held_back: [bin-packing, cvrp,"),  # a blind family opened
     ("ROLES_FILE", "training: [bin-packing,", "training: [blackbox,"),  # a selection family trained on

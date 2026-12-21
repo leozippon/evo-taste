@@ -15,17 +15,10 @@ from __future__ import annotations
 import math
 import random
 
-from evotaste.open_tasks.core import Argument, Family, Invalid, host_call, int_list, list_of
+from evotaste.open_tasks.core import Argument, Family, Invalid, distance, host_call, int_list, list_of
 
 REFERENCE_EFFORT = 8
 SIDE = 1000
-
-
-def distance(p: list[int], q: list[int]) -> int:
-    """The Euclidean distance of two integer points rounded to the nearest integer: the k with k - 1/2 <= sqrt(s) <
-    k + 1/2 for s the squared distance (no tie is possible), computed in integers."""
-    s = (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2
-    return (math.isqrt(4 * s) + 1) // 2
 
 
 def value(instance: dict, answer) -> float:

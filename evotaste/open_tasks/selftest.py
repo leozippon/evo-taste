@@ -6,10 +6,11 @@
 
 With --run, the problems are the run's: its fixed set and its first K stream steps (default 0). This is the check
 that the reference programs land where they should on every problem in use. Without it, for every registered training
-and selection family (or those named): a problem of each of its fixed settings and of N settings drawn from its
-ranges where it has ranges (default 4), built from the development seed S (a word; default `selftest`), never a
-run's; a family's author sees there how its bands hold on fresh instances (a setting's score moves by a few hundredths with its instances, so a setting
-near a band's edge can leave it by its draw).
+and selection family (or those named, also families without a role yet, open_tasks.UNASSIGNED): a problem of each of
+its fixed settings and of N settings drawn from its ranges where it has ranges (default 4), built from the development
+seed S (a word; default `selftest`), never a run's; a family's author sees there how its bands hold on fresh instances
+(a setting's score moves by a few hundredths with its instances, so a setting near a band's edge can leave it by its
+draw).
 
 Every family's four reference programs are run in the sandbox on every hidden instance of every problem, exactly as an
 attempt is scored, and each problem is checked: the trivial, standard and strong programs are valid and reproducible on
@@ -89,8 +90,9 @@ def run(built: list[dict]) -> int:
         def band(kind):
             xs = [r[kind] for r in rows]
             return f"{min(xs):8.3f} {sum(xs) / len(xs):6.3f} {max(xs):6.3f}"
-        print(f"{name:24s} {open_tasks.roles()[name]:9s} {len(rows):8d} {sum(r['failed'] for r in rows):7d} "
-              f"{rows[0]['trivial']:8.3f} {band('standard')} {band('strong')} {max(r['cpu'] for r in rows):9.2f}s")
+        role = open_tasks.roles().get(name, "none")
+        print(f"{name:24s} {role:9s} {len(rows):8d} {sum(r['failed'] for r in rows):7d} {rows[0]['trivial']:8.3f}"
+              f" {band('standard')} {band('strong')} {max(r['cpu'] for r in rows):9.2f}s")
     print(f"\n{len(built)} problems, {failures} failing")
     return failures
 

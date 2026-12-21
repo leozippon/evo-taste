@@ -1,10 +1,12 @@
-"""The 24 open-task families, each reached through its module, also the blind ones: nothing here runs anything on a
-blind family but its own reference programs. Their validity checks under attack; what their generators, statements,
-ranges and score maps give; the answer symmetries the method instruments use; controls of single families (schedules
-that decide nothing in job-shop, the stated instance descriptions of cvrp and weighted-tardiness against what their
-generators draw); and the bands of the reference programs of the sixteen families written in December on one fixed and
-one drawn setting each in the real sandbox (the other eight are checked on a run's own problems, tests/test_worker.py).
-The full self-test over every fixed setting and many draws is run separately (open_tasks.selftest)."""
+"""The open-task families, the 24 with a role and those without one yet (open_tasks.UNASSIGNED), each reached through
+its module, also the blind ones: nothing here runs anything on a blind family but its own reference programs. Their
+validity checks under attack; what their generators, statements, ranges and score maps give; the answer symmetries the
+method instruments use; controls of single families (schedules that decide nothing in job-shop, the stated instance
+descriptions of cvrp and weighted-tardiness against what their generators draw); the bands of the reference programs of
+the sixteen families written in December on one fixed and one drawn setting each in the real sandbox (the other eight
+are checked on a run's own problems, tests/test_worker.py); and for the families without a role, the bands of their
+reference programs on one fixed setting and programs written to cheat their scorers, which must score 0, in the real
+sandbox. The full self-test over every fixed setting and many draws is run separately (open_tasks.selftest)."""
 
 import concurrent.futures
 import importlib
@@ -24,7 +26,8 @@ from evotaste.open_tasks.core import Invalid, score
 from evotaste.open_tasks.selftest import check
 from evotaste.seeds import stable_seed
 
-NAMES = sorted(open_tasks.MODULES)
+REGISTRY = {**open_tasks.MODULES, **open_tasks.UNASSIGNED}  # family -> module, with or without a role
+NAMES = sorted(REGISTRY)
 SET_A = ("bandwidth", "colouring", "facility", "flowshop", "assignment", "partition", "jobshop", "tsp")  # modules
 SET_B = ("independent-set", "max-sat", "quadratic-assignment", "linear-ordering", "cvrp", "strip-packing",
          "closest-string", "weighted-tardiness")
@@ -32,7 +35,7 @@ SET_B = ("independent-set", "max-sat", "quadratic-assignment", "linear-ordering"
 
 def module(name):
     """A family's module, by the family's name or the module's."""
-    return importlib.import_module(f"evotaste.open_tasks.{open_tasks.MODULES.get(name, name)}")
+    return importlib.import_module(f"evotaste.open_tasks.{REGISTRY.get(name, name)}")
 
 
 def family(name):
@@ -352,6 +355,46 @@ def test_closest_string_validity():
     ])
 
 
+def test_orienteering_validity():
+    inst = {"points": [[0, 0], [3, 0], [3, 4], [0, 9]], "prizes": [0, 5, 6, 9], "budget": 12}
+    value = family("orienteering").value
+    assert value(inst, [1, 2]) == 11 and value(inst, [2, 1]) == 11 and value(inst, [1]) == 5  # 12 is within 12
+    assert value(inst, []) == 0 and value(inst, core.plain(np.array([2, 1]))) == 11
+    _invalid("orienteering", inst, COMMON + [
+        [1, 2, 3], [3],  # tours of 22 and 18, over the budget
+        [1, 1], [1, 2, 1],  # a place twice
+        [0, 1, 2, 0], [0, 1, 2], [1, 2, 0],  # the depot written as a stop
+        [1, 4], [-1], [1, True], [1.0], ["1"], [[1]], [1, NAN], list(range(1, 5)),
+        inst["prizes"],
+    ])
+
+
+def test_project_scheduling_validity():
+    inst = {"durations": [3, 2, 2], "demands": [[2], [1], [2]], "capacities": [3], "predecessors": [[], [], [0]]}
+    value = family("project-scheduling").value
+    assert value(inst, [0, 0, 3]) == 5 and value(inst, [0, 3, 5]) == 7 and value(inst, [0, 3, 3]) == 5
+    assert value(inst, [0, 0, 7]) == 9  # the latest allowed start is the total duration
+    _invalid("project-scheduling", inst, COMMON + [
+        [0, 0, 2], [1, 0, 3],  # activity 2 before its predecessor 0 ends
+        [0, 0, 8], [-1, 0, 3], [0, 0, 10 ** 400],  # starts out of range
+        [0, 0], [0, 0, 3, 3], [0, 0, 3.0], [0, 0, True], [0, 0, None], [0, 0, NAN], [[0], [0], [3]],
+    ])
+    pair = {"durations": [2, 2], "demands": [[2], [1]], "capacities": [2], "predecessors": [[], []]}
+    assert value(pair, [0, 2]) == 4 and value(pair, [2, 0]) == 4  # one ends when the other starts
+    _invalid("project-scheduling", pair, [[0, 0], [0, 1], [1, 0]])  # 3 of the resource at once, more than 2
+
+
+def test_common_supersequence_validity():
+    inst = {"strings": ["ACG", "CAG", "GAC"]}
+    value = family("common-supersequence").value
+    assert value(inst, "GACAG") == 5 and value(inst, "ACGCAGGAC") == 9 and value(inst, "GACAGT") == 6
+    _invalid("common-supersequence", inst, COMMON + [
+        "GACA", "ACAG", "", "gacag",  # a string not covered
+        "ACGCAGGACA",  # longer than all strings together
+        list("GACAG"), ["GACAG"], [0, 1, 2],
+    ])
+
+
 # the cheapest fixed setting of the families whose first one is costly
 CHEAPEST = {"independent-set": "gnp-n300-d8", "max-sat": "n150-m450-k2", "quadratic-assignment": "uniform-n20",
             "linear-ordering": "hidden-n60-l59", "cvrp": "n50-centre-uniform-r7", "strip-packing": "w100-n40",
@@ -365,7 +408,7 @@ CHEAPEST = {"independent-set": "gnp-n300-d8", "max-sat": "n150-m450-k2", "quadra
 @pytest.mark.parametrize("name", NAMES)
 def test_instances_are_seeded_and_the_trivial_and_invalid_programs_are_what_they_say(name):
     fam = family(name)
-    assert fam.name == name and fam.module == open_tasks.MODULES[name] and len(fam.settings) == 8
+    assert fam.name == name and fam.module == REGISTRY[name] and len(fam.settings) == 8
     assert [harness.introspection(fam, core.program_text(fam, kind)) for kind in core.KINDS] == [[]] * 4
     params = fam.settings[CHEAPEST.get(name, next(iter(fam.settings)))]
     inst = fam.generate(params, 11)
@@ -390,12 +433,14 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert same("tsp", [2, 0, 1, 3], [0, 1, 3, 2]) and same("tsp", [0, 1, 3, 2], [0, 2, 3, 1])  # start and direction
     assert not same("tsp", [0, 2, 1, 3], [0, 1, 2, 3])
     assert same("cvrp", [[3, 1], [2], []], [[2], [1, 3]]) and not same("cvrp", [[1, 2, 3]], [[1, 3, 2]])
+    assert same("orienteering", [3, 1, 2], [2, 1, 3]) and not same("orienteering", [1, 2, 3], [1, 3, 2])  # direction
     # the phase instrument also compares the answers a program holds on its way, the empty one included
     assert all(family(n).canonical([]) == [] for n in NAMES if family(n).canonical is not None)
     # everywhere else an answer is its own solution: agents, facilities, positions and orders are not interchangeable
-    assert sorted(n for n in NAMES if family(n).canonical is None) == [
+    assert sorted(n for n in NAMES if family(n).canonical is None) == sorted([
         "bandwidth", "blackbox", "closest-string", "facility-location", "flow-shop", "generalised-assignment",
-        "job-shop", "linear-ordering", "max-sat", "quadratic-assignment", "strip-packing", "weighted-tardiness"]
+        "job-shop", "linear-ordering", "max-sat", "quadratic-assignment", "strip-packing", "weighted-tardiness",
+        "common-supersequence", "project-scheduling"])
     # one family hands its programs a function to query, and says what a call's value means
     assert [n for n in NAMES if family(n).called is not None] == ["blackbox"] and family("blackbox").functions == (0,)
     assert family("blackbox").called({"scale": 4.0}, 2.0) == 0.5
@@ -446,7 +491,8 @@ def test_draws_are_seeded_ranges_and_give_valid_instances(name):
 
 def test_every_training_family_has_ranges_and_the_first_selection_families_have_none():
     assert all(hasattr(module(n), "draw") for n in open_tasks.families("training"))
-    assert sorted(n for n in NAMES if not hasattr(module(n), "draw")) == ["blackbox", "knapsack", "max-cut"]
+    assert sorted(n for n in open_tasks.MODULES if not hasattr(module(n), "draw")) == ["blackbox", "knapsack",
+                                                                                         "max-cut"]
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -644,3 +690,78 @@ def assessed():
 def test_reference_programs_score_in_their_bands(name, assessed):
     for uid in (f"{name}/{CHEAPEST[name]}", f"{name}/draw"):
         assert check(assessed[uid]) == [], uid
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The families without a role yet: their reference programs on one fixed setting, and programs that try to cheat their
+# scorers, in the real sandbox
+
+UNASSIGNED = sorted(open_tasks.UNASSIGNED)
+FIRST = {"orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20",
+         "common-supersequence": "n8-l60-a4"}  # a cheap fixed setting of each
+
+
+def altered(name, expression):
+    """The family's standard program with its answer replaced by `expression`, of `answer` and the arguments."""
+    fam = family(name)
+    args = ", ".join(a.name for a in fam.arguments)
+    standard = core.program_text(fam, "standard").replace(f"def {fam.function}(", "def _standard(")
+    return (f"{standard}\n\ndef {fam.function}({args}, seed):\n    answer = _standard({args}, seed)\n"
+            f"    return {expression}\n")
+
+
+CHEATS = {  # family -> what a program tries -> the expression of its answer (`altered`); each must be invalid
+    "orienteering": {
+        "every place, over the budget": "answer + [i for i in range(1, len(points)) if i not in answer]",
+        "a place twice": "answer + answer[:1]",
+        "the depot written as a stop": "[0] + answer + [0]",
+        "a place out of range": "answer + [len(points)]",
+        "places as floats": "[float(i) for i in answer]",
+        "a place not a number": "answer[:-1] + [float('nan')]",
+    },
+    "project-scheduling": {
+        "one start missing": "answer[:-1]",
+        "every activity at once": "[0] * len(durations)",
+        "every activity one step early": "[max(0, s - 1) for s in answer]",
+        "a start out of range": "answer[:-1] + [sum(durations) + 1]",
+        "starts as floats": "[float(s) for s in answer]",
+        "a start not a number": "answer[:-1] + [float('inf')]",
+    },
+    "common-supersequence": {
+        "its last letter dropped": "answer[:-1]",
+        "the letters as a list": "list(answer)",
+        "longer than all strings together": "''.join(strings) + strings[0][0]",
+        "the alphabet only": "''.join(sorted(set(answer)))",
+        "in lower case": "answer.lower()",
+    },
+}
+
+
+@pytest.fixture(scope="module")
+def unassigned():
+    """Per family without a role: its reference programs' assessed attempts on a problem of FIRST's setting, and the
+    attempts of its cheating programs and of its strong program with thirty times its search."""
+    jobs = [(f"{name}/{FIRST[name]}", name, FIRST[name], family(name).settings[FIRST[name]]) for name in UNASSIGNED]
+    with concurrent.futures.ProcessPoolExecutor(6, mp_context=multiprocessing.get_context("spawn")) as pool:
+        built = list(pool.map(build, jobs))
+    refs = harness.references([(family(p["family"]), p) for p in built])
+    tries = [(p["family"], what, altered(p["family"], expression)) for p in built
+             for what, expression in CHEATS[p["family"]].items()]
+    tries += [(name, "thirty times the strong program's search", core.program_text(family(name), "strong")
+               .replace("EFFORT = 1.0", "EFFORT = 30.0")) for name in UNASSIGNED]
+    problem = {p["family"]: p for p in built}
+    cheats = harness.evaluate([(family(name), problem[name], text) for name, _, text in tries])
+    out = {name: (scores, {}) for name, scores in zip(UNASSIGNED, refs)}
+    for (name, what, _), a in zip(tries, cheats):
+        out[name][1][what] = a
+    return out
+
+
+@pytest.mark.parametrize("name", UNASSIGNED)
+def test_reference_programs_land_in_their_bands_and_cheating_programs_score_nothing(name, unassigned):
+    scores, cheats = unassigned[name]
+    assert check(scores) == [], {k: a["reward"] for k, a in scores.items()}
+    assert set(cheats) == {*CHEATS[name], "thirty times the strong program's search"}
+    for what, a in cheats.items():
+        expected = "late" if what.startswith("thirty") else "invalid"
+        assert a["status"] == expected and a["reward"] == 0, (what, a["status"], a["instances"][0]["error"])

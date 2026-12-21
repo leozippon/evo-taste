@@ -176,6 +176,14 @@ def clustered_point(centres: list, spread: float, side: int, rng) -> list[int]:
     return [min(side - 1, max(0, round(rng.gauss(cx, spread)))), min(side - 1, max(0, round(rng.gauss(cy, spread))))]
 
 
+def distance(p: list[int], q: list[int]) -> int:
+    """The Euclidean distance of two integer points rounded to the nearest integer, as in TSPLIB (cvrp,
+    orienteering): the k with k - 1/2 <= sqrt(s) < k + 1/2 for s the squared distance (no tie is possible),
+    computed in integers."""
+    s = (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2
+    return (math.isqrt(4 * s) + 1) // 2
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # Answers up to relabelling (Family.canonical)
 
