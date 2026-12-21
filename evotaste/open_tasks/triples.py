@@ -50,10 +50,10 @@ def reference(instance: dict, seed: int) -> float:
 
 
 SETTINGS = {  # beyond n = 120, sorting the n^3 triples takes a large share of the time limit
-    "n30-h100": {"n": 30, "high": 100},
     "n40-h1000": {"n": 40, "high": 1000},
     "n50-h100": {"n": 50, "high": 100},
     "n60-h1000": {"n": 60, "high": 1000},
+    "n70-h100": {"n": 70, "high": 100},
     "n80-h100": {"n": 80, "high": 100},
     "n90-h1000": {"n": 90, "high": 1000},
     "n110-h100": {"n": 110, "high": 100},
