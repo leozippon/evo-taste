@@ -29,7 +29,7 @@ All commands run from the repository root after `source scripts/env.sh`.
 | Self-test on development problems (no GPU) | `python -m evotaste.open_tasks.selftest [--families F,G] [--draws N] [--seed S] [--blind] [--builders N]` |
 | A run at a glance (no GPU) | `python -m evotaste.method.run_report <name> [--out DIR]` |
 | Method comparison: pairs, phase readings (no GPU) | `python -m evotaste.method.comparison pairs\|phases configs/comparison/<name>.yaml` |
-| Method comparison: the judge (one card with 42 GB free) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.method.comparison judge configs/comparison/<name>.yaml [--shard i/n]` |
+| Method comparison: the judge (one card with 42 GB free) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.method.comparison judge configs/comparison/<name>.yaml --kv-cache 8G --gpu-memory-utilization 0.8 [--shard i/n]` |
 | Its report (no GPU) | `python -m evotaste.method.report configs/comparison/<name>.yaml [--labels FILE ...] [--boot 1000]` |
 | Refinement census (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.evaluate run <name> --adapters base --episodes 8 --tag T` |
 | How an adapter refines in an evaluation (no GPU) | `python -m evotaste.refine report <name> --tag T [--adapter base]` |

@@ -33,9 +33,10 @@ Qwen3.8-27B-FP8:
   loader: fp8
   thinking_switch: true
   server_args: [--language-model-only, --no-enable-prefix-caching, --mamba-ssm-cache-dtype, bfloat16]
-  # 8G: at 9G vLLM ran out of activation memory beside another user's 2.7 GB process (28 Nov); --kv-cache 9G on a
-  # card without one gives a few more running sequences
-  server: {kv_cache: 8G, gpu_memory_utilization: 0.8, max_num_seqs: 128, max_num_batched_tokens: 8192, max_loras: 2}
+  # For an 80 GB card the member owns, its server alone between trainer phases: a 36 GiB cache holds 67.6 GiB in all and
+  # generates 1,331 tokens/s (A100, December; 8 GiB: 39.6 GiB, 810 tokens/s). On a 46 GB card, as the judge here,
+  # start it with --kv-cache 8G --gpu-memory-utilization 0.8 (9G ran out of activation memory beside a 2.7 GB process)
+  server: {kv_cache: 36G, gpu_memory_utilization: 0.88, max_num_seqs: 128, max_num_batched_tokens: 8192, max_loras: 2}
   token_budget: 4096
   allocator: expandable_segments:True
   # Limits as above. With 8-bit weights a correctly served adapter gaps by the noise floor and about 0.7% of its
