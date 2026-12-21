@@ -424,6 +424,19 @@ def test_circle_packing_validity():
     ])
 
 
+def test_fixed_charge_transport_validity():
+    inst = {"supplies": [3, 2], "demands": [4, 1], "costs": [[1, 5], [2, 1]], "fixed": [[10, 10], [10, 10]]}
+    value = family("fixed-charge-transport").value
+    assert value(inst, [[3, 0], [1, 1]]) == 36 and value(inst, [[2, 1], [2, 0]]) == 41
+    assert value(inst, core.plain(np.array([[3, 0], [1, 1]]))) == 36
+    _invalid("fixed-charge-transport", inst, COMMON + [
+        [[3, 0], [1, 0]], [[4, 0], [0, 1]], [[3, 0], [0, 2]],  # a sink short, a source over its supply
+        [[4, -1], [0, 2]],  # every sum right, one amount negative
+        [[3, 0], [1, 1], [0, 0]], [[3, 0, 0], [1, 1, 0]], [[3, 0], [1]], [3, 0, 1, 1],
+        [[3.0, 0], [1, 1]], [[3, True], [1, 1]], [[3, 0], [1, NAN]], [[3, 0], [1, "1"]],
+    ])
+
+
 # the cheapest fixed setting of the families whose first one is costly
 CHEAPEST = {"independent-set": "gnp-n300-d8", "max-sat": "n150-m450-k2", "quadratic-assignment": "uniform-n20",
             "linear-ordering": "hidden-n60-l59", "cvrp": "n50-centre-uniform-r7", "strip-packing": "w100-n40",
@@ -471,7 +484,7 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert sorted(n for n in NAMES if family(n).canonical is None) == sorted([
         "bandwidth", "blackbox", "closest-string", "facility-location", "flow-shop", "generalised-assignment",
         "job-shop", "linear-ordering", "max-sat", "quadratic-assignment", "strip-packing", "weighted-tardiness",
-        "circle-packing", "common-supersequence", "project-scheduling"])
+        "circle-packing", "common-supersequence", "fixed-charge-transport", "project-scheduling"])
     # one family hands its programs a function to query, and says what a call's value means
     assert [n for n in NAMES if family(n).called is not None] == ["blackbox"] and family("blackbox").functions == (0,)
     assert family("blackbox").called({"scale": 4.0}, 2.0) == 0.5
@@ -728,9 +741,10 @@ def test_reference_programs_score_in_their_bands(name, assessed):
 # scorers, in the real sandbox
 
 UNASSIGNED = sorted(open_tasks.UNASSIGNED)
-FIRST = {"orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20",
-         "common-supersequence": "n8-l60-a4", "layered-crossing": "l6-w20-30-d3",
-         "circle-packing": "n55-r25-50"}  # a fixed setting of each, cheap and well inside the bands
+FIRST = {  # a fixed setting of each, cheap and well inside the bands
+    "orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20", "common-supersequence": "n8-l60-a4",
+    "layered-crossing": "l6-w20-30-d3", "circle-packing": "n55-r25-50", "fixed-charge-transport": "m10-n30-f50-150",
+}
 
 
 def altered(name, expression):
@@ -781,6 +795,14 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "a centre not a number": "answer[:-1] + [[float('nan'), 0.0]]",
         "a centre at infinity": "answer[:-1] + [[float('inf'), 0.0]]",
         "the centres flattened": "[c for xy in answer for c in xy]",
+    },
+    "fixed-charge-transport": {
+        "every supply to the first sink": "[[s] + [0] * (len(demands) - 1) for s in supplies]",
+        "a unit more on one route": "[[answer[0][0] + 1] + answer[0][1:]] + answer[1:]",
+        "a negative amount": "[[-1] + answer[0][1:]] + answer[1:]",
+        "a source missing": "answer[:-1]",
+        "amounts as floats": "[[float(q) for q in row] for row in answer]",
+        "an amount not a number": "[[float('nan')] + answer[0][1:]] + answer[1:]",
     },
 }
 

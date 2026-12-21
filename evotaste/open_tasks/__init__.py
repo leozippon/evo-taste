@@ -58,7 +58,7 @@ MODULES = {  # every family of the three draws, by role
 # trains, probes, selects or evaluates on them, and the self-test runs them when named (--families).
 UNASSIGNED = {"orienteering": "orienteering", "project-scheduling": "project",
               "common-supersequence": "supersequence", "layered-crossing": "crossing",
-              "circle-packing": "circles"}
+              "circle-packing": "circles", "fixed-charge-transport": "transport"}
 
 
 class Blind(Exception):
