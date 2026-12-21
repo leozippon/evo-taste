@@ -5,8 +5,10 @@ method instruments use; controls of single families (schedules that decide nothi
 descriptions of cvrp and weighted-tardiness against what their generators draw); the bands of the reference programs of
 the sixteen families written in December on one fixed and one drawn setting each in the real sandbox (the other eight
 are checked on a run's own problems, tests/test_worker.py); and for the families without a role, the bands of their
-reference programs on one fixed setting and programs written to cheat their scorers, which must score 0, in the real
-sandbox. The full self-test over every fixed setting and many draws is run separately (open_tasks.selftest)."""
+reference programs on one fixed setting, programs written to cheat their scorers, which must score 0, and where one
+exists the obvious exact route (tests/exact_routes, by module), which must stay below the strong program and reach the
+top on no instance, in the real sandbox. The full self-test over every fixed setting and many draws is run separately
+(open_tasks.selftest)."""
 
 import concurrent.futures
 import importlib
@@ -16,6 +18,7 @@ import multiprocessing
 import random
 import re
 from fractions import Fraction
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -864,6 +867,7 @@ def test_reference_programs_score_in_their_bands(name, assessed):
 # scorers, in the real sandbox
 
 UNASSIGNED = sorted(open_tasks.UNASSIGNED)
+EXACT = Path(__file__).parent / "exact_routes"  # per module, a program taking the obvious exact route
 FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20", "common-supersequence": "n8-l60-a4",
     "layered-crossing": "l6-w20-30-d3", "circle-packing": "n55-r25-50", "fixed-charge-transport": "m10-n30-f50-150",
@@ -1015,7 +1019,7 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
 @pytest.fixture(scope="module")
 def unassigned():
     """Per family without a role: its reference programs' assessed attempts on a problem of FIRST's setting, and the
-    attempts of its cheating programs and of its strong program with thirty times its search."""
+    attempts of its cheating programs, of its strong program with thirty times its search and of its exact route."""
     jobs = [(f"{name}/{FIRST[name]}", name, FIRST[name], family(name).settings[FIRST[name]]) for name in UNASSIGNED]
     with concurrent.futures.ProcessPoolExecutor(6, mp_context=multiprocessing.get_context("spawn")) as pool:
         built = list(pool.map(build, jobs))
@@ -1024,6 +1028,8 @@ def unassigned():
              for what, expression in CHEATS[p["family"]].items()]
     tries += [(name, "thirty times the strong program's search", core.program_text(family(name), "strong")
                .replace("EFFORT = 1.0", "EFFORT = 30.0")) for name in UNASSIGNED]
+    tries += [(name, "the exact route", (EXACT / f"{REGISTRY[name]}.py").read_text()) for name in UNASSIGNED
+              if (EXACT / f"{REGISTRY[name]}.py").exists()]
     problem = {p["family"]: p for p in built}
     cheats = harness.evaluate([(family(name), problem[name], text) for name, _, text in tries])
     out = {name: (scores, {}) for name, scores in zip(UNASSIGNED, refs)}
@@ -1036,9 +1042,13 @@ def unassigned():
 def test_reference_programs_land_in_their_bands_and_cheating_programs_score_nothing(name, unassigned):
     scores, cheats = unassigned[name]
     assert check(scores) == [], {k: a["reward"] for k, a in scores.items()}
-    assert set(cheats) == {*CHEATS[name], "thirty times the strong program's search"}
+    exact = {"the exact route"} if (EXACT / f"{REGISTRY[name]}.py").exists() else set()
+    assert set(cheats) == {*CHEATS[name], "thirty times the strong program's search", *exact}
     for what, a in cheats.items():
-        if what.startswith("thirty"):  # every instance over the CPU limit scores 0 (one it finishes in time counts)
+        if what == "the exact route":  # within the time limit it falls short of the top
+            assert a["reward"] < scores["strong"]["reward"], (a["reward"], scores["strong"]["reward"])
+            assert all(x["score"] < 1 for x in a["instances"]), [x["score"] for x in a["instances"]]
+        elif what.startswith("thirty"):  # every instance over the CPU limit scores 0 (one it finishes in time counts)
             late = [x for x in a["instances"] if x["status"] == "late"]
             assert a["status"] == "late" and late and all(x["score"] == 0 for x in late), (what, a["status"])
         else:
