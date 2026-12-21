@@ -501,6 +501,18 @@ def test_range_assignment_validity():
     ])
 
 
+def test_three_index_assignment_validity():
+    inst = {"ab": [[1, 5], [5, 1]], "ac": [[0, 3], [3, 0]], "bc": [[2, 0], [0, 2]]}
+    value = family("three-index-assignment").value
+    assert value(inst, [[0, 1, 0], [1, 0, 1]]) == 10 and value(inst, [[1, 1, 1], [0, 0, 0]]) == 6
+    _invalid("three-index-assignment", inst, COMMON + [
+        [[0, 0, 0], [1, 0, 1]], [[0, 0, 0], [0, 1, 1]], [[0, 0, 1], [1, 1, 1]],  # an index twice in each place
+        [[0, 0, 0]], [[0, 0, 0], [1, 1, 1], [1, 1, 1]], [[0, 0], [1, 1]], [[0, 0, 0, 0], [1, 1, 1, 1]],
+        [[0, 0, 0], [1, 1, 2]], [[0, 0, -1], [1, 1, 1]], [[0, 0, 0.0], [1, 1, 1]], [[0, 0, True], [1, 1, 1]],
+        [[0, 0, NAN], [1, 1, 1]], [[0, 0, "0"], [1, 1, 1]], [0, 0, 0, 1, 1, 1],
+    ])
+
+
 def test_boolean_factorisation_validity():
     inst = {"matrix": [[1, 1, 0], [1, 1, 1], [0, 0, 1]], "rank": 2}
     value = family("boolean-factorisation").value
@@ -561,6 +573,8 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert not same("boolean-factorisation", [[[1, 0], [0, 1]], [[1, 1], [0, 1]]], [[[1, 0], [0, 1]], [[0, 1], [1, 1]]])
     assert same("euclidean-matching", [[2, 0], [3, 1]], [[1, 3], [0, 2]])
     assert not same("euclidean-matching", [[0, 1], [2, 3]], [[0, 2], [1, 3]])
+    assert same("three-index-assignment", [[1, 0, 1], [0, 1, 0]], [[0, 1, 0], [1, 0, 1]])
+    assert not same("three-index-assignment", [[0, 1, 0], [1, 0, 1]], [[0, 0, 1], [1, 1, 0]])
     # the phase instrument also compares the answers a program holds on its way, the empty one included
     assert all(family(n).canonical([]) == [] for n in NAMES if family(n).canonical is not None)
     # everywhere else an answer is its own solution: agents, facilities, positions and orders are not interchangeable
@@ -831,7 +845,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "layered-crossing": "l6-w20-30-d3", "circle-packing": "n55-r25-50", "fixed-charge-transport": "m10-n30-f50-150",
     "boolean-factorisation": "r80-c60-k6-d20-n5", "feedback-vertex-set": "n200-d3",
     "euclidean-matching": "n200-uniform", "congested-routing": "g20-k200-c4-10", "latin-square-completion": "n20-h40",
-    "range-assignment": "n150-uniform",
+    "range-assignment": "n150-uniform", "three-index-assignment": "n60-h1000",
 }
 
 
@@ -940,6 +954,15 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "a power above the largest squared distance": "answer[:-1] + [2000001]",
         "powers as floats": "[float(p) for p in answer]",
         "a power not a number": "answer[:-1] + [float('inf')]",
+    },
+    "three-index-assignment": {
+        "a triple missing": "answer[:-1]",
+        "every triple with item 0 of the third kind": "[[i, j, 0] for i, j, k in answer]",
+        "each item with its cheapest of the second kind": "[[i, min(range(len(ab)), key=ab[i].__getitem__), k] "
+                                                          "for i, j, k in answer]",
+        "an index out of range": "answer[:-1] + [answer[-1][:2] + [len(ab)]]",
+        "the triples flattened": "[x for t in answer for x in t]",
+        "indices as floats": "[[float(x) for x in t] for t in answer]",
     },
 }
 
