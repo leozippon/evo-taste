@@ -59,7 +59,8 @@ MODULES = {  # every family of the three draws, by role
 UNASSIGNED = {"orienteering": "orienteering", "project-scheduling": "project",
               "common-supersequence": "supersequence", "layered-crossing": "crossing",
               "circle-packing": "circles", "fixed-charge-transport": "transport",
-              "boolean-factorisation": "factorisation", "feedback-vertex-set": "feedback"}
+              "boolean-factorisation": "factorisation", "feedback-vertex-set": "feedback",
+              "euclidean-matching": "matching"}
 
 
 class Blind(Exception):
