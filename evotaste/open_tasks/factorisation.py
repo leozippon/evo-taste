@@ -2,9 +2,12 @@
 with as few cells wrong as possible.
 
 Instances in the manner of Miettinen et al.'s synthetic data: two random 0/1 factors with a given density, their
-Boolean product, and a share of its cells flipped at random. No optimum is known; the reference value is the strong
-program's on the host with REFERENCE_EFFORT times its search (its rounds extend the candidate-sized run, so it is never
-worse than the strong program itself).
+Boolean product, and a share of its cells flipped at random. The ranks are 14 to 16 and the noise 10 to 15%: with a
+lower rank or less noise the strong program recovers the planted factors, every good program then reaches the same top,
+and alternating between the two factors, each row's best choice found by trying all 2^rank subsets, reaches it within
+the time limit up to rank 12. No optimum is known; the reference value is the strong program's on the host with
+REFERENCE_EFFORT times its search (its rounds extend the candidate-sized run, so it is never worse than the strong
+program itself).
 """
 
 from __future__ import annotations
@@ -57,15 +60,15 @@ def reference(instance: dict, seed: int) -> float:
     return value(instance, host_call(FAMILY, "strong", instance, seed, REFERENCE_EFFORT))
 
 
-SETTINGS = {  # denser factors or larger noisy matrices leave the greedy further off, sparse ones of high rank nearer
-    "r60-c80-k4-d25-n3": {"rows": 60, "columns": 80, "rank": 4, "density": 0.25, "noise": 0.03},
-    "r80-c60-k6-d20-n5": {"rows": 80, "columns": 60, "rank": 6, "density": 0.2, "noise": 0.05},
-    "r100-c80-k8-d15-n3": {"rows": 100, "columns": 80, "rank": 8, "density": 0.15, "noise": 0.03},
-    "r100-c100-k6-d20-n4": {"rows": 100, "columns": 100, "rank": 6, "density": 0.2, "noise": 0.04},
-    "r120-c80-k10-d15-n2": {"rows": 120, "columns": 80, "rank": 10, "density": 0.15, "noise": 0.02},
-    "r120-c100-k8-d15-n3": {"rows": 120, "columns": 100, "rank": 8, "density": 0.15, "noise": 0.03},
-    "r150-c100-k6-d20-n3": {"rows": 150, "columns": 100, "rank": 6, "density": 0.2, "noise": 0.03},
-    "r150-c120-k10-d12-n3": {"rows": 150, "columns": 120, "rank": 10, "density": 0.12, "noise": 0.03},
+SETTINGS = {
+    "r100-c80-k14-d15-n12": {"rows": 100, "columns": 80, "rank": 14, "density": 0.15, "noise": 0.12},
+    "r120-c100-k14-d12-n10": {"rows": 120, "columns": 100, "rank": 14, "density": 0.12, "noise": 0.10},
+    "r150-c120-k14-d10-n10": {"rows": 150, "columns": 120, "rank": 14, "density": 0.10, "noise": 0.10},
+    "r150-c100-k14-d12-n15": {"rows": 150, "columns": 100, "rank": 14, "density": 0.12, "noise": 0.15},
+    "r120-c100-k15-d12-n10": {"rows": 120, "columns": 100, "rank": 15, "density": 0.12, "noise": 0.10},
+    "r120-c120-k15-d10-n15": {"rows": 120, "columns": 120, "rank": 15, "density": 0.10, "noise": 0.15},
+    "r100-c100-k16-d10-n10": {"rows": 100, "columns": 100, "rank": 16, "density": 0.10, "noise": 0.10},
+    "r150-c150-k16-d10-n12": {"rows": 150, "columns": 150, "rank": 16, "density": 0.10, "noise": 0.12},
 }
 
 FAMILY = Family(
@@ -79,11 +82,11 @@ FAMILY = Family(
          "are both 1 for some t, and 0 otherwise. The fewer cells (i, j) where P[i][j] differs from matrix[i][j], the "
          "better.",
     answer="a list `[L, R]` of the two matrices, each a list of rows: `L[i][t]` and `R[t][j]` are 0 or 1.",
-    validity=("`L` is a list of len(matrix) lists of `rank` integers, each 0 or 1;",
-              "`R` is a list of `rank` lists of len(matrix[0]) integers, each 0 or 1."),
+    validity=("`L` is a list of len(matrix) lists of `rank` integers (not True or False), each 0 or 1;",
+              "`R` is a list of `rank` lists of len(matrix[0]) integers (not True or False), each 0 or 1."),
     better="for fewer cells that differ",
     example="`factor([[1, 1, 0], [1, 1, 1], [0, 0, 1]], 2, 0)` could return `[[[1, 0], [1, 1], [0, 1]], [[1, 1, 0], "
             "[0, 0, 1]]]`: row 1 of L uses both rows of R, so P is [[1, 1, 0], [1, 1, 1], [0, 0, 1]] and no cell "
             "differs.",
-    sense="min", relative=True, epsilon=0.25, settings=SETTINGS, describe=describe, generate=generate, value=value,
+    sense="min", relative=True, epsilon=1.5, settings=SETTINGS, describe=describe, generate=generate, value=value,
     reference=reference, canonical=canonical)

@@ -841,7 +841,7 @@ UNASSIGNED = sorted(open_tasks.UNASSIGNED)
 FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20", "common-supersequence": "n8-l60-a4",
     "layered-crossing": "l6-w20-30-d3", "circle-packing": "n55-r25-50", "fixed-charge-transport": "m10-n30-f50-150",
-    "boolean-factorisation": "r80-c60-k6-d20-n5", "feedback-vertex-set": "n200-d3",
+    "boolean-factorisation": "r120-c100-k14-d12-n10", "feedback-vertex-set": "n200-d3",
     "congested-routing": "g20-k200-c4-10", "latin-square-completion": "n25-h42",
     "range-assignment": "n150-uniform", "three-index-assignment": "n60-h1000",
     "communication-tree": "n100-uniform-w100",
