@@ -1,7 +1,7 @@
 """GPU check of the existing engine on one card (a Zenith A100 80 GB): the vLLM server and the trainer of a model
-profile, as the engine runs them, with the weights at --model-dir.
+profile, as the engine runs them, with the weights of the model store (paths.model) or at --model-dir.
 
-  python scripts/zenith/gpu_check.py --model-dir DIR [--model Qwen3.8-27B-FP8] [--steps server,trainer,together]
+  python scripts/zenith/gpu_check.py [--model Qwen3.8-27B-FP8] [--model-dir DIR] [--steps server,trainer,together]
 
 server: start the server as the profile configures it (one adapter rank, the profile's KV cache) and with a KV cache
 of --kv-cache, time each start to ready, read the card's memory, and time --conversations answers of up to
@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import os
 import random
 import subprocess
 import time
@@ -23,6 +24,7 @@ from pathlib import Path
 
 import torch
 
+from evotaste import paths
 from evotaste.config import Lora, Trainer, load_profile
 from evotaste.prompts import prompt_ids
 from evotaste.sampler import Request, Sampler, Server
@@ -33,7 +35,8 @@ PROMPT = ("Write a Python program that solves large instances of the capacitated
 
 
 def card_mib() -> int:
-    out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits", "-i", "0"],
+    card = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
+    out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits", "-i", card],
                          capture_output=True, text=True, check=True).stdout
     return int(out.split()[0])
 
@@ -49,8 +52,8 @@ class Report:
             f.write(line + "\n")
 
 
-def serve(profile, kv_cache: str, log: Path) -> tuple[Server, float]:
-    server = Server(profile.path, dataclasses.replace(profile.server, kv_cache=kv_cache), Lora().rank, log,
+def serve(model: str, model_dir: Path, profile, kv_cache: str, log: Path) -> tuple[Server, float]:
+    server = Server(model_dir, model, dataclasses.replace(profile.server, kv_cache=kv_cache), Lora().rank, log,
                     max_model_len=8192, extra_args=profile.server_args)
     t0 = time.time()
     server.start()
@@ -61,10 +64,10 @@ def serve(profile, kv_cache: str, log: Path) -> tuple[Server, float]:
 def generate(server: Server, conversations: int, max_tokens: int) -> dict:
     from transformers import AutoTokenizer
     prompt = prompt_ids(AutoTokenizer.from_pretrained(server.model, local_files_only=True), PROMPT)
-    sampler = Sampler(server.url, server.model, "gpu-check")
+    sampler = Sampler(server.url, server.name, "gpu-check")
     try:
         t0 = time.time()
-        out = sampler.generate([Request(server.model, prompt, 1, max_tokens, seed=k) for k in range(conversations)])
+        out = sampler.generate([Request(server.name, prompt, 1, max_tokens, seed=k) for k in range(conversations)])
         seconds = time.time() - t0
     finally:
         sampler.close()
@@ -92,8 +95,8 @@ def train_rows(policy: Policy, rows: list[int], report: Report, step: str) -> No
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--model-dir", required=True)
     ap.add_argument("--model", default="Qwen3.8-27B-FP8", help="the profile in configs/models.yaml")
+    ap.add_argument("--model-dir", type=Path, help="the weights (default: the model store's directory of --model)")
     ap.add_argument("--steps", default="server,trainer,together")
     ap.add_argument("--kv-cache", default="36G", help="the larger KV cache of the server step")
     ap.add_argument("--conversations", type=int, default=96)
@@ -101,7 +104,7 @@ def main() -> None:
     ap.add_argument("--rows", default="4096,10240,16384,24576,28672")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
-    profile = dataclasses.replace(load_profile(args.model), path=args.model_dir)
+    profile, model_dir = load_profile(args.model), args.model_dir or paths.model(args.model)
     steps, rows = args.steps.split(","), [int(n) for n in args.rows.split(",")]
     report = Report(args.out)
     log = args.out.with_suffix(".vllm.log")
@@ -109,7 +112,7 @@ def main() -> None:
            device=torch.cuda.get_device_name(0))
     if "server" in steps:
         for kv in dict.fromkeys((profile.server.kv_cache, args.kv_cache)):
-            server, load_s = serve(profile, kv, log)
+            server, load_s = serve(args.model, model_dir, profile, kv, log)
             try:
                 report(step="server", kv_cache=kv, load_s=round(load_s, 1), card_mib=card_mib(),
                        **generate(server, args.conversations, args.max_tokens))
@@ -118,18 +121,18 @@ def main() -> None:
     trainer_cfg = Trainer(token_budget=max(rows), shared_prefix=False)
     if "trainer" in steps:
         t0 = time.time()
-        policy = Policy(profile, Lora(), trainer_cfg)
+        policy = Policy(profile, Lora(), trainer_cfg, path=model_dir)
         report(step="trainer", load_s=round(time.time() - t0, 1), card_mib=card_mib(),
                alloc_gib=round(torch.cuda.memory_allocated() / 2**30, 2))
         train_rows(policy, rows, report, "trainer")
         del policy
         torch.cuda.empty_cache()
     if "together" in steps:
-        server, load_s = serve(profile, profile.server.kv_cache, log)
+        server, load_s = serve(args.model, model_dir, profile, profile.server.kv_cache, log)
         try:
             served = card_mib()
             t0 = time.time()
-            policy = Policy(profile, Lora(), trainer_cfg)
+            policy = Policy(profile, Lora(), trainer_cfg, path=model_dir)
             report(step="together", server_load_s=round(load_s, 1), server_mib=served,
                    trainer_load_s=round(time.time() - t0, 1), card_mib=card_mib())
             train_rows(policy, rows, report, "together")

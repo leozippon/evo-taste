@@ -9,7 +9,8 @@ run="$1"
 shift
 # The run's model, as the engine describes the run.
 pick='import json, sys; print(json.load(sys.stdin)["model"])'
-model="$(python -m evotaste.worker describe "$run" | python -c "$pick")" || { echo "engine: cannot describe $run"; exit 1; }
+model="$(python -m evotaste.worker describe "$run" | python -c "$pick")" \
+    || { echo "engine: cannot describe $run"; exit 1; }
 python scripts/zenith/weights.py ensure "$model" || exit 1
 echo "engine: $*"
 "$@" 2>&1 | tee -a "$JOB_OUTPUT/engine.log" | grep --line-buffered -E '^member [^ ]+ committed step [0-9]+ of [0-9]+$'

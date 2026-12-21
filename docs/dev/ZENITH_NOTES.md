@@ -8,12 +8,13 @@ Internal notes on running EvoTaste on the Zenith GPU platform as low-priority ba
 |---|---|---|
 | GPU | A100-SXM4 80 GB, driver 535.129.03 (CUDA 12.2) | the same offerings, 1, 2 or 4 cards |
 | Image | `pytorch:2.9.1-cu13.0.3-py3.12-ubuntu24.04` (preset) | the same image |
-| Host | 112 CPUs (Xeon Platinum 8362), 227 GB RAM, kernel 5.4 | not yet observed |
-| User | root, no namespaces, no CAP_SYS_ADMIN | not yet observed |
-| Storage | `/personal_fast_storage` (ours), `/public_fast_storage`, `/public-dataset` (read-only) | personal storage mounted (the first smoke job ran `job.sh` from it); the rest not yet observed |
+| Host | 112 CPUs (Xeon Platinum 8362), 227 GB RAM, kernel 5.4 | 128 CPUs, the same kernel |
+| User | root, no namespaces, no CAP_SYS_ADMIN | the same: root, `CapEff 00000000a80425fb`, `Seccomp 2`, `unshare` refused |
+| Storage | `/personal_fast_storage` (ours), `/public_fast_storage`, `/public-dataset` (read-only) | personal storage and `/public-dataset` mounted |
+| Memory disks | `/dev/shm` a 159 GB tmpfs, `/` a 20 GB overlay | `/dev/shm` a 172 GB tmpfs, `/` an overlay with 926 GB free |
 | Cost | one card-hour per hour from the weekly 168 | low priority: free |
 
-`/` is a 20 GB overlay and `/dev/shm` a 159 GB tmpfs, and neither survives the container. `/personal_fast_storage` has a hard 100 GiB quota shared with the account's other projects. Writing beyond it fails with errno 122, and `df` does not show it. Everything of this project lives under `/personal_fast_storage/evo-taste/`, and nothing is ever written to `/public_fast_storage`.
+Neither `/` nor `/dev/shm` survives the container. `/personal_fast_storage` has a hard 100 GiB quota shared with the account's other projects. Writing beyond it fails with errno 122, and `df` does not show it. Everything of this project lives under `/personal_fast_storage/evo-taste/`, and nothing is ever written to `/public_fast_storage`.
 
 A CUDA 13 build of torch sees the GPU only with the image's forward-compatibility libraries first: `LD_LIBRARY_PATH=/usr/local/cuda-13.0/compat`. The machine reaches the PyPI mirrors of Aliyun, Tencent, Huawei Cloud, SJTU and BFSU, the platform's own mirror (`mirrors.ivolces.com`, which lacks most of `uv.lock`'s recent releases), `modelscope.cn`, `hf-mirror.com` and npmmirror. It does not reach pypi.org, files.pythonhosted.org, GitHub or download.pytorch.org. SSH sessions to the machine drop now and then, more often while it downloads, so long work runs in tmux there.
 
@@ -120,6 +121,8 @@ This keeps one low-priority one-card job per member alive until the member is do
 
 The states in the table were observed on this account on 21 December. `SUCCEEDED` / `Completed` and `STOPPED` / `Stopped` (status / raw state) were seen on other projects' jobs. `FAILED` / `Failed` was seen on our smoke job that exited 127. The state a low-priority job reports when the platform stops it for capacity has not been observed. If it reports `FAILED`, it counts against `--max-failures`. If it reports a state outside the table, the member is left for a look. Once observed, it is added to `ENDS` in `members.py` and here.
 
+With `--stand-in`, each member's job runs `scripts/zenith/standin.sh` instead of the worker. The stand-in prints three step commits and exits 0, and a member whose id ends in `-fails-once` exits 3 on its first job. It exercises jobs, the supervisor and resubmission on the platform without a model.
+
 Everything the supervisor knows comes from the platform and the ledger, so it can be stopped and started again at any time. It exits when no member has anything left to wait for. The exit status is 0 when all are done, else 1 with each other member's reason. A run's name must not be reused, because the ledger would count the old run's jobs as its own.
 
 ### What can be seen without a machine
@@ -156,7 +159,9 @@ The first smoke job (`bash scripts/zenith/smoke.sh`, one A100) was submitted at 
 - The fair share of low-priority jobs in this zone is 0 cards, and no idle capacity can be borrowed.
 - The current share is 3 cards, waiting for a reclaimable whole job or idle capacity.
 
-The job ended `FAILED` at 18:12:48, with the provider's message that its one instance ended abnormally. Both log routes answered "Training log reads temporarily paused". The job's output in `<home>/jobs/`, read later through the machine, showed exit 127 from `job.sh`: `--gpus` was not found as a command. With the option after the job's name, as the usage showed, `submit` had passed its own option into the job's command. The tool now splits its arguments from the job's command at the first `--`, with a test. The failure proved that a job mounts personal storage and runs our wrapper from it. The rest of the job column of the table above is still unverified.
+The job ended `FAILED` at 18:12:48, with the provider's message that its one instance ended abnormally. Both log routes answered "Training log reads temporarily paused". The job's output in `<home>/jobs/`, read later through the machine, showed exit 127 from `job.sh`: `--gpus` was not found as a command. With the option after the job's name, as the usage showed, `submit` had passed its own option into the job's command. The tool now splits its arguments from the job's command at the first `--`, with a test. The failure proved that a job mounts personal storage and runs our wrapper from it.
+
+The second smoke job, submitted with the fixed tool at 18:25 UTC, waited 1 h 43 min, was created at 20:08 and ended `SUCCEEDED` at 20:17 (raw state `Completed`, message "all pods(1) are succeeded"). Its output verified the job column of the table above: the same root and capabilities as the machine, the same driver and compatibility directory, and the mounts. In the job, the chroot sandbox's tests passed (11 passed, 1 skipped, the non-root one), the knapsack self-test gave 8 problems with 0 failing, the GPU check passed, and the vLLM server loaded in 250 s and generated. The platform's log route answered again.
 
 The interface does not say what happens to a low-priority job that is stopped for capacity (API 4.25.0, `openapi.json`, read without testing). The description of `createTrainingJob` says only that the low-priority class "follow[s] the console on Volcengine" (zone 5's provider), and that no native `queue_id`, `priority`, `preemptible`, `flavor_id` or storage overrides are accepted. `CreateTrainingJobRequest` has no restart or retry field, and `max_runtime_seconds` was removed. `TrainingJob.status` is a free string ("last observed unified status") beside the provider's `raw_state` and `state_message`, with no list of values. The wrapper's `compute wait` (`~/compute/lib/wait.py`) counts `stopped`, `preempted`, `killed` and `terminated` as failed ends, and `recovering` and `restarting` as still active. So a job cannot be given a restart policy, and a stopped job must be taken as ended. Whatever it did not save to personal storage is lost, and it is submitted again to resume.
 
@@ -194,3 +199,5 @@ The server and the trainer cannot share one 80 GB card. With the server at the p
 5. Train a run's members with `members.py RUN --members ... --max-jobs N`, as a background process on the Compute side. The platform's job log shows each member's step commits.
 6. With the machine running and the current code deployed, `export.py RUN --members ... --prune` brings the records, probes and kept adapters to the Compute side and frees personal storage.
 7. Cancel any job that hangs with `zenith.py cancel ID`.
+
+To check that the platform computes the same problems as the Compute side, `scripts/zenith/equivalence.py compute` writes the reference values and the reference programs' scores of every fixed problem of every family that may be run (never a blind one), and `compare` compares two such files by family. `scripts/zenith/readiness.sh LOCAL_JSON`, as a job, compares them with the Compute side's file under the pinned kernel and without it, while it fetches the 27B, and then lets the 27B generate from the fetched copy.

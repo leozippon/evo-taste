@@ -2,10 +2,11 @@
 """Keep one low-priority one-card job per member of a run on Zenith until every member is done.
 
   python3 scripts/zenith/members.py RUN --members m00,m01,... --max-jobs N [--max-failures K] [--env NAME=VALUE]...
+                                    [--stand-in]
 
 Member M of run RUN is the job `evotaste-RUN-M`, which runs `python -m evotaste.worker run RUN --member M` through
-scripts/zenith/engine.sh. One OS process reads the platform's job list every POLL_S seconds and acts on how each
-member's last job ended:
+scripts/zenith/engine.sh, or with --stand-in a harmless stand-in that needs no model (scripts/zenith/standin.sh). One OS
+process reads the platform's job list every POLL_S seconds and acts on how each member's last job ended:
 
 - done (the worker exited 0: the member is done or ended by the run's own rules): never submitted again;
 - failed (the worker exited non-zero, our fault): submitted again, until K failures in a row, then left with a message;
@@ -42,6 +43,10 @@ def command(run: str, member: str) -> list[str]:
     return ["bash", "scripts/zenith/engine.sh", run, "python", "-m", "evotaste.worker", "run", run, "--member", member]
 
 
+def stand_in(run: str, member: str) -> list[str]:
+    return ["bash", "scripts/zenith/standin.sh", run, member]
+
+
 def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple[str, str]:
     """What a member needs, from its submissions in order: ("wait", why) while its last job is pending or running,
     ("submit", why) when it needs a job, or a final ("done" | "left", why)."""
@@ -74,7 +79,8 @@ def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple
     return "left", f"{why}: an end state this tool does not know; look at it, then record its meaning in ENDS"
 
 
-def supervise(run: str, members: list[str], max_jobs: int, max_failures: int, envs: dict[str, str]) -> int:
+def supervise(run: str, members: list[str], max_jobs: int, max_failures: int, envs: dict[str, str],
+              job_command=command) -> int:
     names = {job_name(run, m): m for m in members}
     final, failed_reads = {}, 0
     while True:
@@ -94,7 +100,7 @@ def supervise(run: str, members: list[str], max_jobs: int, max_failures: int, en
                     final[member] = (need, why)
                     say(f"{member}: {need}: {why}")
                 elif need == "submit" and len(held) < max_jobs:
-                    job = zenith.submit_job(name, 1, command(run, member), envs)
+                    job = zenith.submit_job(name, 1, job_command(run, member), envs)
                     held.append(name)
                     say(f"{member}: submitted job {job} ({why})")
             failed_reads = 0
@@ -123,11 +129,13 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--max-jobs", type=int, required=True, help="jobs of ours that may hold or wait for a card at once")
     ap.add_argument("--max-failures", type=int, default=3, help="failures in a row of one member before it is left")
     ap.add_argument("--env", action="append", default=[], type=zenith.env_setting, help="NAME=VALUE set in each job")
+    ap.add_argument("--stand-in", action="store_true", help="run scripts/zenith/standin.sh instead of the worker")
     args = ap.parse_args(argv)
     members = [m for m in args.members.split(",") if m]
     if not members or args.max_jobs < 1 or args.max_failures < 1:
         ap.error("--members, --max-jobs and --max-failures must be given and positive")
-    sys.exit(supervise(args.run, members, args.max_jobs, args.max_failures, dict(args.env)))
+    sys.exit(supervise(args.run, members, args.max_jobs, args.max_failures, dict(args.env),
+                       stand_in if args.stand_in else command))
 
 
 if __name__ == "__main__":
