@@ -570,6 +570,20 @@ def test_boolean_factorisation_validity():
     ])
 
 
+def test_maximum_parsimony_validity():
+    inst = {"sequences": ["AAC", "AAG", "TTC", "TTG"]}
+    value = family("maximum-parsimony").value
+    assert value(inst, [[0, 1], [2, 3]]) == 4 and value(inst, [[3, 2], [1, 0]]) == 4
+    assert value(inst, [3, [2, [0, 1]]]) == 4  # the same tree rooted elsewhere
+    assert value(inst, [[0, 2], [1, 3]]) == 5 and value(inst, [0, [2, [1, 3]]]) == 5
+    _invalid("maximum-parsimony", inst, COMMON + [
+        [[0, 1], [2, 2]], [[0, 1], 2], [[0, 1], [2, [3, 4]]], [[0, 1], [2, -1]],  # an index twice, missing, out of range
+        [[0, 1], [2]], [[0, 1], [2, 3, 1]], [[0, 1, 2], 3], [0, 1, 2, 3], [[[0, 1], [2, 3]]], [[0, 1], [2, 3], []],
+        [[0, 1], [2, 3.0]], [[0, 1], [2, True]], [[0, 1], [2, "3"]], [[0, 1], [2, None]], [[0, 1], [2, NAN]],
+        [[0, 1], [2, [3]]], [[0, 1], [[2, 3], []]],
+    ])
+
+
 # the cheapest fixed setting of the families whose first one is costly
 CHEAPEST = {"independent-set": "gnp-n300-d8", "max-sat": "n150-m450-k2", "quadratic-assignment": "uniform-n20",
             "linear-ordering": "hidden-n60-l59", "cvrp": "n50-centre-uniform-r7", "strip-packing": "w100-n40",
@@ -618,6 +632,9 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert not same("three-index-assignment", [[0, 1, 0], [1, 0, 1]], [[0, 0, 1], [1, 1, 0]])
     assert same("lattice-folding", "RUL", "ULD") and same("lattice-folding", "RUL", "LUR")  # turned, mirrored
     assert not same("lattice-folding", "RUL", "RUR")
+    assert same("maximum-parsimony", [[0, 1], [2, [3, 4]]], [[[4, 3], 2], [1, 0]])  # rooted elsewhere, pairs swapped
+    assert same("maximum-parsimony", [[0, 1], [2, [3, 4]]], [0, [1, [2, [3, 4]]]])
+    assert not same("maximum-parsimony", [[0, 1], [2, [3, 4]]], [[0, 2], [1, [3, 4]]])
     # the phase instrument also compares the answers a program holds on its way, the empty one included
     assert all(family(n).canonical([]) == [] for n in NAMES if family(n).canonical is not None)
     # everywhere else an answer is its own solution: agents, facilities, positions and orders are not interchangeable
@@ -891,7 +908,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "congested-routing": "g20-k200-c4-10", "latin-square-completion": "n25-h42",
     "range-assignment": "n150-uniform", "three-index-assignment": "n60-h1000",
     "communication-tree": "n100-uniform-w100", "sequence-alignment": "k12-l120-c03-i02",
-    "lattice-folding": "n80-h40", "graph-drawing": "n50-m130",
+    "lattice-folding": "n80-h40", "graph-drawing": "n50-m130", "maximum-parsimony": "n80-l200-c45",
 }
 
 
@@ -1036,6 +1053,15 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "a vertex left out": "answer[:-1]",
         "points as floats": "[[x + 0.5, y] for x, y in answer]",
         "points as tuples of a flat list": "[c for p in answer for c in p]",
+    },
+    "maximum-parsimony": {
+        "sequence 0 left out": "answer[1]",
+        "sequence 0 twice": "[answer, 0]",
+        "three entries at the top": "[0, answer[1][0], answer[1][1]]",
+        "an index out of range": "[answer, len(sequences)]",
+        "sequence 0 as a float": "[0.0, answer[1]]",
+        "sequence 0 as a bool": "[False, answer[1]]",
+        "the indices as a flat list": "list(range(len(sequences)))",
     },
 }
 
