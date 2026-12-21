@@ -19,17 +19,15 @@ import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
-from functools import lru_cache
 from pathlib import Path
 
 import torch
 
 from evotaste import config, episode, paths
-from evotaste.open_tasks import problems, roles
-from evotaste.open_tasks.harness import SCORING, score_attempts
-from evotaste.prompts import check_template, prompt_ids
+from evotaste.open_tasks import problems
+from evotaste.open_tasks.harness import SCORING
+from evotaste.prompts import check_template
 from evotaste.records import append_jsonl, filter_jsonl, now, read_json, read_jsonl, write_json, write_jsonl_gz
-from evotaste.sampler import Sample
 from evotaste.seeds import stable_seed
 from evotaste.stages import sha256_file
 from evotaste.trainer import MemberWeights, NonFiniteError, Sequence, adapter_sha256, advantages, load_optimizer
@@ -94,7 +92,6 @@ class Run:
         check_template(self.tokenizer, self.cfg.profile.thinking_switch, self.cfg.model)
         self.policy = None
         self.sampler = None
-        self.prompt = lru_cache(maxsize=4096)(lambda question: prompt_ids(self.tokenizer, question))
 
     def load_tokenizer(self):
         from transformers import AutoTokenizer
@@ -114,35 +111,6 @@ class Run:
     @property
     def base_probe(self) -> dict:
         return read_json(self.dir / "base" / "probe_summary.json")
-
-
-def _mean(values) -> float:
-    values = list(values)
-    return sum(values) / len(values)
-
-
-def summarize(records: list[dict]) -> dict:
-    """What a set of single attempts shows (a label's evaluation): the mean reward and the share
-    of valid programs, overall, by role and by family; the share cut off at the token limit and the mean length.
-    Validity is reported next to every score, so that writing a program that runs is not mistaken for solving
-    better."""
-    def by(key: str, what: str) -> dict:
-        return {x: _mean(r[what] for r in records if r[key] == x) for x in sorted({r[key] for r in records})}
-
-    return {"n": len(records), "score": _mean(r["reward"] for r in records),
-            "valid": _mean(r["valid"] for r in records), "score_by_role": by("role", "reward"),
-            "valid_by_role": by("role", "valid"), "score_by_family": by("family", "reward"),
-            "truncated": _mean(r["finish_reason"] != "stop" for r in records),
-            "completion_tokens": _mean(r["completion_tokens"] for r in records)}
-
-
-def attempt_records(pairs: list[tuple[dict, Sample]]) -> list[dict]:
-    """One record per (problem, sample), all scored in one batch: the problem's id, family and role, the sample, and
-    the harness's record of its program (harness.score_attempts)."""
-    scored = score_attempts([(problem, sample.text, sample.finish_reason) for problem, sample in pairs])
-    return [{"problem": p["id"], "family": p["family"], "role": roles()[p["family"]], "text": s.text,
-             "completion_tokens": len(s.token_ids), "finish_reason": s.finish_reason, "logprob": s.logprob, **a}
-            for (p, s), a in zip(pairs, scored)]
 
 
 def probe(run: Run, model: str, *seed_parts) -> list[dict]:

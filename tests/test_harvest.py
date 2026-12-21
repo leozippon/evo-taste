@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import yaml
 
-from evotaste import episode, evaluate, harvest, member as member_module, open_tasks
+from evotaste import episode, evaluate, harvest, open_tasks
 from evotaste.open_tasks import problems
 from evotaste.records import read_jsonl_gz
 from tests import engine_fakes
@@ -39,8 +39,7 @@ def repo(tmp_path, monkeypatch, base_model):
     (tmp_path / "docs" / "blind-ledger.md").write_text(LEDGER)
     git("add", "docs/blind-ledger.md")
     git("commit", "-qm", "ledger")
-    for module in (member_module, episode):  # evaluation's attempts and training's episodes
-        monkeypatch.setattr(module, "score_attempts", engine_fakes.stub_scores)
+    monkeypatch.setattr(episode, "score_attempts", engine_fakes.stub_scores)
     monkeypatch.setattr(open_tasks, "_UNSEALED", None)  # whatever a test unseals is sealed again after it
     for module in (evaluate, harvest):
         monkeypatch.setattr(module, "Run", engine_fakes.FakeRun)
@@ -86,7 +85,7 @@ def test_rank_writes_the_manifest_the_same_every_time(repo):
     m = yaml.safe_load(text)
     summary, _ = evaluate.read(run_dir, "final")
     assert (m["run"], m["revision"], m["scoring"]) == ("r", "rev", harvest.SCORING)
-    assert m["problems_sha256"] == summary["problems_sha256"] and m["harvest"]["samples"] == 2
+    assert m["problems_sha256"] == summary["problems_sha256"] and m["harvest"]["episodes"] == 2
     assert m["base"]["selection"] == pytest.approx(summary["adapters"]["base"]["score_by_role"]["selection"], abs=1e-6)
     for part, tag, step in (("harvest", "final", 4), ("early", "early", 2)):
         h, s = m[part], evaluate.read(run_dir, tag)[0]["adapters"]
@@ -215,8 +214,8 @@ def test_the_blind_evaluation_opens_the_blind_families_once_for_exactly_the_mani
     assert [p["id"] for p in read_jsonl_gz(out / "problems.jsonl.gz")] == built
     assert not any("tsp" in p.read_text(errors="ignore") for p in (run_dir / "problems").rglob("*") if p.is_file())
     summary, records = evaluate.read(run_dir, "blind")
-    assert sorted(summary["adapters"]) == sorted(labels) and summary["samples"] == 2
-    assert {r["role"] for r in records} == {"blind"} and len(records) == len(labels) * 8 * 2
+    assert sorted(summary["adapters"]) == sorted(labels) and summary["episodes"] == 2
+    assert {r["role"] for r in records} == {"blind"} and len(episode.returned(records)) == len(labels) * 8 * 2
     for e in manifest["harvest"]["members"]:
         assert summary["adapters"][f"{e['member']}@4"]["adapter_sha256"] == e["adapter_sha256"]
     assert len(samplers) == served + 1
@@ -283,7 +282,7 @@ def test_a_run_of_baselines_only_ranks_nothing_and_is_opened_under_the_same_guar
     ranked, m = (yaml.safe_load(harvest.manifest_path(name).read_text()) for name in ("r", "v"))
     assert list(m) == list(ranked) and list(m["harvest"]) == list(ranked["harvest"])  # the same keys
     h, s = m["harvest"], evaluate.read(v, "final")[0]["adapters"]
-    assert (h["tag"], h["step"], h["samples"], h["harvested"], h["top3"], m["early"]) == ("final", 4, 2, None, [], None)
+    assert (h["tag"], h["step"], h["episodes"], h["harvested"], h["top3"], m["early"]) == ("final", 4, 2, None, [], None)
     assert [(e["member"], e["role"], e["rank"], e["lr"]) for e in h["members"]] == [
         ("v1", "baseline", None, 1e-3), ("v2", "baseline", None, 5e-4)]
     assert all(e["adapter_sha256"] == s[f"{e['member']}@4"]["adapter_sha256"] for e in h["members"])
@@ -335,7 +334,8 @@ def test_the_report_sets_every_adapter_against_another_run_on_the_same_blind_pro
     assert ref["minus"]["base"]["base"] == {"value": 0.0, "ci": [0.0, 0.0]}
 
     def mean(run, label):
-        return float(np.mean([r["reward"] for r in evaluate.read(run, "blind")[1] if r["adapter"] == label]))
+        return float(np.mean([r["reward"] for r in episode.returned(evaluate.read(run, "blind")[1])
+                              if r["adapter"] == label]))
     assert ref["minus"]["v2@4"][harvested]["value"] == pytest.approx(mean(v, "v2@4") - mean(run_dir, harvested),
                                                                      abs=1e-4)
     assert ref["scores"]["w@4"]["value"] == pytest.approx(mean(run_dir, "w@4"), abs=1e-4)
@@ -353,9 +353,10 @@ def test_the_report_sets_every_adapter_against_another_run_on_the_same_blind_pro
 
 
 def records_of(scores: dict, flagged=()) -> list[dict]:
-    """Evaluation records with the given score of each label at each problem (two attempts each, equal), of two
-    blind families; `flagged`: (label, problem index) pairs whose first attempt shows introspection."""
-    return [{"adapter": label, "problem": f"f{k % 2}/p{k}", "family": f"f{k % 2}", "role": "blind", "sample": i,
+    """The returned programs of an evaluation with the given score of each label at each problem (two episodes each,
+    equal), of two blind families; `flagged`: (label, problem index) pairs whose first episode's program shows
+    introspection."""
+    return [{"adapter": label, "problem": f"f{k % 2}/p{k}", "family": f"f{k % 2}", "role": "blind", "episode": i,
              "reward": float(x) if not (i == 0 and (label, k) in flagged) else 1.0,
              "introspection": ["closure"] if i == 0 and (label, k) in flagged else []}
             for label, row in scores.items() for k, x in enumerate(row) for i in range(2)]

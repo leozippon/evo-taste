@@ -1,15 +1,18 @@
-"""Evaluation on a run's fixed problems: the grid of a tag, its shards, a kill and the resume, the summary by role."""
+"""Evaluation by episodes on a run's fixed problems: the grid of a tag, its shards, a kill and the resume, the summary
+by role, and a tag under other settings refused."""
 
 import contextlib
+import dataclasses
 
 import pytest
 
-from evotaste import episode, evaluate, member as member_module, stages
+from evotaste import episode, evaluate, stages
 from evotaste.records import read_json
 from tests import engine_fakes
 from tests.conftest import make_policy
 
 MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]
+TURNS = engine_fakes.EPISODE["turns"]
 
 
 @pytest.fixture(scope="module")
@@ -27,7 +30,7 @@ def trained(tmp_path_factory, base_model):
 def evaluator(trained, tmp_path, monkeypatch, base_model):
     """evaluate.evaluate on the trained run with stand-ins for the tokenizer, the scorer and the server; the sampler
     it serves dies at its `fail_at`-th generation."""
-    monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+    monkeypatch.setattr(episode, "score_attempts", engine_fakes.stub_scores)
     monkeypatch.setattr(evaluate, "Run", engine_fakes.FakeRun)
     monkeypatch.setattr(evaluate, "run_server", lambda run, overrides, label: None)
     monkeypatch.setattr(evaluate, "revision", lambda name: "rev")
@@ -40,14 +43,14 @@ def evaluator(trained, tmp_path, monkeypatch, base_model):
     serving.fail_at = None
     monkeypatch.setattr(evaluate, "serving", serving)
 
-    def run(adapters="base,a@2,b@2", samples=2, shard="0/1", tag=None, chunk=2):
-        evaluate.run_evaluation(trained, adapters.split(","), samples, shard, tag, chunk, {})
-        return evaluate.tag_dir(trained, tag or f"x{samples}")
+    def run(adapters="base,a@2,b@2", episodes=2, shard="0/1", tag=None, chunk=2):
+        evaluate.run_evaluation(trained, adapters.split(","), episodes, shard, tag, chunk, {})
+        return evaluate.tag_dir(trained, tag or f"x{episodes}")
     return run, serving, samplers
 
 
 def grid(records):
-    return sorted((r["adapter"], r["problem"], r["sample"]) for r in records)
+    return sorted((r["adapter"], r["problem"], r["episode"], r["turn"]) for r in records)
 
 
 def test_shards_make_the_grid_once_and_the_summary_is_by_role(evaluator, trained):
@@ -57,24 +60,30 @@ def test_shards_make_the_grid_once_and_the_summary_is_by_role(evaluator, trained
     run(shard="1/2", tag="sharded")
     summary, records = evaluate.read(trained, "sharded")
     fixed = [p["id"] for p in engine_fakes.FakeRun(trained).fixed]
-    assert grid(records) == sorted((a, p, k) for a in ("base", "a@2", "b@2") for p in fixed for k in range(2))
-    # an attempt's seed is the adapter's content and the problem: one process makes the same records as two shards
+    assert grid(records) == sorted((a, p, e, t) for a in ("base", "a@2", "b@2") for p in fixed for e in range(2)
+                                   for t in range(TURNS + 1))
+    # a turn's seed is the adapter's content, the problem, the episode and the turn: one process makes the same records
+    # as two shards
     whole = run(tag="whole")
     assert stages.read_stage(whole, read_json(whole / "manifest.json")["settings"]) == records
     by = summary["adapters"]
     assert list(by) == ["base", "a@2", "b@2"] and by["base"]["adapter_sha256"] is None
-    assert by["a@2"]["adapter_sha256"] != by["b@2"]["adapter_sha256"] and by["a@2"]["n"] == 8
+    assert by["a@2"]["adapter_sha256"] != by["b@2"]["adapter_sha256"] and by["a@2"]["episodes"] == 8
     assert set(by["a@2"]["score_by_role"]) == set(by["a@2"]["valid_by_role"]) == {"training", "selection"}
-    mine = [r for r in records if r["adapter"] == "a@2"]
-    assert by["a@2"]["score"] == pytest.approx(sum(r["reward"] for r in mine) / 8)
+    mine = episode.returned([r for r in records if r["adapter"] == "a@2"])  # one program per episode
+    assert len(mine) == 8 and by["a@2"]["score"] == pytest.approx(sum(r["reward"] for r in mine) / 8)
     assert by["a@2"]["valid_by_role"]["selection"] == pytest.approx(
         sum(r["valid"] for r in mine if r["role"] == "selection") / 4)
-    assert (summary["samples"], summary["scoring"]) == (2, evaluate.SCORING)
+    # the manifest holds the episode's settings, the system sentence and the words included
+    assert (summary["episodes"], summary["scoring"]) == (2, evaluate.SCORING)
+    assert summary["episode"] == {**engine_fakes.EPISODE, "texts": episode.TEXTS}
 
 
 def test_a_killed_evaluation_resumes_and_makes_only_what_is_missing(evaluator, trained):
     run, serving, samplers = evaluator
-    serving.fail_at = 4
+    # chunk 2 starts once chunk 0 has played its turns, so chunk 0's are among the first 2 * TURNS generations: dying
+    # at the next one leaves chunk 0 written and the dying chunk not
+    serving.fail_at = 2 * TURNS + 1
     with pytest.raises(RuntimeError, match="killed"):
         run(tag="killed")
     out = evaluate.tag_dir(trained, "killed")
@@ -84,7 +93,7 @@ def test_a_killed_evaluation_resumes_and_makes_only_what_is_missing(evaluator, t
         evaluate.read(trained, "killed")
     serving.fail_at = None
     run(tag="killed")
-    assert samplers[-1].calls == len(left)
+    assert samplers[-1].calls == len(left) * TURNS  # a chunk holds one adapter's episodes, played turn by turn
     # and serves only the adapters the missing chunks need (four problems per adapter, two per chunk)
     assert {v.rsplit("@", 1)[0] for v in samplers[-1].versions} == {("base", "a@2", "b@2")[c // 2] for c in left} - {
         "base"}
@@ -95,9 +104,18 @@ def test_a_killed_evaluation_resumes_and_makes_only_what_is_missing(evaluator, t
 
 def test_a_tag_is_one_grid_and_labels_name_kept_adapters(evaluator, trained, monkeypatch):
     run, _, samplers = evaluator
-    for change in ({"samples": 3}, {"adapters": "base,a@2"}, {"chunk": 4}):
+    for change in ({"episodes": 3}, {"adapters": "base,a@2"}, {"chunk": 4}):
         with pytest.raises(SystemExit, match="other settings|recorded"):
             run(tag="whole", **change)
+
+    class OtherSentence(engine_fakes.FakeRun):  # the same run under another system sentence
+        def __init__(self, run_dir):
+            super().__init__(run_dir)
+            self.cfg = dataclasses.replace(self.cfg, episode=dataclasses.replace(self.cfg.episode, system="Be brief."))
+    monkeypatch.setattr(evaluate, "Run", OtherSentence)
+    with pytest.raises(SystemExit, match="other settings .episode differ"):
+        run(tag="whole")
+    monkeypatch.setattr(evaluate, "Run", engine_fakes.FakeRun)
     assert not samplers  # refused before any server
     run_obj = engine_fakes.FakeRun(trained)
     assert evaluate.expand_adapters(run_obj, ["base", "population@2", "a@2"]) == ["base", "a@2", "b@2"]
@@ -119,8 +137,7 @@ def test_the_population_at_a_step_is_every_member_s_last_kept_adapter_by_then(tm
     """A member that failed earlier takes part with what it has; one that has nothing yet stops the command."""
     from tests.test_failure import faulty
 
-    for module in (member_module, episode):  # evaluation's attempts and training's episodes
-        monkeypatch.setattr(module, "score_attempts", engine_fakes.stub_scores)
+    monkeypatch.setattr(episode, "score_attempts", engine_fakes.stub_scores)
     members = [*MEMBERS, {"id": "w", "seed": 3, "role": "baseline"}]
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", members)
     faulty(monkeypatch, "b", 3, times=99)  # b fails at step 3, after its adapter of step 2 is kept

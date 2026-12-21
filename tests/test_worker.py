@@ -17,7 +17,7 @@ from tests.conftest import TINY_PROFILE, make_policy
 
 CONFIG = {"name": "r", "model": "tiny", "seed": 3, "fixed_seed": 5, "episode": engine_fakes.EPISODE,
           "training": {"steps": 2, "problems": 2, "episodes": 2, "lr": 1e-3, "keep": [1, 2]},
-          "probes": {"every": 1, "episodes": 1, "max_tokens": 12},
+          "probes": {"every": 1, "episodes": 1},
           "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "role": "baseline"}]}
 TURNS = engine_fakes.EPISODE["turns"]
 

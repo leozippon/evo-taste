@@ -113,7 +113,6 @@ class Training:
 class Probes:
     every: int  # probe every `every` steps and after the last step
     episodes: int  # episodes of each probed problem
-    max_tokens: int = 4096  # the limit of evaluation answers
     # fixed settings of each family that a probe uses (default: all of them; evaluation always uses all): a seeded
     # choice made when the run is prepared, the same for the base model, every member and every probe step
     settings: int | None = None
@@ -277,8 +276,8 @@ def parse(data: dict) -> RunConfig:
             raise ValueError(f"member {m.id}: role must be one of {ROLES}")
         _check_training(f"member {m.id}", cfg.training_of(m))  # also validates the overrides
     probes = cfg.probes
-    if min(probes.every, probes.episodes, probes.max_tokens, 1 if probes.settings is None else probes.settings) < 1:
-        raise ValueError("config.probes: every, episodes, max_tokens and settings must be >= 1")
+    if min(probes.every, probes.episodes, 1 if probes.settings is None else probes.settings) < 1:
+        raise ValueError("config.probes: every, episodes and settings must be >= 1")
     return cfg
 
 

@@ -48,7 +48,7 @@ def test_config_refusals(tmp_path):
 
 
 def _ok(seed=0):
-    """Valid samples of 8 per problem at 12 problems, 8 of training and 4 of selection, some with fewer valid."""
+    """Valid episodes of 8 per problem at 12 problems, 8 of training and 4 of selection, some with fewer valid."""
     rng = np.random.default_rng(seed)
     uids = [f"fam{k % 3}/p{k}" for k in range(12)]
     role = {u: "training" if k < 8 else "selection" for k, u in enumerate(uids)}
@@ -66,9 +66,9 @@ def test_pairs_are_of_valid_attempts_capped_balanced_and_seeded():
     assert len({p["id"] for p in pairs}) == len(pairs)
     for p in pairs:
         for side in ("a", "b"):
-            assert p[side]["sample"] in ok[p[side]["label"]][p["problem"]]  # a valid attempt at that problem
+            assert p[side]["episode"] in ok[p[side]["label"]][p["problem"]]  # a valid attempt at that problem
         if p["kind"] in ("member-member", "base-base"):
-            assert p["a"]["label"] == p["b"]["label"] and p["a"]["sample"] != p["b"]["sample"]
+            assert p["a"]["label"] == p["b"]["label"] and p["a"]["episode"] != p["b"]["episode"]
         if p["kind"] == "lineage":
             assert MEMBERS[p["a"]["label"]]["step"] == MEMBERS[p["b"]["label"]]["step"] == p["step"]
             assert p["a"]["label"] != p["b"]["label"]
@@ -159,8 +159,8 @@ def test_rank_correlation_and_its_exact_permutation_p():
 
 def _records():
     """Two problems, one per role; the base model scores 0.4 and 0.2, the member 0.6 and 0.2 (one invalid)."""
-    def r(label, uid, role, sample, reward, valid=True, program="def f():\n    pass"):
-        return {"adapter": label, "problem": uid, "family": uid.split("/")[0], "role": role, "sample": sample,
+    def r(label, uid, role, e, reward, valid=True, program="def f():\n    pass"):
+        return {"adapter": label, "problem": uid, "family": uid.split("/")[0], "role": role, "episode": e,
                 "reward": reward, "valid": valid, "program": program,
                 "introspection": ["closure", "function attribute"] if reward == 0.8 else []}
     return {"base": [r("base", "a/1", "training", 0, 0.4), r("base", "a/1", "training", 1, 0.4),
@@ -300,19 +300,20 @@ def test_the_reader_sample_spreads_over_kinds_families_and_verdicts():
 
 @pytest.fixture
 def evaluated(tmp_path, monkeypatch):
-    """A run with a complete evaluation of the base model and two members: eight samples of each of the four fixed
-    problems, most valid, their programs marked by label and sample."""
+    """A run with a complete evaluation of the base model and two members: eight episodes of each of the four fixed
+    problems, most returning a valid program, their programs marked by label and episode. Each episode's record that
+    counts at its end is its second turn's; its first turn's program is the given one, which a reader never sees."""
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}])
     labels = ["base", "a@4", "b@4"]
     fixed = engine_fakes.FakeRun(run_dir).fixed
-    records = [{"adapter": label, "adapter_sha256": None, "sample": k, "problem": p["id"], "family": p["family"],
-                "role": "training" if p["family"] in ("makespan", "set-cover") else "selection",
-                "reward": 0.1 * (k + 1), "valid": k != 7, "program": f"# {label} {p['id']} {k}", "instances": [],
-                "introspection": [],
+    records = [{"adapter": label, "adapter_sha256": None, "episode": k, "turn": t, "counts": 1, "problem": p["id"],
+                "family": p["family"], "role": "training" if p["family"] in ("makespan", "set-cover") else "selection",
+                "reward": 0.1 * (k + 1), "valid": k != 7, "program": f"# {label} {p['id']} {k}" if t else "# given",
+                "instances": [], "introspection": [],
                 "completion_tokens": 5, "finish_reason": "stop", "status": "ok" if k != 7 else "crash"}
-               for label in labels for p in fixed for k in range(8)]
+               for label in labels for p in fixed for k in range(8) for t in (0, 1)]
     out = evaluate.tag_dir(run_dir, "e4")
-    settings = {"scoring": evaluate.SCORING, "samples": 8}
+    settings = {"scoring": evaluate.SCORING, "episodes": 8}
     stages.open_stage(out, settings, len(records), len(records))
     write_jsonl_gz(stages.chunk_path(out, 0), records)
     write_json(out / "summary.json", {**settings, "adapters": {label: {} for label in labels}})
@@ -329,7 +330,7 @@ def test_stages_chain_by_what_they_read_and_refuse_anything_else(evaluated, tmp_
     groups, shas = cmp.read_evaluations(cfg)
     pairs = stages.read_stage(out / "pairs", cmp.settings(cfg, "pairs", shas))
     assert {p["kind"] for p in pairs} == set(cmp.KINDS)
-    assert all(p["a"]["sample"] != 7 != p["b"]["sample"] for p in pairs)  # sample 7 of every problem is invalid
+    assert all(p["a"]["episode"] != 7 != p["b"]["episode"] for p in pairs)  # episode 7 of every problem is invalid
     drawn = (out / "pairs" / "chunk-00000.jsonl.gz").read_bytes()
     cmp.run_pairs(cfg)  # the pairs are never redrawn
     assert (out / "pairs" / "chunk-00000.jsonl.gz").read_bytes() == drawn
@@ -339,7 +340,7 @@ def test_stages_chain_by_what_they_read_and_refuse_anything_else(evaluated, tmp_
     cmp.run_phases(cfg)
     for label in groups:
         readings = stages.read_stage(out / "phases" / label, cmp.settings(cfg, "phases", shas, label))
-        assert len(readings) == 4 * 7 and set(readings[0]) >= {"problem", "family", "role", "sample", "reward", "phase"}
+        assert len(readings) == 4 * 7 and set(readings[0]) >= {"problem", "family", "role", "episode", "reward", "phase"}
     monkeypatch.setattr(phases, "READING", phases.READING + 1)  # another version of the instrument
     with pytest.raises(SystemExit, match="other settings .reading differ"):
         cmp.run_phases(cfg)
@@ -409,7 +410,7 @@ def test_the_judge_stage_asks_once_more_and_the_report_reads_every_stage(evaluat
     j = judge.load_config(cfg["judge"])
     questions = {p["id"]: p["question"] for p in engine_fakes.FakeRun(run_dir).fixed}
     prompts = [judge.prompt(WordTokenizer(), j, questions[p["problem"]], *(
-        f"# {p[s]['label']} {p['problem']} {p[s]['sample']}" for s in ("a", "b")))[0] for p in pairs]
+        f"# {p[s]['label']} {p['problem']} {p[s]['episode']}" for s in ("a", "b")))[0] for p in pairs]
 
     cmp.run_judge(cfg, "0/1", {})
     judged = stages.read_stage(out / "judge", cmp.settings(cfg, "judge", shas))
@@ -425,7 +426,7 @@ def test_the_judge_stage_asks_once_more_and_the_report_reads_every_stage(evaluat
     for s, k in zip(sample, key):
         pair = by_id[k["pair"]]
         assert s["problem"] == questions[pair["problem"]] and k["relation"] == pair["relation"]
-        assert s["program_a"] == f"# {pair['a']['label']} {pair['problem']} {pair['a']['sample']}"
+        assert s["program_a"] == f"# {pair['a']['label']} {pair['problem']} {pair['a']['episode']}"
     n_requests = len(JudgeSampler.requests)
     cmp.run_judge(cfg, "0/1", {})  # complete: nothing is asked again
     assert len(JudgeSampler.requests) == n_requests

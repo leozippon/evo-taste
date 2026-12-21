@@ -11,7 +11,8 @@ The config names the run, its evaluation tags and the labels read from each (a l
 is the base model's (every other is `<member>@<step>`), the caps and the judge's file. The base model is the
 adapter-free member: a config whose only label is the base model's gives its own variation of method, the floor.
 
-Pairs are of valid attempts at one problem, the side shown first a seeded coin flip:
+An attempt here is the program an episode returns (episode.returned), one per episode of the evaluation. Pairs are of
+valid attempts at one problem, the side shown first a seeded coin flip:
 
   member-base    a member's attempt against the base model's
   member-member  two attempts of one member
@@ -40,7 +41,7 @@ from pathlib import Path
 
 import yaml
 
-from evotaste import evaluate, paths, stages
+from evotaste import episode, evaluate, paths, stages
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
 from evotaste.method import judge, phases
 from evotaste.open_tasks import family, problems
@@ -86,28 +87,28 @@ def members(cfg: dict) -> dict[str, dict]:
 
 
 def read_evaluations(cfg: dict) -> tuple[dict[str, list[dict]], dict[str, str]]:
-    """(label -> its records, tag -> SHA-256 of its summary), from complete evaluations of the run, each label from
-    the tag that names it."""
+    """(label -> its returned programs' records, one per episode, tag -> SHA-256 of its summary), from complete
+    evaluations of the run, each label from the tag that names it."""
     groups, shas = {}, {}
     for tag, labels in cfg["tags"].items():
         summary, records = evaluate.read(paths.run(cfg["run"]), tag)
         missing = set(labels) - set(summary["adapters"])
         if missing:
             raise SystemExit(f"{evaluate.tag_dir(paths.run(cfg['run']), tag)}: no records of {sorted(missing)}")
-        groups |= {label: [r for r in records if r["adapter"] == label] for label in labels}
+        groups |= {label: episode.returned([r for r in records if r["adapter"] == label]) for label in labels}
         shas[tag] = stages.sha256_file(evaluate.tag_dir(paths.run(cfg["run"]), tag) / "summary.json")
     return groups, shas
 
 
 def valid(groups: dict[str, list[dict]]) -> tuple[dict, dict, dict]:
-    """(label -> problem -> sorted samples of valid attempts, problem -> role, problem -> family)."""
+    """(label -> problem -> sorted episodes whose returned program is valid, problem -> role, problem -> family)."""
     out, role, fam = {}, {}, {}
     for label, rs in groups.items():
         out[label] = collections.defaultdict(list)
         for r in rs:
             role[r["problem"]], fam[r["problem"]] = r["role"], r["family"]
             if r["valid"]:
-                out[label][r["problem"]].append(r["sample"])
+                out[label][r["problem"]].append(r["episode"])
         for v in out[label].values():
             v.sort()
     return out, role, fam
@@ -138,14 +139,15 @@ def lineage_pairs(members: dict, k: int, seed: int) -> list[tuple[str, str]]:
 
 def build_pairs(ok: dict, role: dict, fam: dict, base: str, members: dict, seed: int, caps: dict,
                 k: int) -> list[dict]:
-    """The pairs of every kind (see the module docstring); ok[label][problem]: sorted samples of valid attempts."""
+    """The pairs of every kind (see the module docstring); ok[label][problem]: sorted episodes whose returned program
+    is valid."""
     pairs = []
 
     def rng(*key):
         return random.Random(stable_seed("comparison", seed, *key))
 
-    def side(label, sample):
-        return {"label": label, "sample": sample}
+    def side(label, e):
+        return {"label": label, "episode": e}
 
     def add(kind, unit, u, x, y, **extra):
         pid = f"{kind}:{unit}:{u}"
@@ -235,12 +237,12 @@ def measure_label(out: Path, expected: dict, records: list[dict], by_id: dict) -
     instrument on its problem (`by_id`). Made once; a stage of other settings is refused."""
     if stages.chunk_path(out, 0).exists():
         return stages.read_stage(out, expected)
-    rs = sorted((r for r in records if r["valid"]), key=lambda r: (r["problem"], r["sample"]))
+    rs = sorted((r for r in records if r["valid"]), key=lambda r: (r["problem"], r["episode"]))
     readings = phases.measure([(family(r["family"]), by_id[r["problem"]], r["program"],
                                 [x["value"] for x in r["instances"]]) for r in rs])
     stages.open_stage(out, expected, len(rs), max(len(rs), 1))
     write_jsonl_gz(stages.chunk_path(out, 0), [
-        {k: r[k] for k in ("problem", "family", "role", "sample", "reward")} | reading
+        {k: r[k] for k in ("problem", "family", "role", "episode", "reward")} | reading
         for r, reading in zip(rs, readings)])
     log.info("%s: %d valid attempts read and measured", out, len(rs))
     return stages.read_stage(out, expected)
@@ -262,11 +264,11 @@ def run_judge(cfg: dict, shard: str, overrides: dict) -> None:
     j = judge.load_config(cfg["judge"])
     expected = settings(cfg, "judge", shas)
     pairs = stages.read_stage(out / "pairs", settings(cfg, "pairs", shas))
-    programs = {(label, r["problem"], r["sample"]): r["program"] for label, rs in groups.items() for r in rs}
+    programs = {(label, r["problem"], r["episode"]): r["program"] for label, rs in groups.items() for r in rs}
     questions = {p["id"]: p["question"] for p in problems.fixed(paths.run(cfg["run"]))}
     model = j["model"]
     tok = AutoTokenizer.from_pretrained(paths.model(model), local_files_only=True)
-    built = [judge.prompt(tok, j, questions[p["problem"]], *(programs[(p[s]["label"], p["problem"], p[s]["sample"])]
+    built = [judge.prompt(tok, j, questions[p["problem"]], *(programs[(p[s]["label"], p["problem"], p[s]["episode"])]
                                                              for s in ("a", "b"))) for p in pairs]
     judge.check_lengths([ids for ids, _ in built], j)
     stages.open_stage(out / "judge", expected, len(pairs), j["chunk_pairs"])
@@ -295,7 +297,7 @@ def write_reader_sample(out: Path, j: dict, seed: int, records: list[dict], ques
     for n, r in enumerate(judge.reader_sample(records, j["reader_sample"], seed), 1):
         rid = f"r{n:03d}"
         sample.append({"reader_id": rid, "family": r["family"], "problem": questions[r["problem"]],
-                       **{f"program_{s}": programs[(r[s]["label"], r["problem"], r[s]["sample"])] for s in ("a", "b")}})
+                       **{f"program_{s}": programs[(r[s]["label"], r["problem"], r[s]["episode"])] for s in ("a", "b")}})
         key.append({"reader_id": rid, "pair": r["id"], "kind": r["kind"], "label_a": r["a"]["label"],
                     "label_b": r["b"]["label"], "relation": r["relation"]})
     atomic_write(out / "reader-key.jsonl", "".join(json.dumps(k) + "\n" for k in key).encode())

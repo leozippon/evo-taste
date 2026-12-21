@@ -19,7 +19,7 @@ Internal notes on the task environment as it now is: the families and their role
 | `evotaste/method/report.py`, `stats.py` | its report |
 | `evotaste/method/run_report.py` | a run at a glance over its probe steps |
 | `evotaste/episode.py` | episodes: the given program, the turns, the feedback from practice instances, which program counts |
-| `evotaste/refine.py` | the refinement census: episodes of an adapter at the probe problems, and its report |
+| `evotaste/refine.py` | the report on how one adapter's episodes in an evaluation refine their programs (the census is the base model's evaluation) |
 
 All commands run from the repository root after `source scripts/env.sh`.
 
@@ -31,8 +31,8 @@ All commands run from the repository root after `source scripts/env.sh`.
 | Method comparison: pairs, phase readings (no GPU) | `python -m evotaste.method.comparison pairs\|phases configs/comparison/<name>.yaml` |
 | Method comparison: the judge (one card with 42 GB free) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.method.comparison judge configs/comparison/<name>.yaml [--shard i/n]` |
 | Its report (no GPU) | `python -m evotaste.method.report configs/comparison/<name>.yaml [--labels FILE ...] [--boot 1000]` |
-| Refinement census (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.refine run <name> --turns 4 --episodes 8 --tag T [--adapter base] [--system S] [--max-tokens N]` |
-| Its report (no GPU) | `python -m evotaste.refine report <name> --tag T` |
+| Refinement census (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.evaluate run <name> --adapters base --episodes 8 --tag T` |
+| How an adapter refines in an evaluation (no GPU) | `python -m evotaste.refine report <name> --tag T [--adapter base]` |
 
 ## Families and roles
 
@@ -251,9 +251,7 @@ Members train and are probed by episodes under the run's `episode` settings, whi
 
 ## Refinement census
 
-Can a model improve its program from what the sandbox says about it? The census (`evotaste/refine.py`) measures this without training: episodes of the base model or of a kept adapter at every probe problem of a run, `--turns` turns each, under the system sentence `--system S` (the engine's `prompts.SYSTEM_PROMPT` unless given) and with answers of up to `--max-tokens N` tokens (the run's probe limit unless given). The settings record the sentence, the limit, the context of 32,768 tokens and the texts, so a census keeps the wording it was made with, and the report names them.
-
-A census is a stage in `runs/<name>/refine/<tag>/` with one record per problem, episode and turn. It is made and resumed chunk by chunk like an evaluation. The report gives, overall, by role and by family, with the bootstrap over problems within families:
+Can a model improve its program from what the sandbox says about it? The census measures this without training: it is the base model's evaluation by eight episodes at every fixed problem of a run (`evaluate run --adapters base --episodes 8`), under the run's episode settings, made and resumed chunk by chunk like any evaluation (`docs/dev/ENGINE_NOTES.md`, "Evaluation"). Its manifest records the turns, the token limit, the context, the system sentence and the texts, so a census keeps the wording it was made with. The report (`evotaste/refine.py`) reads one adapter's episodes in a complete evaluation, the base model's by default, so the same report describes a kept adapter's episodes. It names the settings and gives, overall, by role and by family, with the bootstrap over problems within families:
 
 - per turn, the valid share and mean hidden reward of the turn's program, and its mean practice score;
 - per turn from turn 0, the hidden reward of the program that counts if the episode stops there, and its gain over the given program;
@@ -267,7 +265,7 @@ The last two are the control for the second. The program that counts after k tur
 
 Read the like-against-like figure, not the one before it, whenever first answers are cut off more often than later ones. A cut-off answer has no program. A model that reasons at length before its first program then loses many first attempts and few later turns, and the plain comparison credits feedback with the difference. For the untrained 27B the plain figure is +0.06 to +0.08 and the like-against-like figure is zero.
 
-It writes `report.txt` and `figures.json` to `results/<name>/refine/<tag>/`.
+It writes `report.txt` and `figures.json` to `results/<name>/refine/<tag>/<adapter>/`. The census of the untrained 27B on 20 December was made by the code at the tag `single-attempt-engine-2026-12-21`, as its own stage in `runs/<name>/refine/<tag>/` over the probe problems; this code cannot read it.
 
 ## Known limitations
 

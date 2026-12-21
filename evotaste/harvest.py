@@ -16,15 +16,16 @@ rank    From a complete evaluation of every member's last kept adapter and the b
         that has not failed has reached. Writes the manifest docs/harvest/<name>.yaml, which is what gets
         committed: no time in it, the same inputs give the same file.
 blind   The evaluation of exactly the manifest's adapters (every member's and baseline's last, the early harvest's
-        if there is one) and the base model on the blind families' fixed problems, with the harvest's sample count.
+        if there is one) and the base model on the blind families' fixed problems, with the harvest's episodes.
         `blind_guard` refuses unless the manifest is committed at HEAD and unmodified and every adapter has the hash
         it names; every invocation is appended to docs/blind-ledger.md before anything is built or generated. Only
         then is the process unsealed (open_tasks.unseal) and the blind problems built, into the evaluation's own
         directory <name>/eval/blind/. Nothing else builds, loads or scores a blind family.
-method  After the blind evaluation, the phase instrument on the valid attempts of every member's last adapter: in
-        the harvest's evaluation (training and selection families) and in the blind evaluation, whose programs it runs
-        again on that evaluation's own problems under that evaluation's receipt, the ledger line of its opening
-        (`blind_receipt`); nothing is generated and no line is added. Stages under results/<name>/harvest/phases/.
+method  After the blind evaluation, the phase instrument on the valid returned programs (one per episode,
+        episode.returned) of every member's last adapter: in the harvest's evaluation (training and selection
+        families) and in the blind evaluation, whose programs it runs again on that evaluation's own problems under
+        that evaluation's receipt, the ledger line of its opening (`blind_receipt`); nothing is generated and no line
+        is added. Stages under results/<name>/harvest/phases/.
 report  The protocol's comparisons on the blind families, with paired bootstrap intervals over problems within
         families, to results/<name>/harvest/; with the readings of `method`, also whether a member's method on the
         training families goes with its method on the selection and blind families and with its blind score (H4).
@@ -46,7 +47,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from evotaste import evaluate, open_tasks, paths, stages
+from evotaste import episode, evaluate, open_tasks, paths, stages
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
 from evotaste.member import Run, load_state
 from evotaste.method import comparison, phases
@@ -92,7 +93,7 @@ def ranking(run: Run, tag: str, step: int) -> dict:
     for rank, e in enumerate(ranked, 1):
         e["rank"] = rank
     baselines = [e | {"rank": None} for e in entries if e["role"] == "baseline"]
-    return {"tag": tag, "step": step, "samples": summary["samples"],
+    return {"tag": tag, "step": step, "episodes": summary["episodes"],
             "harvested": ranked[0]["member"] if ranked else None, "top3": [e["member"] for e in ranked[:3]],
             "members": ranked + baselines}
 
@@ -181,7 +182,7 @@ def blind_guard(run: Run, shard: str) -> tuple[dict, list[str], open_tasks.Recei
     if not LEDGER.exists() or LEDGER_COLUMNS not in LEDGER.read_text():
         raise PermissionError(f"blind evaluation refused: {LEDGER} has no table with the columns {LEDGER_COLUMNS}")
     line = (f"| {now()} | {run.cfg.name} | {revision(run.cfg.name)} | {hashlib.sha256(path.read_bytes()).hexdigest()} "
-            f"| base, {', '.join(adapters)} | {manifest['harvest']['samples']} | {shard} | {', '.join(families)} |\n")
+            f"| base, {', '.join(adapters)} | {manifest['harvest']['episodes']} | {shard} | {', '.join(families)} |\n")
     with open(LEDGER, "a") as f:
         f.write(line)
     return manifest, ["base", *adapters], open_tasks.Receipt(line)
@@ -197,7 +198,7 @@ def blind(run_dir: Path, shard: str, chunk: int, overrides: dict) -> None:
     if not path.exists():  # built at this moment, by this command, into the evaluation's own directory
         jobs = problems.fixed_jobs(run.cfg.fixed_seed, open_tasks.families("blind"))
         write_jsonl_gz(path, list(problems.build(jobs, receipt)))
-    evaluate.evaluate(run, out, read_jsonl_gz(path), stages.sha256_file(path), labels, manifest["harvest"]["samples"],
+    evaluate.evaluate(run, out, read_jsonl_gz(path), stages.sha256_file(path), labels, manifest["harvest"]["episodes"],
                       shard, chunk, overrides,
                       manifest_sha256=hashlib.sha256(manifest_path(run.cfg.name).read_bytes()).hexdigest())
 
@@ -235,7 +236,7 @@ def method(run_dir: Path) -> None:
     blind_problems = read_jsonl_gz(evaluate.tag_dir(run.dir, evaluate.BLIND_TAG) / "problems.jsonl.gz")
     by_id = {p["id"]: p for p in [*run.fixed, *blind_problems]}
     for tag in (manifest["harvest"]["tag"], evaluate.BLIND_TAG):
-        _, records = evaluate.read(run.dir, tag)
+        records = episode.returned(evaluate.read(run.dir, tag)[1])
         for e in manifest["harvest"]["members"]:
             label = f"{e['member']}@{e['step']}"
             comparison.measure_label(*phase_stage(run, tag, label), [r for r in records if r["adapter"] == label],
@@ -494,8 +495,9 @@ def text(fg: dict, manifest: dict) -> str:
 def report(run_dir: Path, b: int, reference_dir: Path | None = None) -> None:
     run = Run(run_dir)
     manifest = yaml.safe_load(manifest_path(run.cfg.name).read_text())
-    _, selection = evaluate.read(run.dir, manifest["harvest"]["tag"])
+    selection = episode.returned(evaluate.read(run.dir, manifest["harvest"]["tag"])[1])
     summary, blind_records = evaluate.read(run.dir, evaluate.BLIND_TAG)
+    blind_records = episode.returned(blind_records)
     if summary["manifest_sha256"] != hashlib.sha256(manifest_path(run.cfg.name).read_bytes()).hexdigest():
         raise SystemExit(f"the blind evaluation was made under another manifest than {manifest_path(run.cfg.name)}")
     reference = None
@@ -507,7 +509,7 @@ def report(run_dir: Path, b: int, reference_dir: Path | None = None) -> None:
         if other_summary["problems_sha256"] != summary["problems_sha256"]:
             raise SystemExit(f"the blind evaluations of {run.cfg.name} and {other.cfg.name} are not on the same "
                              "problems")
-        reference = (yaml.safe_load(manifest_path(other.cfg.name).read_text()), other_records)
+        reference = (yaml.safe_load(manifest_path(other.cfg.name).read_text()), episode.returned(other_records))
     stages_of = {(tag, f"{e['member']}@{e['step']}"): phase_stage(run, tag, f"{e['member']}@{e['step']}")
                  for tag in (manifest["harvest"]["tag"], evaluate.BLIND_TAG) for e in manifest["harvest"]["members"]}
     readings = None  # H4 needs `harvest method` first: every member's readings, of both evaluations

@@ -1,28 +1,19 @@
-"""The refinement census: can a model improve its program from what the sandbox says about it? No training.
+"""How a model refines its program from what the sandbox says about it: the report on one adapter's episodes in an
+evaluation (evotaste.evaluate). The census of the base model is its evaluation by episodes, without training:
 
-  python -m evotaste.refine run <name> --turns 4 --episodes 8 --tag T [--adapter base] [--system S]
-      [--max-tokens N]
-  python -m evotaste.refine report <name> --tag T
+  python -m evotaste.evaluate run <name> --adapters base --episodes 8 --tag T
+  python -m evotaste.refine report <name> --tag T [--adapter base]
 
-A census plays `episodes` episodes (evotaste.episode) of `turns` turns of one adapter at every probe problem of the
-run, each from its family's trivial program, under the system sentence S (prompts.SYSTEM_PROMPT unless given) with
-answers of up to N tokens (a probe's limit unless given). An episode's seeds are stable_seed("episode", the adapter's
-hash or "base", the problem's id, the episode, the turn).
-
-A census is a stage (evotaste.stages) in runs/<name>/refine/<tag>/: its jobs are the (problem, episode) pairs, made
-CHUNK at a time through all their turns, so a killed census loses the chunks in flight and the same command resumes
-it. Its records are the episodes' (episode.play), every turn of them. The server's context is CONTEXT tokens.
-
-The report reads a complete census and writes report.txt and figures.json to results/<name>/refine/<tag>/. A gain
-over the given program can be nothing but picking among more attempts, since the program that counts after k turns is
-the best of k and the given one by practice score. So the report sets it against the same choice without feedback:
-the program that counts among the given one and the first attempts of k distinct episodes of the problem, by
+The report reads a complete evaluation and writes report.txt and figures.json to results/<name>/refine/<tag>/<adapter>/.
+A gain over the given program can be nothing but picking among more attempts, since the program that counts after k
+turns is the best of k and the given one by practice score. So the report sets it against the same choice without
+feedback: the program that counts among the given one and the first attempts of k distinct episodes of the problem, by
 `episode.counts` on their practice scores, averaged over the ordered choices (`best_first`), for k up to the number of
 episodes. A first answer that was cut off at the token limit has no program, and first answers are cut off more often
 than later ones, so the report gives the comparison a second time with like against like: only the episodes whose
 first answer was complete, on both sides.
 
-The probe problems hold no blind family, and building or scoring one is refused (open_tasks.family, harness.evaluate).
+The blind evaluation is read by evotaste.harvest alone, under its receipt; the report refuses its tag.
 """
 
 from __future__ import annotations
@@ -30,86 +21,16 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
-import logging
 from pathlib import Path
 
 import numpy as np
 
-from evotaste import config, episode, paths, stages
-from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
-from evotaste.evaluate import resolve_adapter
-from evotaste.member import Run
+from evotaste import episode, evaluate, paths
 from evotaste.method.stats import SEED, Boot, fig
-from evotaste.open_tasks import family, problems
-from evotaste.open_tasks.harness import SCORING
-from evotaste.prompts import SYSTEM_PROMPT
-from evotaste.records import read_json
-from evotaste.sampler import serving
-from evotaste.seeds import stable_seed
-from evotaste.trainer import adapter_sha256
-from evotaste.worker import run_server
+from evotaste.open_tasks import problems
 
-log = logging.getLogger("evotaste.refine")
-CHUNK = 64  # episodes per chunk: the unit of resumption
-CONTEXT = 32768  # the server's context: four turns of answers at the 6,144-token limit always fit
 BOOT = 1000  # bootstrap draws of the report
 SCOPES = ("all", "training", "selection")
-
-
-def stage_dir(run_dir: Path, tag: str) -> Path:
-    return Path(run_dir) / "refine" / tag
-
-
-def census(run: Run, out: Path, label: str, turns: int, episodes: int, overrides: dict, system: str | None = None,
-           max_tokens: int | None = None) -> None:
-    """The census stage `out`: `episodes` episodes of `turns` turns of the adapter `label` (evaluate's labels: base,
-    <member>, <member>@<step>) at every probe problem of the run."""
-    if turns < 1 or episodes < 1 or (max_tokens is not None and max_tokens < 1):
-        raise SystemExit("turns, episodes and the token limit must be at least 1")
-    settings_ = config.Episode(turns, max_tokens or run.cfg.probes.max_tokens, CONTEXT, system or SYSTEM_PROMPT)
-    path = resolve_adapter(run, label)
-    sha = None if path is None else adapter_sha256(path)
-    probed = list(run.probed)
-    settings = {"run": run.cfg.name, "problems_sha256": stages.sha256_file(problems.fixed_path(run.dir)),
-                "probe_sha256": stages.sha256_file(problems.probe_path(run.dir)), "scoring": SCORING,
-                "adapter": label, "adapter_sha256": sha, "turns": turns, "episodes": episodes,
-                "max_tokens": settings_.max_tokens, "context": CONTEXT, "system": settings_.system,
-                "texts": episode.TEXTS}
-    jobs = [(p, e) for p in probed for e in range(episodes)]
-    for p in probed:
-        family(p["family"])  # a blind family is refused before anything is served
-    stages.open_stage(out, settings, len(jobs), CHUNK)
-    todo = stages.todo(out)
-    log.info("%s: %d problems x %d episodes x %d turns of %s in %d-episode chunks: %d chunks to do, revision %s", out,
-             len(probed), episodes, turns, label, CHUNK, len(todo), revision(run.cfg.name))
-    if not todo:
-        return
-    server = run_server(run, overrides, f"refine-{out.name}")
-    server.max_model_len = CONTEXT
-    with serving(server, run.cfg.name) as sampler:
-        model = run.cfg.model if path is None else sampler.load_existing(label, path)
-
-        def make(c: int) -> list[dict]:  # the whole chunk, in run_chunks' generating threads: two chunks in flight
-            played = episode.play(run.tokenizer, sampler, model, [jobs[i] for i in stages.jobs_of(out, c)], settings_,
-                                  lambda p, e, t: stable_seed("episode", sha or "base", p["id"], e, t))
-            return [r for records, _ in played for r in records]
-
-        stages.run_chunks(out, todo, make, lambda c, records: records)
-
-
-def read(run_dir: Path, tag: str) -> tuple[dict, list[dict]]:
-    """(settings, records) of a complete census made under the current scoring version."""
-    out = stage_dir(run_dir, tag)
-    if not (out / "manifest.json").exists():
-        raise SystemExit(f"{out}: no census here")
-    settings = read_json(out / "manifest.json")["settings"]
-    if settings["scoring"] != SCORING:
-        raise SystemExit(f"{out} was scored under scoring version {settings['scoring']}, this code is at {SCORING}")
-    return settings, stages.read_stage(out, settings)
-
-
-# ---------------------------------------------------------------------------------------------------------------
-# report
 
 
 def best_first(practice: np.ndarray, reward: np.ndarray, valid: np.ndarray, k: int,
@@ -222,9 +143,9 @@ def _v(x: dict) -> str:
 
 def report(settings: dict, fg: dict) -> str:
     s, sc, w = settings, fg["scopes"], 22
-    lines = [f"Refinement census of {s['run']}, adapter {s['adapter']}: {sc['all']['problems']} probe problems x "
-             f"{s['episodes']} episodes x {s['turns']} turns, {problems.PRACTICE} practice instances, answers up to "
-             f"{s['max_tokens']} tokens. Every episode starts from its family's trivial program, turn 0.",
+    lines = [f"Refinement of {s['run']}, adapter {s['adapter']} in the evaluation {s['tag']}: {sc['all']['problems']} "
+             f"fixed problems x {s['episodes']} episodes x {s['turns']} turns, {problems.PRACTICE} practice instances, "
+             f"answers up to {s['max_tokens']} tokens. Every episode starts from its family's trivial program, turn 0.",
              f"System sentence: {s['system']}",
              "Means over problems of a problem's mean over its episodes; in brackets the 95% interval of a bootstrap "
              f"over problems within families ({fg['boot']} draws).", ""]
@@ -278,10 +199,25 @@ def report(settings: dict, fg: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def write_report(run_dir: Path, tag: str) -> str:
-    settings, records = read(run_dir, tag)
+def read(run_dir: Path, tag: str, adapter: str) -> tuple[dict, list[dict]]:
+    """(settings, records) of one adapter's episodes in a complete evaluation: the evaluation's settings that the
+    report names, and every turn of the adapter's episodes."""
+    if tag == evaluate.BLIND_TAG:
+        raise SystemExit(f"the tag {tag} is the blind evaluation's, which evotaste.harvest alone reads")
+    summary, records = evaluate.read(run_dir, tag)
+    if adapter not in summary["adapters"]:
+        raise SystemExit(f"the evaluation {tag} has no adapter {adapter} (it has {sorted(summary['adapters'])})")
+    e = summary["episode"]
+    settings = {"run": summary["run"], "tag": tag, "adapter": adapter,
+                "adapter_sha256": summary["adapters"][adapter]["adapter_sha256"], "episodes": summary["episodes"],
+                "turns": e["turns"], "max_tokens": e["max_tokens"], "system": e["system"]}
+    return settings, [r for r in records if r["adapter"] == adapter]
+
+
+def write_report(run_dir: Path, tag: str, adapter: str) -> str:
+    settings, records = read(run_dir, tag, adapter)
     fg = figures(settings, records, BOOT)
-    out = paths.results() / settings["run"] / "refine" / tag
+    out = paths.results() / settings["run"] / "refine" / tag / adapter
     out.mkdir(parents=True, exist_ok=True)
     (out / "figures.json").write_text(json.dumps({"settings": settings, **fg}, indent=1))
     text = report(settings, fg)
@@ -292,25 +228,12 @@ def write_report(run_dir: Path, tag: str) -> str:
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("run")
-    r.add_argument("run_dir", type=paths.run, metavar="run")
-    r.add_argument("--turns", type=int, required=True)
-    r.add_argument("--episodes", type=int, required=True)
-    r.add_argument("--tag", required=True, help="output subdirectory of runs/<name>/refine/")
-    r.add_argument("--adapter", default="base", help="base, <member> (its last kept adapter) or <member>@<step>")
-    r.add_argument("--system", help="the system sentence of every episode, in place of prompts.SYSTEM_PROMPT")
-    r.add_argument("--max-tokens", type=int, help="the token limit of an answer, in place of the run's probe limit")
-    server_options(r)
-    p = sub.add_parser("report")
+    p = sub.add_parser("report", help="the report on one adapter's episodes in an evaluation")
     p.add_argument("run_dir", type=paths.run, metavar="run")
-    p.add_argument("--tag", required=True)
+    p.add_argument("--tag", required=True, help="the evaluation's tag")
+    p.add_argument("--adapter", default="base", help="the label of the adapter in the evaluation")
     args = ap.parse_args(argv)
-    if args.cmd == "run":
-        setup_logging(args.run_dir.name, f"refine-{args.tag}")
-        logged(lambda: census(Run(args.run_dir), stage_dir(args.run_dir, args.tag), args.adapter, args.turns,
-                              args.episodes, server_overrides(args), args.system, args.max_tokens))
-    else:
-        print(write_report(args.run_dir, args.tag), end="")
+    print(write_report(args.run_dir, args.tag, args.adapter), end="")
 
 
 if __name__ == "__main__":

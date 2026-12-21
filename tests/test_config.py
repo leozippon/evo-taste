@@ -29,7 +29,7 @@ def parse(**change):
 def test_defaults_and_the_profile_s_settings():
     cfg = parse()
     assert cfg.episode == config.Episode(4, 6144, 32768, "Reason step by step.") and cfg.episode.texts is None
-    assert cfg.probes.max_tokens == 4096 and (cfg.lora.rank, cfg.lora.alpha) == (32, 64)
+    assert cfg.probes.settings is None and (cfg.lora.rank, cfg.lora.alpha) == (32, 64)
     # server settings and the token budget are the profile's where the run config leaves them unset
     assert cfg.server == config.Server(**TINY_PROFILE["server"]) and cfg.trainer.token_budget == 8192
     assert cfg.trainer.shared_prefix is True
@@ -75,7 +75,8 @@ def test_a_member_has_a_role_and_may_have_its_own_learning_rate():
     ({"members": [{"id": "a", "seed": 1, "overrides": {"steps": 10}}]}, "are not among"),
     ({"members": [{"id": "a", "seed": 1, "overrides": {"episodes": 4}}]}, "are not among"),
     ({"members": [{"id": "a", "seed": 1, "role": "control"}]}, "role must be one of"),
-    ({"probes": {"every": 25, "episodes": 2, "settings": 0}}, "every, episodes, max_tokens and settings must be >= 1"),
+    ({"probes": {"every": 25, "episodes": 2, "settings": 0}}, "every, episodes and settings must be >= 1"),
+    ({"probes": {"every": 25, "episodes": 2, "max_tokens": 4096}}, "unknown keys"),
     ({"members": [{"id": "a", "seed": 1, "parent": {"member": "b", "step": 1}}]}, "unknown keys"),
     ({"trainer": {"token_budget": 0}}, "token_budget"),
 ])

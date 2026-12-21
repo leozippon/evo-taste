@@ -6,7 +6,7 @@ Per role (training, selection) and overall, with intervals from a bootstrap over
 minus base" pairs the member with the base model problem by problem. Writes report.txt and figures.json to DIR (by
 default <out>/report). The judge's and the instrument's sections appear once their stages are complete.
 
-  1. Level: mean score, valid share, mean score of valid attempts and best of the samples (the mean over problems of
+  1. Level: mean score, valid share, mean score of valid attempts and best of the episodes (the mean over problems of
      the best score), per member and for the base model, and member minus base.
   2. Method, by the judge: among judged pairs of each kind and step, the share judged different and the share judged
      variant or different, and each against the floor (base against base) on the problems both have; with reader
@@ -227,18 +227,18 @@ def habit(idx: Index, phases: dict, base: str) -> dict:
 
 
 def features(phases: dict, judged: list[dict] | None, members: dict) -> dict:
-    """Per member, (uid, sample) -> feature -> 0 or 1: mechanical features of every valid attempt whose reading is
+    """Per member, (uid, episode) -> feature -> 0 or 1: mechanical features of every valid attempt whose reading is
     known, and keyword groups of the first approach description the judge gave of an attempt."""
     out = collections.defaultdict(dict)
     for label in members:
         for r in phases.get(label, []):
             if (f := mechanical_features(r)) is not None:
-                out[label][(r["problem"], r["sample"])] = f
+                out[label][(r["problem"], r["episode"])] = f
     described = {}
     for r in sorted(judged or [], key=lambda r: r["id"]):
         if r["parsed"]:
             for side in ("a", "b"):
-                key = (r[side]["label"], r["problem"], r[side]["sample"])
+                key = (r[side]["label"], r["problem"], r[side]["episode"])
                 described.setdefault(key, (r["role"], r[f"approach_{side}"]))
     for (label, uid, sample), (_, text) in described.items():
         if label in members:
@@ -287,10 +287,10 @@ def libraries(idx: Index, records: dict, members: dict) -> dict:
     out = {"labels": {}}
     for label, rs in records.items():
         progs = [r for r in rs if r["program"]]
-        flags = {(r["problem"], r["sample"]): bool(cmp.foreign_imports(r["program"])) for r in progs}
+        flags = {(r["problem"], r["episode"]): bool(cmp.foreign_imports(r["program"])) for r in progs}
         out["labels"][label] = {
             scope: {"programs": int(idx.sums(progs)[idx.mask(scope)].sum()),
-                    "share": _fig(idx.ratio(idx.sums(progs, lambda r: float(flags[(r["problem"], r["sample"])])),
+                    "share": _fig(idx.ratio(idx.sums(progs, lambda r: float(flags[(r["problem"], r["episode"])])),
                                             idx.sums(progs), scope))} for scope in SCOPES}
         out["labels"][label]["modules"] = dict(collections.Counter(
             x for r in progs for x in cmp.foreign_imports(r["program"])).most_common(8))

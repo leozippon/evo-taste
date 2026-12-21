@@ -185,7 +185,7 @@ def stub_run_dir(tmp_path: Path, name: str, members: list[dict], steps: int = 4,
     data = {"name": name, "episode": EPISODE,
             "training": {"steps": steps, "problems": 3, "episodes": 2, "lr": 1e-3,
                          "keep": list(range(every, steps + 1, every))},
-            "probes": {"every": every, "episodes": 1, "max_tokens": 12}, "members": members, **sections}
+            "probes": {"every": every, "episodes": 1}, "members": members, **sections}
     return write_run(tmp_path, data, fixed, stream, base_training)
 
 
@@ -254,7 +254,7 @@ def outcome(run_dir: Path) -> dict:
     return out
 
 
-def real_run_dir(tmp_path: Path) -> Path:
+def real_run_dir(tmp_path: Path, episode: dict = EPISODE) -> Path:
     """A two-member run of one step with real problems, for the real harness: the fixed set is a training family's
     problem and a selection family's, the stream step two problems with planted optima (cheap to build)."""
     fixed = [problems.build_problem((f"{name}/{setting}", name, setting, family(name).settings[setting], "test",
@@ -263,9 +263,9 @@ def real_run_dir(tmp_path: Path) -> Path:
     planted = [job for job in problems.stream_jobs(0, 0, 12) if job[1] in ("bin-packing", "makespan")]
     stream = [[problems.build_problem(job) for job in planted]]  # of the step's twelve, one of each family
     return write_run(tmp_path, {
-        "name": "real", "episode": EPISODE,
+        "name": "real", "episode": episode,
         "training": {"steps": 1, "problems": 2, "episodes": 2, "lr": 1e-3, "keep": [1]},
-        "probes": {"every": 1, "episodes": 1, "max_tokens": 12},
+        "probes": {"every": 1, "episodes": 1},
         "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]}, fixed, stream)
 
 
