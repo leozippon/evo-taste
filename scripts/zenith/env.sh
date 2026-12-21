@@ -9,7 +9,8 @@ export PATH="$CUDA_HOME/bin:$PATH"
 # Compiled kernels and other caches live in memory and are rebuilt in every new container.
 export XDG_CACHE_HOME=/dev/shm/evotaste-cache HF_HOME=/dev/shm/evotaste-cache/huggingface
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_NO_USAGE_STATS=1 PYTHONHASHSEED=0
-# The BLAS kernel some reference values depend on, as scripts/env.sh pins it locally (the two must agree).
+# The OpenBLAS kernel of every scored or compared computation: the constant OPENBLAS_CORETYPE of
+# evotaste/sandbox/host.py, which the sandbox gives every program and the engine requires for building problems.
 export OPENBLAS_CORETYPE=Haswell
 # Processes here run as root without namespaces: programs run in the chroot sandbox (evotaste/sandbox/chroot.py).
 export EVOTASTE_SANDBOX=chroot

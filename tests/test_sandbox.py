@@ -20,6 +20,11 @@ pytestmark = pytest.mark.skipif(sandbox.MODE != "bwrap", reason="the bwrap sandb
                                                                  "the chroot one)")
 REPO = Path(__file__).resolve().parents[1]
 PROCESSES ="import os\nprint(sorted(int(p) for p in os.listdir('/proc') if p.isdigit()) == [1, os.getpid()])"
+# The kernel a program is given and the one NumPy's OpenBLAS runs, as it reports it.
+BLAS_KERNEL = """import ctypes, glob, os, numpy
+lib = ctypes.CDLL(glob.glob(os.path.join(os.path.dirname(numpy.__file__), '..', 'numpy.libs', '*openblas*'))[0])
+lib.scipy_openblas_get_corename64_.restype = ctypes.c_char_p
+print(os.environ.get("OPENBLAS_CORETYPE"), lib.scipy_openblas_get_corename64_().decode())"""
 
 
 def run(code, **kw):
@@ -41,6 +46,13 @@ def test_runs_code_with_files_and_stdin():
     r = run("import sys, os\nprint(open('data.txt').read(), sys.stdin.read(), sorted(os.listdir('.')))",
             files={"data.txt": "x"}, stdin="in")
     assert r.ok and r.stdout == "x in ['data.txt', 'main.py']\n"
+
+
+def test_numeric_programs_use_the_pinned_blas_kernel_whatever_the_host_says(monkeypatch):
+    monkeypatch.setenv("OPENBLAS_CORETYPE", "Sandybridge")
+    sandbox._discard()  # a sandbox made under the host's setting
+    r = run(BLAS_KERNEL, memory_mb=1024)
+    assert r.ok and r.stdout == f"{sandbox.OPENBLAS_CORETYPE} {sandbox.OPENBLAS_CORETYPE}\n", r.stderr
 
 
 def test_cannot_read_secrets_repository_or_home():

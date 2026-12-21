@@ -39,7 +39,7 @@ That budget holds no 27B weights (28.8 GiB, see Weights). One member's resumable
 `scripts/zenith/env.sh` is sourced before every command. It does these things:
 
 - It sets the CUDA 13 compatibility path and `CUDA_HOME`, and keeps compiled kernels and other caches in `/dev/shm`.
-- It sets the offline and hash-seed variables of `scripts/env.sh` and the BLAS kernel pin `OPENBLAS_CORETYPE=Haswell`, which must equal the local one in `scripts/env.sh`.
+- It sets the offline and hash-seed variables of `scripts/env.sh` and the OpenBLAS kernel `OPENBLAS_CORETYPE=Haswell`, the value of the constant in `evotaste/sandbox/host.py` that the sandbox gives every program.
 - It sets `EVOTASTE_SANDBOX=chroot` and the import path of `code/`.
 - It sets the engine's places (`evotaste/paths.py`): runs, results and logs under our directory on personal storage, and adapters handed to the server in `/dev/shm/evotaste-handoff`.
 - It sets the model store `EVOTASTE_MODELS` (default `/dev/shm/models`) and `ZENITH_MODEL_SOURCE` (default `modelscope`). A job's request can set either of these to use another copy (see Weights).

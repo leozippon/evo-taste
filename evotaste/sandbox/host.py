@@ -75,9 +75,14 @@ _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _MAIN = "main.py"
 _SUPERVISOR = "/supervisor.py"
 
+# The OpenBLAS kernel of every numeric computation whose result is scored or compared: a program's in the sandbox, and
+# a problem's reference values (problems.py refuses to build without it). OpenBLAS otherwise picks the kernel of the
+# processor it finds, and kernels differ in the last bits of their results. Haswell is the default kernel of the local
+# AMD processors and runs on the platform's Intel ones too.
+OPENBLAS_CORETYPE = "Haswell"
 _ENV = {"HOME": "/tmp", "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8",
         "PYTHONDONTWRITEBYTECODE": "1", "PYTHONHASHSEED": "0", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1",
-        "MKL_NUM_THREADS": "1", "NUMEXPR_MAX_THREADS": "1"}
+        "MKL_NUM_THREADS": "1", "NUMEXPR_MAX_THREADS": "1", "OPENBLAS_CORETYPE": OPENBLAS_CORETYPE}
 
 
 @dataclass(frozen=True)
