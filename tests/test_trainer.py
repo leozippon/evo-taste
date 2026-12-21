@@ -1,33 +1,27 @@
-"""Returns, advantages, the update, row packing and base log-probabilities, on a tiny random Qwen3 model."""
+"""Advantages, the update, row packing and base log-probabilities, on a tiny random Qwen3 model."""
 
 import random
 
 import pytest
 import torch
 
-from evotaste.trainer import Sequence, advantages, build_rows, length_returns
+from evotaste.trainer import Sequence, advantages, build_rows
 from tests.conftest import make_policy, random_groups
 
 
-def test_length_returns():
-    r = length_returns([1.0, 1.0, 1.0, 0.0, 1.0], [100, 2048, 3072, 4096, 5000], cap=4096, free=2048, slope=0.25)
-    assert r == [1.0, 1.0, 0.875, -0.25, 0.75]  # free up to 2048, linear to 0.25 at the cap, clipped beyond
-
-
-def test_equal_returns_contribute_nothing():
+def test_equal_credits_contribute_nothing():
     rng = random.Random(0)
     for _ in range(500):  # values whose float mean differs from each of them
         v = rng.choice([0.7, 0.1, 1.0 - 0.25 * rng.random(), -0.25 * rng.random()])
         assert advantages([v] * 4) == [0.0] * 4
 
 
-def test_weights_are_proportional_to_the_difference_of_returns():
-    returns = length_returns([1.0] * 4, [1000, 2048, 2560, 3072], cap=4096, free=2048, slope=0.25)  # 1, 1, .9375, .875
-    w = advantages(returns)
-    mean = sum(returns) / 4
-    assert w == pytest.approx([(r - mean) / 0.5 for r in returns])
-    assert max(abs(x) for x in w) < 0.2 and abs(sum(w)) < 1e-12  # a length difference alone stays a small weight
-    assert w[0] - w[2] == pytest.approx((w[0] - w[3]) / 2)
+def test_weights_are_proportional_to_the_difference_of_credits():
+    credits = [0.0, 0.0, 0.0625, 0.125]
+    w = advantages(credits)
+    assert w == pytest.approx([(c - 0.046875) / 0.5 for c in credits]) and abs(sum(w)) < 1e-12
+    assert w[3] - w[2] == pytest.approx((w[3] - w[0]) / 2)
+    assert advantages([0.5, -0.2]) == pytest.approx([0.7, -0.7])  # a group of two episodes: opposite weights
     assert advantages([1.0, 0.0, 0.0, 0.0]) == [1.5, -0.5, -0.5, -0.5]  # a full difference keeps a full-size weight
     close = advantages([0.71, 0.70, 0.70, 0.70])  # two valid programs 0.01 apart: far from a valid one against a crash
     assert close[0] == pytest.approx(0.015) and max(advantages([0.7, 0.0, 0.7, 0.7])) == pytest.approx(0.35)
@@ -69,15 +63,9 @@ def _captured_grads(policy, member, seqs):
     return policy.update(member, seqs, 1e-3), captured
 
 
-@pytest.mark.parametrize("shared_prefix", [True, False])
-def test_the_loss_is_the_weighted_log_likelihood_per_token_of_the_weighted_sequences(base_model, shared_prefix):
-    policy = make_policy(base_model, shared_prefix=shared_prefix, token_budget=40)
-    member = policy.new_member(seed=7, b_std=0.1)
-    seqs = random_groups(n_prompts=4, k=3, seed=3)
-    for s in seqs[::4]:
-        s.weight = 0.0  # takes no part, and does not count in the normalisation
+def _assert_full_forward_loss(policy, member, seqs):
+    """The update's loss and gradients are those of an ordinary full forward of every weighted sequence by itself."""
     weighted = [s for s in seqs if s.weight != 0.0]
-    # the reference: per-sequence summed log-probabilities from an ordinary full forward
     policy._activate(member)
     ref_loss = -sum(s.weight * policy.model(input_ids=torch.tensor([s.prompt + s.completion])).logits[
         0, len(s.prompt) - 1:-1].float().log_softmax(-1).gather(1, torch.tensor(s.completion)[:, None]).sum()
@@ -89,6 +77,35 @@ def test_the_loss_is_the_weighted_log_likelihood_per_token_of_the_weighted_seque
     for name in ref:
         torch.testing.assert_close(ours[name], ref[name], rtol=1e-4, atol=1e-6)
     assert max(g.abs().max() for g in ref.values()) > 1e-4
+
+
+@pytest.mark.parametrize("shared_prefix", [True, False])
+def test_the_loss_is_the_weighted_log_likelihood_per_token_of_the_weighted_sequences(base_model, shared_prefix):
+    policy = make_policy(base_model, shared_prefix=shared_prefix, token_budget=40)
+    member = policy.new_member(seed=7, b_std=0.1)
+    seqs = random_groups(n_prompts=4, k=3, seed=3)
+    for s in seqs[::4]:
+        s.weight = 0.0  # takes no part, and does not count in the normalisation
+    _assert_full_forward_loss(policy, member, seqs)
+
+
+@pytest.mark.parametrize("shared_prefix", [True, False])
+def test_rows_of_a_conversation_above_the_budget_stand_alone_with_the_gradient_of_a_full_forward(base_model,
+                                                                                               shared_prefix):
+    """The rows of an episode: each turn's prompt is the conversation before it, so later rows are longer than the
+    token budget, and each of those is a micro-batch of its own."""
+    rng = random.Random(5)
+    policy = make_policy(base_model, shared_prefix=shared_prefix, token_budget=48)
+    member = policy.new_member(seed=7, b_std=0.1)
+    conversation, seqs = [rng.randrange(96) for _ in range(12)], []
+    for turn, weight in enumerate((0.4, -0.3, 0.0, 0.7)):
+        answer = [rng.randrange(96) for _ in range(10 + 5 * turn)]
+        seqs.append(Sequence(list(conversation), answer, weight))
+        conversation += answer + [rng.randrange(96) for _ in range(8)]  # the answer, then the feedback
+    batches = policy._batches(seqs)
+    assert sorted(len(r.ids) for b in batches for r in b) == [22, 45, 73, 106]  # two rows above the budget of 48
+    assert all(len(b) == 1 for b in batches if len(b[0].ids) > 48)
+    _assert_full_forward_loss(policy, member, seqs)
 
 
 def test_rows_respect_the_token_budget():

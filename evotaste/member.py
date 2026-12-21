@@ -1,12 +1,12 @@
-"""A member's life: it starts as the base model, then learns step by step from its own attempts, is probed at fixed
-steps, and resumes from its last committed step after any stop. One process advances one member.
+"""A member's life: it starts as the base model, then learns step by step from its own episodes (evotaste.episode),
+is probed at fixed steps, and resumes from its last committed step after any stop. One process advances one member.
 
 A member lives in <run>/members/<id>/ (member_files lists its files by class). Every step is committed: its records,
 then the one resumable checkpoint, then state.json, the only commit point, which names the checkpoint by its hashes.
 A process takes a member by writing its token into `writer` and checks before every write that the token is still
 its own, so of two processes on one member exactly one goes on. Every sampling request carries a seed derived from
-the member's seed and the request's place (step, problem), so two members differ by construction and a step done
-again after a stop is the same draw, as reproducible as the sampler allows.
+the member's seed and the request's place (step, problem, episode, turn), so two members differ by construction and a
+step done again after a stop is the same draw, as reproducible as the sampler allows.
 """
 
 from __future__ import annotations
@@ -24,16 +24,15 @@ from pathlib import Path
 
 import torch
 
-from evotaste import config, paths
+from evotaste import config, episode, paths
 from evotaste.open_tasks import problems, roles
 from evotaste.open_tasks.harness import SCORING, score_attempts
 from evotaste.prompts import check_template, prompt_ids
 from evotaste.records import append_jsonl, filter_jsonl, now, read_json, read_jsonl, write_json, write_jsonl_gz
-from evotaste.sampler import Request, Sample
+from evotaste.sampler import Sample
 from evotaste.seeds import stable_seed
 from evotaste.stages import sha256_file
-from evotaste.trainer import (MemberWeights, NonFiniteError, Sequence, adapter_sha256, advantages, length_returns,
-                              load_optimizer)
+from evotaste.trainer import MemberWeights, NonFiniteError, Sequence, adapter_sha256, advantages, load_optimizer
 
 log = logging.getLogger(__name__)
 
@@ -43,18 +42,21 @@ log = logging.getLogger(__name__)
 GRACE_S = 30
 
 
-def check_sample(lengths: list[int], rollouts: int, min_tokens: int, min_rollouts: int) -> list[int]:
-    """Rollouts (indices into the step's batch, problem-major) for the consistency check: the first rollout of each
-    problem, then the second of each, and so on, until both minimums are met, or all of them. A token-based size keeps
-    an isolated near-tie token (about 2 nats in bf16) from deciding the check when answers are short."""
-    order = [j * rollouts + k for k in range(rollouts) for j in range(len(lengths) // rollouts)]
-    sample, tokens = [], 0
-    for i in order:
-        if tokens >= min_tokens and len(sample) >= min_rollouts:
-            break
-        sample.append(i)
-        tokens += lengths[i]
-    return sample
+def check_rows(problems: int, episodes: int, turns: int, step: int) -> list[int]:
+    """The rows of a step (problem-major, then episode, then turn) that the consistency check re-scores: one of each
+    problem, of its first episode, at a turn that cycles with the problem's position and the step, so that every turn
+    is checked as often as any other."""
+    return [j * episodes * turns + (j + step) % turns for j in range(problems)]
+
+
+def check_stats(rows: list[dict]) -> dict:
+    """The consistency check's measures over rows as Member.row_checks gives them: the per-token mean |trainer -
+    sampler| log-probability, the mean and the per-token sum of |difference| of the rows' summed log-probabilities,
+    and the member's per-token deviation from the base model."""
+    tokens, seq_abs = sum(r["tokens"] for r in rows), [r["seq_abs"] for r in rows]
+    return {"rows": len(rows), "tokens": tokens, "token_mean_abs": round(sum(r["token_abs"] for r in rows) / tokens, 5),
+            "seq_mean_abs": round(sum(seq_abs) / len(seq_abs), 4), "seq_abs_per_token": round(sum(seq_abs) / tokens, 5),
+            "deviation": round(sum(r["deviation"] for r in rows) / tokens, 5)}
 
 
 def _check_passes(stats: dict, limits: config.Check) -> bool:
@@ -68,7 +70,7 @@ class ConsistencyError(RuntimeError):
 
 
 # What makes a step impossible for the member itself, as opposed to the machine: its update is tried once more on
-# fresh attempts, and a second such failure in a row is the member's (Member.step_failed).
+# freshly played episodes, and a second such failure in a row is the member's (Member.step_failed).
 FAULTS = (ConsistencyError, NonFiniteError)
 
 
@@ -85,6 +87,9 @@ class Run:
             raise SystemExit(f"{self.dir} is at scoring version {scoring}, this code at {SCORING}: their scores do not "
                              "mean the same. Continue the run with the code it was made by, or record its move to "
                              "this version with `python -m evotaste.worker adopt`")
+        if self.cfg.episode.texts != episode.TEXTS:
+            raise SystemExit(f"{self.dir} was prepared with other words of the episode than this code's (episode.TEXTS): "
+                             "continue the run with the code it was made by")
         self.tokenizer = self.load_tokenizer()
         check_template(self.tokenizer, self.cfg.profile.thinking_switch, self.cfg.model)
         self.policy = None
@@ -117,7 +122,7 @@ def _mean(values) -> float:
 
 
 def summarize(records: list[dict]) -> dict:
-    """What a set of attempts shows (a probe, a step's rollouts, a label's evaluation): the mean reward and the share
+    """What a set of single attempts shows (a label's evaluation): the mean reward and the share
     of valid programs, overall, by role and by family; the share cut off at the token limit and the mean length.
     Validity is reported next to every score, so that writing a program that runs is not mistaken for solving
     better."""
@@ -140,18 +145,15 @@ def attempt_records(pairs: list[tuple[dict, Sample]]) -> list[dict]:
             for (p, s), a in zip(pairs, scored)]
 
 
-def rollout_records(batch: list[dict], samples: list[list[Sample]]) -> tuple[list[dict], float]:
-    """The records of a step's rollouts (problem-major) and the seconds their scoring took: what `Member.update`
-    learns from."""
-    t0 = time.perf_counter()
-    flat = attempt_records([(problem, s) for problem, group in zip(batch, samples) for s in group])
-    return flat, time.perf_counter() - t0
-
-
-def probe_requests(model: str, run: Run, *seed_parts) -> list[Request]:
-    """One sample per probed problem; problem i of them is drawn with seed stable_seed("probe", *seed_parts, i)."""
-    return [Request(model, run.prompt(p["question"]), 1, run.cfg.probes.max_tokens,
-                    stable_seed("probe", *seed_parts, i)) for i, p in enumerate(run.probed)]
+def probe(run: Run, model: str, *seed_parts) -> list[dict]:
+    """A probe of the served `model`: `probes.episodes` episodes of each probed problem, turn t of episode e of probed
+    problem i drawn with seed stable_seed("probe", *seed_parts, i, e, t). Its records, by problem, episode and turn,
+    each with the problem's `position` among the probed."""
+    position = {p["id"]: i for i, p in enumerate(run.probed)}
+    jobs = [(p, e) for p in run.probed for e in range(run.cfg.probes.episodes)]
+    played = episode.play(run.tokenizer, run.sampler, model, jobs, run.cfg.episode,
+                          lambda p, e, t: stable_seed("probe", *seed_parts, position[p["id"]], e, t))
+    return [{"position": position[p["id"]], **r} for (p, _), (records, _) in zip(jobs, played) for r in records]
 
 
 def course(cfg: config.RunConfig, spec: config.MemberSpec) -> dict:
@@ -192,8 +194,8 @@ def _step(name: str) -> int | None:
 def member_files(run_dir: Path, member_id: str) -> dict[str, list[str]]:
     """A member's committed files by class, as paths relative to the run's directory:
     - resume: what resumes the member (state.json, writer, history.jsonl and the one checkpoint), never to be removed;
-    - records: the steps' and probes' records, which no process of the member reads again once they are committed, so
-      they may be copied away and removed while the member runs;
+    - records: the steps' episodes and the probes' records, which no process of the member reads again once they are
+      committed, so they may be copied away and removed while the member runs;
     - adapters: the adapters kept for evaluation (training.keep), which evaluation reads where they are."""
     run_dir = Path(run_dir)
     d, state = run_dir / "members" / member_id, load_state(run_dir, member_id)
@@ -208,7 +210,7 @@ def member_files(run_dir: Path, member_id: str) -> dict[str, list[str]]:
     kept = {s for s in config.load(run_dir / "config.yaml").training.keep if s <= state.step}
     resume = [p for p in (d / "state.json", d / "writer", d / "history.jsonl") if p.exists()]
     resume += under("checkpoints", lambda s: state.checkpoint is not None and s == state.step)
-    records = under("rollouts", lambda s: s < state.step) + under("probes", lambda s: s in probed)
+    records = under("episodes", lambda s: s < state.step) + under("probes", lambda s: s in probed)
     return {cls: [str(p.relative_to(run_dir)) for p in files]
             for cls, files in (("resume", resume), ("records", records), ("adapters", under("adapters", kept.__contains__)))}
 
@@ -319,7 +321,7 @@ class Member:
         of the step in flight, and files in the making."""
         s, probed = self.state.step, {p["step"] for p in self.state.probes}
         kept = set(self.training.keep)
-        committed = {"rollouts": lambda t: t is not None and t < s, "probes": lambda t: t in probed,
+        committed = {"episodes": lambda t: t is not None and t < s, "probes": lambda t: t in probed,
                      "checkpoints": lambda t: self.state.checkpoint is not None and t == s,
                      "adapters": lambda t: t is not None and t <= s and t in kept}
         for sub, keep in committed.items():
@@ -348,48 +350,59 @@ class Member:
         """The member's batch at its current step: the step of the run's training stream, every member's alike."""
         return list(problems.stream(self.run.dir, self.state.step))
 
-    def rollout_requests(self, batch: list[dict]) -> list[Request]:
-        return [Request(self.version, self.run.prompt(p["question"]), self.training.rollouts, self.training.max_tokens,
-                        stable_seed("rollout", self.state.seed, self.state.step, j)) for j, p in enumerate(batch)]
+    def play_step(self) -> tuple[list[dict], list, float]:
+        """The step's episodes by the served adapter: `episodes` of each of the step's problems, turn t of episode e of
+        the step's problem j drawn with seed stable_seed("episode", member seed, step, j, e, t). The problems, the
+        episodes as episode.play gives them (problem-major) and the seconds they took."""
+        batch, t0 = self.step_problems(), time.perf_counter()
+        position = {p["id"]: j for j, p in enumerate(batch)}
+        played = episode.play(self.run.tokenizer, self.run.sampler, self.version,
+                              [(p, e) for p in batch for e in range(self.training.episodes)], self.run.cfg.episode,
+                              lambda p, e, t: stable_seed("episode", self.state.seed, self.state.step,
+                                                          position[p["id"]], e, t))
+        return batch, played, time.perf_counter() - t0
 
-    def update(self, batch: list[dict], samples: list[list[Sample]], scored: tuple[list[dict], float],
-               generate_s: float) -> None:
-        """One update on this step's rollouts, with their records as `rollout_records` scored them: each attempt is
-        weighted by its return (the reward less the length deduction) relative to the member's other attempts at the
-        same problem. Then commit the step and publish the new weights."""
-        t, policy, tr = self.state.step, self.run.policy, self.training
-        flat, score_s = scored
-        seqs, sampler_lps, records, groups = [], [], [], 0
-        for j, (problem, group) in enumerate(zip(batch, samples)):
-            recs, flat = flat[:len(group)], flat[len(group):]
-            returns = length_returns([r["reward"] for r in recs], [r["completion_tokens"] for r in recs],
-                                     tr.max_tokens, tr.length.free, tr.length.slope)
-            weights = advantages(returns)
-            groups += any(w != 0.0 for w in weights)
-            prompt = self.run.prompt(problem["question"])
-            for k, (s, r, g, w) in enumerate(zip(group, recs, returns, weights)):
-                seqs.append(Sequence(prompt, s.token_ids, w))
-                sampler_lps.append(s.token_logprobs)
-                records.append({"step": t, "position": j, "attempt": k, **r, "return": g, "weight": w})
+    def update(self, batch: list[dict], played: list, play_s: float) -> None:
+        """One update on the step's episodes (play_step). Every answered turn is a row: the conversation before it, as
+        sent to the server, and the answer's token ids, weighted by the turn's credit (episode.credit) relative to the
+        member's other episodes of the same problem at the same turn (trainer.advantages). Then commit the step and
+        publish the new weights."""
+        t, n, turns = self.state.step, self.training.episodes, self.run.cfg.episode.turns
+        credits = [episode.credit(records) for records, _ in played]
+        weights = [[None] * (turns + 1) for _ in played]  # by episode (problem-major) and turn
+        groups = 0
+        for j in range(len(batch)):
+            for turn in range(1, turns + 1):
+                group = range(j * n, (j + 1) * n)
+                ws = advantages([credits[k][turn] for k in group])
+                groups += any(ws)
+                for k, w in zip(group, ws):
+                    weights[k][turn] = w
+        records, seqs, sampler_lps = [], [], []
+        for k, (recs, answered) in enumerate(played):
+            records += [{"step": t, "position": k // n, **r, "credit": c, "weight": w}
+                        for r, c, w in zip(recs, credits[k], weights[k])]
+            for turn, a in enumerate(answered, 1):
+                seqs.append(Sequence(a.prompt, a.sample.token_ids, weights[k][turn]))
+                sampler_lps.append(a.sample.token_logprobs)
         t0 = time.perf_counter()
-        check = self.consistency_check(seqs, sampler_lps, tr.rollouts)
+        check = self.consistency_check(seqs, sampler_lps, check_rows(len(batch), n, turns, t))
         check_s = time.perf_counter() - t0
-        stats = policy.update(self.weights, seqs, tr.lr)
-        summary = summarize(records)
+        stats = self.run.policy.update(self.weights, seqs, self.training.lr)
+        summary = episode.summary(records)
         self.commit(records, {
-            "step": t, "time": now(), "version": self.version, "reward": summary["score"],
-            "return": _mean(r["return"] for r in records), "valid": summary["valid"],
-            "reward_by_family": summary["score_by_family"], "completion_tokens": summary["completion_tokens"],
-            "truncated": summary["truncated"], "groups": groups, "problems": len(batch), **stats, "check": check,
-            "timing": {"generate_s": round(generate_s, 3), "score_s": round(score_s, 3), "check_s": round(check_s, 3),
-                       "update_s": stats["update_s"]}})
+            "step": t, "time": now(), "version": self.version, "reward": summary["score"], "valid": summary["valid"],
+            "given": summary["given"], "reward_by_family": summary["score_by_family"],
+            "completion_tokens": summary["completion_tokens"], "truncated": summary["truncated"], "groups": groups,
+            "problems": len(batch), **stats, "check": check,
+            "timing": {"play_s": round(play_s, 3), "check_s": round(check_s, 3), "update_s": stats["update_s"]}})
         self.fault = None
         self.publish()
 
     def step_failed(self, error: Exception) -> None:
         """The step's update could not be made (one of FAULTS; the member is as it was before it). The first time, the
         adapter is published afresh, which rules out a serving fault, and the step will be tried again on freshly
-        generated attempts; a second failure in a row is the member's own: it has failed."""
+        played episodes; a second failure in a row is the member's own: it has failed."""
         if self.fault is None:
             self.fault = f"{type(error).__name__}: {error}"
             log.warning("%s step %d could not be made (%s); it will be tried once more", self.id, self.state.step,
@@ -406,42 +419,28 @@ class Member:
         log.warning("%s failed at step %d: %s", self.id, self.state.step, reason)
         self.write_state()
 
-    def consistency_check(self, seqs: list[Sequence], sampler_lps: list[list[float]], rollouts: int) -> dict:
-        """Re-score part of the batch with the trainer; fail loudly unless it matches the sampler within the model
-        profile's limits.
-
-        A wrong, stale or swapped adapter shifts every token, so it fails on any sample and again on the whole batch;
-        a failure caused by a few near-tie tokens is diluted when the check is repeated on all rollouts of the step,
-        which happens once before raising."""
-        cfg, limits = self.run.cfg.trainer, self.run.cfg.profile.check
-        sample = check_sample([len(s.completion) for s in seqs], rollouts, cfg.check_tokens, cfg.check_rollouts)
-        stats = self._check_stats(seqs, sampler_lps, sample)
-        if not _check_passes(stats, limits) and len(sample) < len(seqs):
-            log.warning("%s step %d: consistency check failed on a sample %s; repeating on all %d rollouts",
-                        self.id, self.state.step, stats, len(seqs))
-            stats = {**self._check_stats(seqs, sampler_lps, list(range(len(seqs)))), "first_attempt": stats}
-            log.warning("%s step %d: consistency check on all rollouts %s", self.id, self.state.step,
-                        {k: v for k, v in stats.items() if k != "first_attempt"})
-        if not _check_passes(stats, limits):
+    def consistency_check(self, seqs: list[Sequence], sampler_lps: list[list[float]], rows: list[int]) -> dict:
+        """Re-score the step's rows `rows` (check_rows) with the trainer; fail loudly unless the trainer reproduces the
+        sampler's log-probabilities within the model profile's limits. A wrong, stale or swapped adapter shifts every
+        token of every row."""
+        stats = check_stats(self.row_checks(seqs, sampler_lps, rows))
+        if not _check_passes(stats, self.run.cfg.profile.check):
             raise ConsistencyError(f"{self.id} step {self.state.step} ({self.version}): trainer and sampler "
                                    f"log-probabilities disagree beyond the noise: {stats}")
         return stats
 
-    def _check_stats(self, seqs: list[Sequence], sampler_lps: list[list[float]], idx: list[int]) -> dict:
-        """The check's measures on the rollouts `idx`, and the member's deviation on them: the mean over their
-        tokens of log p_member - log p_base, the weights that sampled them against the adapter-free model."""
+    def row_checks(self, seqs: list[Sequence], sampler_lps: list[list[float]], idx: list[int]) -> list[dict]:
+        """Per row of `idx`, as check_stats sums them: its completion tokens, the summed |trainer - sampler|
+        log-probability over them, the |difference| of the summed log-probabilities, and the summed deviation from
+        the base model (log p_member - log p_base: the weights that sampled the row against the adapter-free model)."""
         chosen = [seqs[i] for i in idx]
         ours, base = self.run.policy.logprobs(self.weights, chosen), self.run.policy.base_logprobs(chosen)
-        token_abs, seq_abs, tokens, deviation = 0.0, [], 0, 0.0
+        out = []
         for i, lp, b in zip(idx, ours, base):
             theirs = torch.tensor(sampler_lps[i], dtype=torch.float32)
-            token_abs += float((lp - theirs).abs().sum())
-            seq_abs.append(abs(float(lp.sum() - theirs.sum())))
-            tokens += len(lp)
-            deviation += float((lp - b).sum())
-        return {"rollouts": len(idx), "tokens": tokens, "token_mean_abs": round(token_abs / tokens, 5),
-                "seq_mean_abs": round(sum(seq_abs) / len(seq_abs), 4),
-                "seq_abs_per_token": round(sum(seq_abs) / tokens, 5), "deviation": round(deviation / tokens, 5)}
+            out.append({"tokens": len(lp), "token_abs": float((lp - theirs).abs().sum()),
+                        "seq_abs": abs(float(lp.sum() - theirs.sum())), "deviation": float((lp - b).sum())})
+        return out
 
     # -- probes and commits --------------------------------------------------------------------------------------
     def probe_due(self) -> bool:
@@ -450,18 +449,19 @@ class Member:
         return ((s % self.run.cfg.probes.every == 0 or s >= self.training.steps)
                 and s not in [p["step"] for p in self.state.probes])
 
-    def probe_requests(self) -> list[Request]:
-        return probe_requests(self.version, self.run, self.state.seed, self.state.step)
+    def play_probe(self) -> list[dict]:
+        """The probe of the committed weights (probe), its records with the step."""
+        s = self.state.step
+        return [{"step": s, **r} for r in probe(self.run, self.version, self.state.seed, s)]
 
-    def finish_probe(self, samples: list[list[Sample]]) -> None:
+    def finish_probe(self, records: list[dict]) -> None:
         """Record the probe of the committed step (its records, then the state with its summary) and apply the
         failure rule: a member whose probe score on the training families is below half the base model's at two
         consecutive probes has failed. After the probe of the last step the member is done."""
         s = self.state.step
-        records = [{"step": s, **r} for r in attempt_records([(p, g[0]) for p, g in zip(self.run.probed, samples)])]
         self.mine()
         write_jsonl_gz(self.dir / "probes" / f"step_{s:06d}.jsonl.gz", records)
-        summary = {"step": s, "time": now(), **summarize(records)}
+        summary = {"step": s, "time": now(), **episode.summary(records)}
         floor = 0.5 * self.run.base_probe["score_by_role"]["training"]
         low = [p["step"] for p in (*self.state.probes[-1:], summary) if p["score_by_role"]["training"] < floor]
         self.state.probes.append(summary)
@@ -488,7 +488,7 @@ class Member:
         hashes; then the older checkpoint goes. One line on standard output says the step is committed."""
         t = self.state.step
         self.mine()
-        write_jsonl_gz(self.dir / "rollouts" / f"step_{t:06d}.jsonl.gz", records)
+        write_jsonl_gz(self.dir / "episodes" / f"step_{t:06d}.jsonl.gz", records)
         self.mine()
         append_jsonl(self.dir / "history.jsonl", history)
         checkpoint = self.save(self.checkpoint_dir(t + 1), exact=True)

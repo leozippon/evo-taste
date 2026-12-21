@@ -8,10 +8,12 @@ import yaml
 from evotaste import config, paths
 from tests.conftest import TINY_PROFILE
 
-BASE = {"name": "t", "model": "tiny", "seed": 0, "fixed_seed": 1, "profile": TINY_PROFILE,
-        "training": {"steps": 300, "problems": 24, "lr": 5e-5, "keep": [25, 300]}, "probes": {"every": 25},
+EPISODE = {"turns": 4, "max_tokens": 6144, "context": 32768, "system": "Reason step by step."}
+BASE = {"name": "t", "model": "tiny", "seed": 0, "fixed_seed": 1, "profile": TINY_PROFILE, "episode": EPISODE,
+        "training": {"steps": 150, "problems": 12, "episodes": 2, "lr": 5e-5, "keep": [25, 150]},
+        "probes": {"every": 25, "episodes": 2},
         "members": [{"id": "m00", "seed": 1}, {"id": "m01", "seed": 2, "overrides": {"lr": 2.5e-5}},
-                    {"id": "wide", "seed": 3, "role": "baseline", "overrides": {"rollouts": 16}}]}
+                    {"id": "fixed", "seed": 3, "role": "baseline"}]}
 
 
 def parse(**change):
@@ -26,7 +28,7 @@ def parse(**change):
 
 def test_defaults_and_the_profile_s_settings():
     cfg = parse()
-    assert (cfg.training.rollouts, cfg.training.max_tokens, cfg.training.length) == (4, 4096, config.Length(2048, 0.25))
+    assert cfg.episode == config.Episode(4, 6144, 32768, "Reason step by step.") and cfg.episode.texts is None
     assert cfg.probes.max_tokens == 4096 and (cfg.lora.rank, cfg.lora.alpha) == (32, 64)
     # server settings and the token budget are the profile's where the run config leaves them unset
     assert cfg.server == config.Server(**TINY_PROFILE["server"]) and cfg.trainer.token_budget == 8192
@@ -36,11 +38,10 @@ def test_defaults_and_the_profile_s_settings():
     assert (own.trainer.token_budget, own.trainer.shared_prefix) == (4096, False)
 
 
-def test_a_member_has_a_role_and_may_have_its_own_learning_rate_or_attempts_per_problem():
+def test_a_member_has_a_role_and_may_have_its_own_learning_rate():
     cfg = parse()
-    plain, slow, wide = (cfg.training_of(m) for m in cfg.members)
-    assert plain == cfg.training and slow == config.Training(300, 24, 2.5e-5, (25, 300))
-    assert wide == config.Training(300, 24, 5e-5, (25, 300), rollouts=16)  # the same steps and problems, more attempts
+    plain, slow, baseline = (cfg.training_of(m) for m in cfg.members)
+    assert plain == baseline == cfg.training and slow == config.Training(150, 12, 2, 2.5e-5, (25, 150))
     assert [m.role for m in cfg.members] == ["member", "member", "baseline"]
     assert cfg.member("m01").seed == 2
     with pytest.raises(KeyError):
@@ -51,13 +52,19 @@ def test_a_member_has_a_role_and_may_have_its_own_learning_rate_or_attempts_per_
     ({"culling": {"enabled": False}}, "unknown keys"),
     ({"training": {"prompts": 24}}, "unknown keys"),
     ({"training": {"steps": "many"}}, "expected int"),
-    ({"training": {"rollouts": 1}}, "rollouts must be >= 2"),
+    ({"training": {"episodes": 1}}, "episodes must be >= 2"),
+    ({"training": {"rollouts": 4}}, "unknown keys"),
+    ({"training": {"max_tokens": 4096}}, "unknown keys"),
     ({"training": {"lr": 0}}, "lr > 0"),
-    ({"training": {"length": {"free": 4096}}}, "free < max_tokens"),
-    ({"training": {"keep": [0, 300]}}, "keep lists steps from 1 to steps, increasing"),
-    ({"training": {"keep": [300, 25]}}, "keep lists steps"),
-    ({"training": {"keep": [301]}}, "keep lists steps"),
+    ({"training": {"keep": [0, 150]}}, "keep lists steps from 1 to steps, increasing"),
+    ({"training": {"keep": [150, 25]}}, "keep lists steps"),
+    ({"training": {"keep": [151]}}, "keep lists steps"),
     ({"probes": {"every": 0}}, "probes"),
+    ({"probes": {"episodes": 0}}, "probes"),
+    ({"episode": {**EPISODE, "turns": 0}}, "config.episode"),
+    ({"episode": {**EPISODE, "context": 6144}}, "a context above max_tokens"),
+    ({"episode": {**EPISODE, "system": " "}}, "a system sentence"),
+    ({"episode": {**EPISODE, "length": {"free": 2048}}}, "unknown keys"),
     ({"name": "a/b"}, "config.name"),
     ({"members": []}, "present and unique"),
     ({"members": [{"id": "a", "seed": 1}, {"id": "a", "seed": 2}]}, "present and unique"),
@@ -65,10 +72,10 @@ def test_a_member_has_a_role_and_may_have_its_own_learning_rate_or_attempts_per_
     ({"members": [{"id": "a@1", "seed": 1}]}, "letters, digits"),
     ({"members": [{"id": "base", "seed": 1}]}, "not the names base and population"),
     ({"members": [{"id": "a", "seed": 1, "overrides": {"problems": 96}}]}, "overrides .'problems'. are not among"),
-    ({"members": [{"id": "a", "seed": 1, "overrides": {"steps": 10, "length": {}}}]}, "are not among"),
-    ({"members": [{"id": "a", "seed": 1, "overrides": {"rollouts": 1}}]}, "member a: rollouts"),
+    ({"members": [{"id": "a", "seed": 1, "overrides": {"steps": 10}}]}, "are not among"),
+    ({"members": [{"id": "a", "seed": 1, "overrides": {"episodes": 4}}]}, "are not among"),
     ({"members": [{"id": "a", "seed": 1, "role": "control"}]}, "role must be one of"),
-    ({"probes": {"every": 25, "settings": 0}}, "every, max_tokens and settings must be >= 1"),
+    ({"probes": {"every": 25, "episodes": 2, "settings": 0}}, "every, episodes, max_tokens and settings must be >= 1"),
     ({"members": [{"id": "a", "seed": 1, "parent": {"member": "b", "step": 1}}]}, "unknown keys"),
     ({"trainer": {"token_budget": 0}}, "token_budget"),
 ])
@@ -78,13 +85,15 @@ def test_refusals(change, match):
 
 
 def test_a_config_needs_every_required_key():
-    for key in ("name", "model", "seed", "fixed_seed", "training", "probes", "members"):
+    for key in ("name", "model", "seed", "fixed_seed", "episode", "training", "probes", "members"):
         data = {k: v for k, v in BASE.items() if k != key}
         with pytest.raises(ValueError, match="missing required keys"):
             config.parse(data)
-    for key in ("lr", "keep"):  # the learning rate and the adapters to keep have no default
-        with pytest.raises(ValueError, match=f"missing required keys .*{key}"):
-            config.parse({**BASE, "training": {k: v for k, v in BASE["training"].items() if k != key}})
+    for section, keys in (("episode", ("turns", "max_tokens", "context", "system")),
+                          ("training", ("episodes", "lr", "keep")), ("probes", ("every", "episodes"))):
+        for key in keys:  # none of them has a default
+            with pytest.raises(ValueError, match=f"missing required keys .*{key}"):
+                config.parse({**BASE, section: {k: v for k, v in BASE[section].items() if k != key}})
 
 
 def test_model_profiles():

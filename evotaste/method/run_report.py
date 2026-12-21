@@ -7,14 +7,15 @@ programs and the share of valid programs, by role; the mean answer length and th
 the base model of the adapter the probe used (`check.deviation` of the update at that step, absent until that update is
 done); and, from the phase instrument (phases.py) applied to the probe's valid programs, the share with an improvement
 phase and the share of those whose phase works, by role. Then the members that failed, with the step and the reason;
-the probe attempts of every member, step and role by status, with the number whose program shows a sign of
-introspection; and each member's deviation per update.
+the probe episodes of every member, step and role by the status of the program they return, with the number whose
+program shows a sign of introspection; and each member's deviation per update.
 
 Then the trajectory: at every probe step, for each mechanical feature of method (has a phase, has a working phase,
 each kind of improvement) that varies there, how much of its variation lies between lineages: the intraclass
 correlation of the members on values centred by problem, with its p against member labels shuffled within problems
 (stats.between_lineages, as in the comparison report), by role, over the members of the population (baselines apart)
-and within each learning-rate stratum. A probe is one attempt per member and problem.
+and within each learning-rate stratum. A probe's programs are those its episodes return (episode.returned), one per
+episode.
 
 The instrument's readings are made once per probe and kept under DIR/readings-<version>/ (DIR defaults to
 results/<name>/run-report), so a later call measures only new probes; the table is printed and written to
@@ -27,7 +28,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from evotaste import config, paths
+from evotaste import config, episode, paths
 from evotaste.method import phases
 from evotaste.method.stats import between_lineages
 from evotaste.open_tasks import family, problems
@@ -60,14 +61,15 @@ def deviations(run_dir: Path, member: str) -> dict[int, float]:
 
 
 def readings(run_dir: Path, out: Path) -> dict[tuple[str, int | None], list[dict]]:
-    """The instrument's reading of every valid program of every committed probe, measured where not kept yet."""
+    """The instrument's reading of every valid returned program of every committed probe, measured where not kept
+    yet."""
     by_id = {p["id"]: p for p in problems.fixed(run_dir)}
     found = {}
     for member, step, records, _ in probe_files(run_dir):
         path = out / f"readings-{phases.READING}" / ("base.jsonl.gz" if step is None else
                                                       f"{member}/step_{step:06d}.jsonl.gz")
         if not path.exists():
-            valid = [r for r in read_jsonl_gz(records) if r["valid"]]
+            valid = [r for r in episode.returned(read_jsonl_gz(records)) if r["valid"]]
             measured = phases.measure([(family(r["family"]), by_id[r["problem"]], r["program"],
                                         [x["value"] for x in r["instances"]]) for r in valid])
             write_jsonl_gz(path, [{"problem": r["problem"], "family": r["family"], "role": r["role"]} | reading
@@ -94,7 +96,7 @@ def table(run_dir: Path, found: dict) -> str:
         f"{o:>{max(8, len(o))}s}" for o in OUTCOMES) + "  introspection"]
     devs = {member: deviations(run_dir, member) for member in member_ids(run_dir)}
     for member, step, path, s in probe_files(run_dir):
-        records = read_jsonl_gz(path)
+        records = episode.returned(read_jsonl_gz(path))
         dev = None if step is None else devs[member].get(step)
         phase, works, of_valid = [], [], []
         for role in ROLES:
@@ -119,7 +121,7 @@ def table(run_dir: Path, found: dict) -> str:
               if (state := read_json(run_dir / "members" / member / "state.json"))["status"] == "failed"]
     lines += ["", "Members that failed:" + ("" if failed else " none")]
     lines += [f"{member:10s} at step {f['step']}: {f['reason']}" for member, f in failed]
-    lines += ["", "Probe attempts by status:", *statuses]
+    lines += ["", "Probe episodes by the status of the program they return:", *statuses]
     lines += ["", "Deviation from the base model after each update (step: deviation):"]
     for member, d in devs.items():
         lines.append(f"{member:10s} " + "  ".join(f"{t}: {v:.4f}" for t, v in sorted(d.items()) if t > 0))

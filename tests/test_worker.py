@@ -7,7 +7,7 @@ import contextlib
 import pytest
 import yaml
 
-from evotaste import member as member_module, worker
+from evotaste import episode, member as member_module, worker
 from evotaste.method import run_report
 from evotaste.open_tasks import problems
 from evotaste.open_tasks.harness import SCORING
@@ -15,11 +15,11 @@ from evotaste.records import read_json, read_jsonl, read_jsonl_gz, write_json
 from tests import engine_fakes
 from tests.conftest import TINY_PROFILE, make_policy
 
-CONFIG = {"name": "r", "model": "tiny", "seed": 3, "fixed_seed": 5,
-          "training": {"steps": 2, "problems": 2, "rollouts": 4, "max_tokens": 12, "lr": 1e-3, "keep": [1, 2],
-                       "length": {"free": 6}},
-          "probes": {"every": 1, "max_tokens": 12},
-          "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "role": "baseline", "overrides": {"rollouts": 8}}]}
+CONFIG = {"name": "r", "model": "tiny", "seed": 3, "fixed_seed": 5, "episode": engine_fakes.EPISODE,
+          "training": {"steps": 2, "problems": 2, "episodes": 2, "lr": 1e-3, "keep": [1, 2]},
+          "probes": {"every": 1, "episodes": 1, "max_tokens": 12},
+          "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "role": "baseline"}]}
+TURNS = engine_fakes.EPISODE["turns"]
 
 
 @pytest.fixture
@@ -39,7 +39,7 @@ def workdir(tmp_path, monkeypatch, base_model):
     monkeypatch.setattr(worker, "revision", lambda name: "rev")
     monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2))
     monkeypatch.setattr(problems, "build", lambda jobs, **how: (engine_fakes.stub_problem(j[0], j[1]) for j in jobs))
-    monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+    monkeypatch.setattr(episode, "score_attempts", engine_fakes.stub_scores)
     served = []
 
     @contextlib.contextmanager
@@ -58,16 +58,18 @@ def test_prepare_freezes_the_config_builds_the_problems_and_probes_the_base_mode
     worker.prepare("r", {})
     run_dir = tmp_path / "runs" / "r"
     frozen = yaml.safe_load((run_dir / "config.yaml").read_text())
-    assert frozen == {**CONFIG, "profile": TINY_PROFILE}  # the config with its model's profile written into it
+    # the config with its model's profile and the episode's words written into it
+    assert frozen == {**CONFIG, "episode": {**CONFIG["episode"], "texts": episode.TEXTS}, "profile": TINY_PROFILE}
     assert read_json(run_dir / "prepared.json") | {"time": 0} == {"time": 0, "revision": "rev", "scoring": SCORING}
     assert len(problems.fixed(run_dir)) == 2
     # the stream: every step of the course, the same problems for every member
     assert sorted(p.name for p in (run_dir / "problems" / "stream").iterdir()) == ["step_000000.jsonl.gz",
                                                                                    "step_000001.jsonl.gz"]
     assert len(problems.stream(run_dir, 1)) == 2
-    base = read_jsonl_gz(run_dir / "base" / "probe.jsonl.gz")
-    assert [r["problem"] for r in base] == [p["id"] for p in problems.fixed(run_dir)] and base[0]["step"] is None
-    assert read_json(run_dir / "base" / "probe_summary.json")["n"] == 2 and served == ["r"]
+    base = read_jsonl_gz(run_dir / "base" / "probe.jsonl.gz")  # an episode of each fixed problem, turn by turn
+    assert [(r["problem"], r["turn"]) for r in base] == [(p["id"], t) for p in problems.fixed(run_dir)
+                                                         for t in range(TURNS + 1)] and base[0]["step"] is None
+    assert read_json(run_dir / "base" / "probe_summary.json")["episodes"] == 2 and served == ["r"]
 
     # again: nothing is built or generated twice, and what the run was prepared with stays
     files = {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()}
@@ -80,7 +82,18 @@ def test_prepare_freezes_the_config_builds_the_problems_and_probes_the_base_mode
     (tmp_path / "configs" / "run" / "r.yaml").write_text(yaml.safe_dump({**CONFIG, "name": "other", "profile": TINY_PROFILE}))
     with pytest.raises(SystemExit, match="the profile comes from"):
         worker.prepare("r", {})
+    (tmp_path / "configs" / "run" / "other.yaml").write_text(yaml.safe_dump(
+        {**CONFIG, "name": "other", "episode": {**CONFIG["episode"], "texts": episode.TEXTS}}))
+    with pytest.raises(SystemExit, match="the episode's words are the code's"):
+        worker.prepare("other", {})
     assert not (tmp_path / "runs" / "other").exists()
+    # the code's words change after the run was prepared: the run is refused, and so is preparing it again
+    monkeypatch.setattr(episode, "TEXTS", {**episode.TEXTS, "ask": "Give a complete program."})
+    with pytest.raises(SystemExit, match="prepared with other words of the episode than this code's"):
+        engine_fakes.FakeRun(run_dir)
+    (tmp_path / "configs" / "run" / "r.yaml").write_text(yaml.safe_dump(CONFIG))
+    with pytest.raises(SystemExit, match="or other words of the episode than this code's"):
+        worker.prepare("r", {})
 
 
 def test_an_interrupted_prepare_continues_and_a_worker_waits_for_it(workdir, monkeypatch):
@@ -123,14 +136,14 @@ def test_probes_use_a_recorded_choice_of_fixed_settings_and_evaluation_uses_them
     assert [c.split("/")[0] for c in chosen] == ["makespan", "makespan", "set-cover", "set-cover", "knapsack",
                                                  "knapsack"]
     assert chosen == [p["id"] for p in problems.fixed(run_dir) if p["id"] in chosen]
-    # the base model and every member answer exactly these, at every probe step; the failure rule compares like
-    assert [r["problem"] for r in read_jsonl_gz(run_dir / "base" / "probe.jsonl.gz")] == chosen
-    assert read_json(run_dir / "base" / "probe_summary.json")["n"] == 6
+    # the base model and every member play exactly these, at every probe step; the failure rule compares like
+    assert [r["problem"] for r in episode.returned(read_jsonl_gz(run_dir / "base" / "probe.jsonl.gz"))] == chosen
+    assert read_json(run_dir / "base" / "probe_summary.json")["episodes"] == 6
     engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
     for m in ("a", "b"):
         for step in (0, 1, 2):
             probe = read_jsonl_gz(run_dir / "members" / m / "probes" / f"step_{step:06d}.jsonl.gz")
-            assert [r["problem"] for r in probe] == chosen
+            assert [r["problem"] for r in episode.returned(probe)] == chosen
     assert len(engine_fakes.FakeRun(run_dir).fixed) == 12  # what evaluation runs on
     # the choice is the run's: made once from the fixed seed, kept, and another seed chooses otherwise
     problems.probe.cache_clear()
@@ -180,7 +193,7 @@ def test_adopt_records_a_move_to_later_limits_or_scoring_and_refuses_any_other_c
 
     check = {**TINY_PROFILE["check"], "seq_abs_per_token_per_deviation": 0.025}
     models.write_text(yaml.safe_dump({"tiny": {**TINY_PROFILE, "check": check, "token_budget": 4096}}))
-    with pytest.raises(SystemExit, match="exists with a different config, or another profile"):
+    with pytest.raises(SystemExit, match="exists with a different config, another profile"):
         worker.prepare("r", {})  # a prepared run keeps its profile until it adopts another
     worker.adopt(run_dir, "limits that grow with the deviation")
     (record,) = read_json(run_dir / "prepared.json")["adopted"]
@@ -232,12 +245,57 @@ def test_a_member_runs_in_a_process_of_its_own_and_says_when_a_step_is_committed
                                 "members/a/checkpoints/step_000002/adapter_config.json",
                                 "members/a/checkpoints/step_000002/adapter_model.safetensors",
                                 "members/a/checkpoints/step_000002/optimizer.pt"],
-                     "records": [f"members/a/{d}/step_{t:06d}.jsonl.gz" for d, ts in (("rollouts", (0, 1)),
+                     "records": [f"members/a/{d}/step_{t:06d}.jsonl.gz" for d, ts in (("episodes", (0, 1)),
                                                                                     ("probes", (0, 1, 2))) for t in ts],
                      "adapters": [f"members/a/adapters/step_{t:06d}/{f}" for t in (1, 2)
                                   for f in ("adapter_config.json", "adapter_model.safetensors")]}
     with pytest.raises(SystemExit):
         worker.main(["run", "r", "--members", "a,b"])  # one member per process
+
+
+def test_a_step_trains_one_row_per_turn_on_the_ids_sent_and_check_measures_it_untrained(workdir, base_model,
+                                                                                       monkeypatch, capsys):
+    import json
+
+    from evotaste.seeds import stable_seed
+    from evotaste.trainer import Policy
+
+    tmp_path, _ = workdir
+    worker.prepare("r", {})
+    run_dir = tmp_path / "runs" / "r"
+    run = engine_fakes.FakeRun(run_dir)
+    run.policy, run.sampler = make_policy(base_model), engine_fakes.FakeSampler(make_policy(base_model), tmp_path / "s")
+    sent, generate = {}, run.sampler.generate
+
+    def remembered(requests):
+        out = generate(requests)
+        sent.update({r.seed: (r, g[0]) for r, g in zip(requests, out)})
+        return out
+    run.sampler.generate = remembered
+    trained, update = [], Policy.update
+    monkeypatch.setattr(Policy, "update", lambda self, member, seqs, lr: trained.append(seqs) or update(
+        self, member, seqs, lr))
+    engine_fakes.run_members(run, ["a"])
+    records = read_jsonl_gz(run_dir / "members" / "a" / "episodes" / "step_000000.jsonl.gz")
+    answered = [r for r in records if r["turn"] > 0]
+    # one row per answered turn, problem-major, then episode and turn: the prompt and the answer's ids as sent
+    places = [(j, e, t) for j in range(2) for e in range(2) for t in range(1, TURNS + 1)]
+    assert [(r["position"], r["episode"], r["turn"]) for r in answered] == places
+    rows = trained[0]
+    for row, r, (j, e, t) in zip(rows, answered, places, strict=True):
+        request, sample = sent[stable_seed("episode", 1, 0, j, e, t)]
+        assert (row.prompt, row.completion, row.weight) == (request.prompt, sample.token_ids, r["weight"])
+        assert (r["prompt_tokens"], r["completion_tokens"]) == (len(request.prompt), len(sample.token_ids))
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    capsys.readouterr()
+    worker.main(["check", "r", "--member", "b"])
+    measured = json.loads(capsys.readouterr().out)
+    assert (measured["member"], measured["step"], measured["all"]["rows"], measured["check"]["rows"]) == ("b", 0, 8, 2)
+    assert sorted(measured["by_turn"]) == ["1", "2"] and len(measured["rows"]) == 8
+    assert measured["all"]["deviation"] == 0 and measured["limits"]["token_mean_abs"] == TINY_PROFILE["check"][
+        "token_mean_abs"]
+    assert not (run_dir / "members" / "b").exists()  # nothing of the member is written
 
 
 def test_an_adoption_killed_between_its_two_files_is_completed_not_recorded_twice(workdir, monkeypatch):
@@ -274,11 +332,9 @@ def test_an_adoption_killed_between_its_two_files_is_completed_not_recorded_twic
 
 def base_probe(run):
     """What `prepare` records of the base model, with the run's stand-in sampler."""
-    samples = run.sampler.generate(member_module.probe_requests(engine_fakes.MODEL, run, "base"))
-    records = [{"step": None, **r} for r in member_module.attempt_records(
-        [(p, g[0]) for p, g in zip(run.fixed, samples)])]
+    records = [{"step": None, **r} for r in member_module.probe(run, engine_fakes.MODEL, "base")]
     worker.write_jsonl_gz(run.dir / "base" / "probe.jsonl.gz", records)
-    worker.write_json(run.dir / "base" / "probe_summary.json", {"time": "t", **member_module.summarize(records)})
+    worker.write_json(run.dir / "base" / "probe_summary.json", {"time": "t", **episode.summary(records)})
 
 
 @pytest.fixture(scope="module")
@@ -291,26 +347,38 @@ def trained_run(tmp_path_factory, base_model):
 
 
 def test_a_worker_trains_probes_and_records_on_open_tasks(trained_run):
+    statuses = set()
     for m in ("a", "b"):
         d = trained_run / "members" / m
-        rollouts = read_jsonl_gz(d / "rollouts" / "step_000000.jsonl.gz")
-        assert {r["family"] for r in rollouts} == {"bin-packing", "makespan"} and {r["role"] for r in rollouts} == {
+        turns = read_jsonl_gz(d / "episodes" / "step_000000.jsonl.gz")
+        assert {r["family"] for r in turns} == {"bin-packing", "makespan"} and {r["role"] for r in turns} == {
             "training"}
-        assert {r["status"] for r in rollouts} >= {"ok", "invalid", "no program"}
-        assert [(r["position"], r["attempt"]) for r in rollouts] == [(j, k) for j in range(2) for k in range(4)]
-        assert any(0.3 < r["reward"] < 1 for r in rollouts) and any(r["weight"] != 0 for r in rollouts)
-        for r in rollouts:  # the record of a program's runs, and nothing the run directory already holds
+        assert [(r["step"], r["position"], r["episode"], r["turn"]) for r in turns] == [
+            (0, j, e, t) for j in range(2) for e in range(2) for t in range(TURNS + 1)]
+        statuses |= {r["status"] for r in turns if r["turn"] > 0}
+        assert any(0.3 < r["reward"] < 1 for r in turns) and any(r["weight"] for r in turns)
+        for r in turns:  # the record of a program's runs, and nothing the run directory already holds
             assert (r["program"] is None) == (r["status"] == "no program") and "question" not in r
             assert r["valid"] == (r["status"] == "ok") and len(r["instances"]) == (0 if r["program"] is None else 4)
+            assert len(r["practice"]["instances"]) == (0 if r["program"] is None else 2) and r["feedback"]
+            assert (r["credit"] is None) == (r["weight"] is None) == (r["turn"] == 0)
+        for j in range(2):  # a turn's weight is its credit against the other episode's at the same turn
+            for t in range(1, TURNS + 1):
+                group = [r for r in turns if (r["position"], r["turn"]) == (j, t)]
+                assert sum(r["weight"] for r in group) == pytest.approx(0, abs=1e-12)
+                assert group[0]["weight"] == pytest.approx((group[0]["credit"] - group[1]["credit"]) / 2 / 0.5)
         (step,) = read_jsonl(d / "history.jsonl")
-        assert set(step["reward_by_family"]) == {"bin-packing", "makespan"} and step["groups"] == 2
-        assert step["check"]["deviation"] == 0 and 0 < step["valid"] < 1  # before its first update: the base model
+        assert set(step["reward_by_family"]) == {"bin-packing", "makespan"} and 0 < step["groups"] <= 2 * TURNS
+        # before its first update: the base model; a returned program is valid, the given one if no other
+        assert step["check"]["deviation"] == 0 and step["valid"] == 1 and step["check"]["rows"] == 2
         state = read_json(d / "state.json")
         assert state["status"] == "done" and [p["step"] for p in state["probes"]] == [0, 1]
         assert set(state["probes"][-1]["score_by_role"]) == set(state["probes"][-1]["valid_by_role"]) == {
             "training", "selection"}
         probe = read_jsonl_gz(d / "probes" / "step_000001.jsonl.gz")
-        assert [r["problem"] for r in probe] == ["bin-packing/n90-100to700", "blackbox/ellipsoid-d5-b2000"]
+        assert [r["problem"] for r in episode.returned(probe)] == ["bin-packing/n90-100to700",
+                                                                   "blackbox/ellipsoid-d5-b2000"]
+    assert statuses >= {"ok", "invalid", "no program"}
 
 
 def test_the_run_report_reads_phases_once_and_tabulates_every_committed_probe(trained_run, tmp_path, monkeypatch):
@@ -329,9 +397,9 @@ def test_the_run_report_reads_phases_once_and_tabulates_every_committed_probe(tr
     lines = text.splitlines()
     assert [line.split()[:2] for line in lines[1:6]] == [["base", "-"], ["a", "0"], ["a", "1"], ["b", "0"], ["b", "1"]]
     assert lines[2].split()[10] == "0.0000" and lines[3].split()[10] == "–"  # step 1 is the last: no update saw it
-    statuses = lines[lines.index("Probe attempts by status:") + 2:][:10]
+    statuses = lines[lines.index("Probe episodes by the status of the program they return:") + 2:][:10]
     assert [line.split()[:3] for line in statuses[:2]] == [["base", "-", "training"], ["base", "-", "selection"]]
-    for line in statuses:  # every probe attempt has exactly one status: the counts add up to n
+    for line in statuses:  # every probe episode returns one program with one status: the counts add up to n
         n, *counts, flagged = map(int, line.split()[3:])
         assert n == 1 and sum(counts) == n and flagged == 0  # and no reference program shows introspection
     assert "Members that failed: none" in lines
@@ -364,7 +432,7 @@ def test_the_self_test_checks_a_run_s_own_problems(trained_run, capsys, monkeypa
 def test_the_trajectory_gives_the_lineages_share_of_each_feature_by_step_role_and_learning_rate(tmp_path):
     members = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}, {"id": "c", "seed": 3, "overrides": {"lr": 5e-4}},
                {"id": "d", "seed": 4, "overrides": {"lr": 5e-4}},
-               {"id": "w", "seed": 5, "role": "baseline", "overrides": {"rollouts": 8}}]
+               {"id": "w", "seed": 5, "role": "baseline"}]
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", members)
 
     def reading(problem, role, phase, working=False):

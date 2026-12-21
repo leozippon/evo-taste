@@ -5,6 +5,7 @@ recorded with the step and the reason, and keeps its adapters; the other members
 import pytest
 import torch
 
+from evotaste import episode
 from evotaste import member as member_module
 from evotaste.member import ConsistencyError, Member
 from evotaste.records import read_json, read_jsonl
@@ -13,11 +14,12 @@ from tests import engine_fakes
 from tests.conftest import make_policy, random_groups
 
 MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]
+TURNS = engine_fakes.EPISODE["turns"]  # generations of a step or a probe
 
 
 @pytest.fixture(autouse=True)
 def stub_scorer(monkeypatch):
-    monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+    monkeypatch.setattr(episode, "score_attempts", engine_fakes.stub_scores)
 
 
 def state(run_dir, member):
@@ -36,21 +38,21 @@ def test_a_member_below_half_the_base_model_at_two_consecutive_probes_has_failed
         assert [h["step"] for h in read_jsonl(run_dir / "members" / m / "history.jsonl")] == [0, 1]  # it stopped
         for d in ("checkpoints", "adapters"):  # its committed step's checkpoint, and the adapter kept at step 2
             assert sorted(p.name for p in (run_dir / "members" / m / d).iterdir()) == ["step_000002"]
-    assert run.sampler.calls == 2 * 4  # each: the probes at steps 0 and 2 and two steps, nothing after the failure
+    assert run.sampler.calls == 2 * 4 * TURNS  # each: the probes at steps 0 and 2 and two steps, nothing after
     again = engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a", "b"])  # a restart leaves them stopped
     assert again.sampler.calls == 0 and state(run_dir, "a")["status"] == "failed"
 
 
 def test_one_probe_below_half_is_not_a_failure(tmp_path, base_model, monkeypatch):
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS, steps=4, base_training=0.2)
-    real = member_module.summarize
+    real = episode.summary
 
-    def low_at_step_2_only(records):  # a's probe at step 2 collapses, and recovers at step 4
+    def low_at_step_2_only(records):  # the probe at step 2 collapses, and recovers at step 4
         out = real(records)
         if records[0].get("step") == 2 and "weight" not in records[0]:
             out["score_by_role"] = {**out["score_by_role"], "training": 0.01}
         return out
-    monkeypatch.setattr(member_module, "summarize", low_at_step_2_only)
+    monkeypatch.setattr(episode, "summary", low_at_step_2_only)
     engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
     for m in ("a", "b"):
         s = state(run_dir, m)
@@ -61,11 +63,11 @@ def faulty(monkeypatch, member, step, times, error=ConsistencyError("trainer and
     """Make `member`'s update at `step` raise `error` the first `times` times it is tried."""
     real, tried = Member.consistency_check, []
 
-    def check(self, seqs, sampler_lps, rollouts):
+    def check(self, seqs, sampler_lps, rows):
         if (self.id, self.state.step) == (member, step) and len(tried) < times:
             tried.append(self.version)
             raise error
-        return real(self, seqs, sampler_lps, rollouts)
+        return real(self, seqs, sampler_lps, rows)
     monkeypatch.setattr(Member, "consistency_check", check)
     return tried
 
@@ -73,24 +75,24 @@ def faulty(monkeypatch, member, step, times, error=ConsistencyError("trainer and
 @pytest.fixture(scope="module")
 def unperturbed(tmp_path_factory, base_model):
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+        mp.setattr(episode, "score_attempts", engine_fakes.stub_scores)
         tmp_path = tmp_path_factory.mktemp("plain")
         run = engine_fakes.advance(engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS), base_model, tmp_path / "shm",
                                    ["a", "b"])
         return engine_fakes.outcome(run.dir), run.sampler.calls
 
 
-def test_a_step_that_fails_once_is_tried_again_on_a_fresh_adapter_and_fresh_attempts(unperturbed, tmp_path, base_model,
+def test_a_step_that_fails_once_is_tried_again_on_a_fresh_adapter_and_fresh_episodes(unperturbed, tmp_path, base_model,
                                                                                     monkeypatch):
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
     tried = faulty(monkeypatch, "b", 1, times=1)
     run = engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
     assert len(tried) == 1 and tried[0] != run.sampler.requests[-1].model  # republished before the second try
     got = engine_fakes.outcome(run_dir)
-    # the retry draws the same attempts with the same seeds: the run ends as one in which nothing went wrong
+    # the retry plays the same episodes with the same seeds: the run ends as one in which nothing went wrong
     assert got == unperturbed[0]
     assert state(run_dir, "b")["status"] == "done"
-    assert run.sampler.calls == unperturbed[1] + 1  # one more generation: b's second try at step 1
+    assert run.sampler.calls == unperturbed[1] + TURNS  # b's step 1 played once more
 
 
 @pytest.mark.parametrize("error", [ConsistencyError("trainer and sampler disagree"), NonFiniteError("the loss is nan")])

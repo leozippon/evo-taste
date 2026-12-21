@@ -17,7 +17,8 @@ program (`feedback`, worded by TEXTS). Every program is also scored on the hidde
 
 Which program counts (`counts`): the given program, until a later turn's program has a strictly higher mean practice
 score; on ties the earliest. The episode's reward is the hidden score of the program that counts after its last turn
-(`returned`).
+(`returned`). A turn's credit is that reward less the hidden score of the program that counted before the turn
+(`credit`): what the episode made of the program the turn was given to improve.
 
 A record is one turn of one episode, turn 0 being the given program: the problem, its family and role, the episode and
 the turn; the answer (text, prompt_tokens, completion_tokens, finish_reason, logprob; turn 0 has no prompt and no
@@ -186,6 +187,14 @@ def play(tokenizer, sampler, model: str, jobs: list[tuple[dict, int]], settings,
             turns[k].append(Turn(ids, s))
             messages[k] += [{"role": "assistant", "content": s.text}, {"role": "user", "content": told}]
     return list(zip(records, turns))
+
+
+def credit(records: list[dict]) -> list[float | None]:
+    """Per record of one episode (turn 0 first), the turn's credit: the episode's reward less the hidden score of the
+    program that counted before the turn; none for the given program, which no turn wrote. A turn whose program does
+    not take over, a cut-off one included, is credited with what the later turns made of the program before it."""
+    final = records[records[-1]["counts"]]["reward"]
+    return [None] + [final - records[r["counts"]]["reward"] for r in records[:-1]]
 
 
 def returned(records: list[dict]) -> list[dict]:

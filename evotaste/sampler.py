@@ -49,7 +49,7 @@ class Server:
     adapter support; `extra_args` are further `vllm serve` flags (the profile's), passed as given."""
 
     def __init__(self, model: Path, name: str, server_cfg, max_lora_rank: int | None, log_path: Path, *,
-                 max_model_len: int = 8192, extra_args: tuple[str, ...] = ()):
+                 max_model_len: int, extra_args: tuple[str, ...] = ()):
         self.model, self.name, self.cfg, self.rank, self.log_path = model, name, server_cfg, max_lora_rank, log_path
         self.max_model_len, self.extra_args = max_model_len, tuple(extra_args)
         self.proc: subprocess.Popen | None = None

@@ -90,7 +90,8 @@ def test_a_server_runs_on_its_card_with_the_profile_flags_and_reports_why_it_fai
                          "max_num_batched_tokens": 8192, "max_loras": 2})()
     log = tmp_path / "vllm.log"
     log.write_text("ValueError: an error of an earlier server in this file\n")
-    server = sampler.Server(tmp_path / "m", "name", cfg, 32, log, extra_args=("--language-model-only",))
+    server = sampler.Server(tmp_path / "m", "name", cfg, 32, log, max_model_len=32768,
+                            extra_args=("--language-model-only",))
     server.start()
     assert started["env"]["CUDA_VISIBLE_DEVICES"] == "2" and started["cmd"][-1] == "--language-model-only"
     # the model's directory, served under the run's name of the model, so that no request names a machine's path

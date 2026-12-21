@@ -34,7 +34,7 @@ from evotaste import fp8
 
 PEFT_LAYERS = "base_model.model.model.layers."  # PEFT's prefix of every LoRA tensor of a causal LM's decoder
 HEAD_CHUNK = 1024  # completion positions per chunk of sampled-token log-probabilities
-ADVANTAGE_SCALE = 0.5  # an attempt's weight: (return - the mean return of its problem's attempts) / ADVANTAGE_SCALE
+ADVANTAGE_SCALE = 0.5  # a turn's weight: (credit - the mean credit of its group) / ADVANTAGE_SCALE
 
 
 class NonFiniteError(RuntimeError):
@@ -55,20 +55,14 @@ class MemberWeights:
     optimizer: dict | None = None  # torch AdamW state_dict; None before the first update
 
 
-def length_returns(rewards: list[float], tokens: list[int], cap: int, free: int, slope: float) -> list[float]:
-    """reward - slope * clip((tokens - free) / (cap - free), 0, 1): nothing up to `free` completion tokens, then a
-    deduction growing linearly to `slope` at the cap."""
-    return [r - slope * min(max((n - free) / (cap - free), 0.0), 1.0) for r, n in zip(rewards, tokens)]
-
-
-def advantages(returns: list[float]) -> list[float]:
-    """The weights of one problem's attempts, each relative to the others: (return - mean) / ADVANTAGE_SCALE, exactly
-    0 for every attempt when all returns are equal. The fixed scale keeps a small difference of return (a length
-    deduction, two programs a little apart) a small weight."""
-    if max(returns) == min(returns):
-        return [0.0] * len(returns)
-    mean = sum(returns) / len(returns)
-    return [(r - mean) / ADVANTAGE_SCALE for r in returns]
+def advantages(credits: list[float]) -> list[float]:
+    """The weights of a group of turns (a member's episodes of one problem at one turn), each relative to the others:
+    (credit - mean) / ADVANTAGE_SCALE, exactly 0 for every turn when all credits are equal. The fixed scale keeps a
+    small difference of credit (two programs a little apart) a small weight."""
+    if max(credits) == min(credits):
+        return [0.0] * len(credits)
+    mean = sum(credits) / len(credits)
+    return [(c - mean) / ADVANTAGE_SCALE for c in credits]
 
 
 @dataclass

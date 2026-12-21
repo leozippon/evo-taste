@@ -40,11 +40,11 @@ def setup_logging(name: str, label: str) -> Path:
     return path
 
 
-def logged(command, *args) -> None:
-    """Run a command so that whatever ends it lands in its log file: the traceback of an exception, or the signal
-    that stopped it (a deliberate stop is then distinguishable from a crash)."""
+def logged(command, *args):
+    """Run a command, and return what it returns, so that whatever ends it lands in its log file: the traceback of an
+    exception, or the signal that stopped it (a deliberate stop is then distinguishable from a crash)."""
     try:
-        command(*args)
+        return command(*args)
     except SystemExit as e:
         if _STOP_SIGNAL:
             log.warning("stopped by %s", _STOP_SIGNAL)

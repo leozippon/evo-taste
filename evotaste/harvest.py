@@ -83,7 +83,7 @@ def ranking(run: Run, tag: str, step: int) -> dict:
         if evaluated["adapter_sha256"] != adapter_sha256(path):
             raise SystemExit(f"{label}: the adapter evaluated under {tag} is not the one at {path}")
         course, state = run.cfg.training_of(spec), load_state(run.dir, spec.id)
-        entries.append({"member": spec.id, "role": spec.role, "lr": course.lr, "rollouts": course.rollouts,
+        entries.append({"member": spec.id, "role": spec.role, "lr": course.lr, "episodes": course.episodes,
                         "status": state.status, "step": int(label.rpartition("@")[2]),
                         "adapter_sha256": evaluated["adapter_sha256"],
                         "training": round(evaluated["score_by_role"]["training"], 6),

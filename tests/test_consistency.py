@@ -1,4 +1,5 @@
-"""The policy-consistency check: robust to isolated near-tie tokens in short answers, strict on broad shifts."""
+"""The policy-consistency check: one row of each problem, robust to an isolated near-tie token, strict on broad
+shifts."""
 
 import random
 from types import SimpleNamespace
@@ -7,11 +8,12 @@ import pytest
 import torch
 
 from evotaste import config
-from evotaste.member import ConsistencyError, Member, check_sample
+from evotaste.member import ConsistencyError, Member, check_rows
 from evotaste.trainer import Sequence
 from tests.conftest import TINY_PROFILE
 
-PROMPTS, K, LENGTH = 128, 4, 15  # terse answers: 15 tokens per rollout
+PROBLEMS, EPISODES, TURNS, LENGTH = 12, 2, 4, 300  # a step's rows: problem-major, then episode, then turn
+ROWS = PROBLEMS * EPISODES * TURNS
 
 
 class StubPolicy:
@@ -31,52 +33,42 @@ class StubPolicy:
         return [torch.tensor(self.sampler_lps[s.prompt[0]], dtype=torch.float32) for s in seqs]
 
 
-def check(planted_fn, tmp_path):
+def check(planted_fn, tmp_path, step=0):
     rng = random.Random(0)
-    n = PROMPTS * K
-    seqs = [Sequence([i], [rng.randrange(1000) for _ in range(LENGTH)], 0.0) for i in range(n)]
-    sampler = [[-rng.random() for _ in range(LENGTH)] for _ in range(n)]
-    noise = [torch.tensor([rng.gauss(0, 0.006) for _ in range(LENGTH)]) for _ in range(n)]
-    planted = [noise[i] + planted_fn(i) for i in range(n)]
+    seqs = [Sequence([i], [rng.randrange(1000) for _ in range(LENGTH)], 0.0) for i in range(ROWS)]
+    sampler = [[-rng.random() for _ in range(LENGTH)] for _ in range(ROWS)]
+    noise = [torch.tensor([rng.gauss(0, 0.006) for _ in range(LENGTH)]) for _ in range(ROWS)]
+    planted = [noise[i] + planted_fn(i) for i in range(ROWS)]
     run = SimpleNamespace(dir=tmp_path, cfg=_config(TINY_PROFILE), policy=StubPolicy(sampler, planted))
-    return Member(run, "m0").consistency_check(seqs, sampler, K)
+    return Member(run, "m0").consistency_check(seqs, sampler, check_rows(PROBLEMS, EPISODES, TURNS, step))
 
 
 def _config(profile):
     return config.parse({"name": "t", "model": "m", "seed": 0, "fixed_seed": 0, "profile": profile,
-                         "training": {"steps": 1, "problems": PROMPTS, "rollouts": K, "lr": 1e-4, "keep": [1]},
-                         "probes": {"every": 1}, "members": [{"id": "m0", "seed": 1}]})
+                         "episode": {"turns": TURNS, "max_tokens": LENGTH, "context": 32768, "system": "s"},
+                         "training": {"steps": 1, "problems": PROBLEMS, "episodes": EPISODES, "lr": 1e-4, "keep": [1]},
+                         "probes": {"every": 1, "episodes": 1}, "members": [{"id": "m0", "seed": 1}]})
 
 
-def one_token(i, nats=3.0):
-    d = torch.zeros(LENGTH)
-    if i == 0:  # the first rollout of the first prompt: always in the sample
-        d[3] = nats
-    return d
+def test_the_check_takes_one_row_of_each_problem_and_every_turn_in_turn():
+    rows = check_rows(PROBLEMS, EPISODES, TURNS, 0)
+    assert [(i // (EPISODES * TURNS), i // TURNS % EPISODES, i % TURNS + 1) for i in rows] == [
+        (j, 0, j % TURNS + 1) for j in range(PROBLEMS)]  # (problem, episode, turn): the first episode's
+    for j in range(PROBLEMS):  # over as many steps as turns, a problem's position is checked at every turn once
+        assert sorted(check_rows(PROBLEMS, EPISODES, TURNS, t)[j] % TURNS for t in range(TURNS)) == list(range(TURNS))
 
 
-def test_sample_is_token_based():
-    lengths = [LENGTH] * (PROMPTS * K)
-    sample = check_sample(lengths, K, 3000, 8)
-    assert len(sample) == 200 and sample[:3] == [0, 4, 8] and sample[128] == 1  # then second rollouts
-    assert check_sample([600] * 16, 4, 3000, 8) == [0, 4, 8, 12, 1, 5, 9, 13]  # long answers: minimum rollouts
-    assert len(check_sample([5] * 16, 4, 3000, 8)) == 16  # a small batch: all of it
-
-
-def test_single_near_tie_token_in_short_answers_passes(tmp_path):
-    stats = check(one_token, tmp_path)
-    assert stats["tokens"] >= 3000 and "first_attempt" not in stats
+def test_single_near_tie_token_passes(tmp_path):
+    first = check_rows(PROBLEMS, EPISODES, TURNS, 0)[0]
+    stats = check(lambda i: torch.zeros(LENGTH).index_fill(0, torch.tensor([3]), 3.0 if i == first else 0.0),
+                  tmp_path)
+    assert (stats["rows"], stats["tokens"]) == (PROBLEMS, PROBLEMS * LENGTH)
 
 
 def test_uniform_shift_fails(tmp_path):
-    with pytest.raises(ConsistencyError):
-        check(lambda i: torch.full((LENGTH,), 0.1), tmp_path)
-
-
-def test_clustered_near_ties_are_resolved_on_the_whole_batch(tmp_path):
-    stats = check(lambda i: one_token(0, 3.0) if i % K == 0 and i < 80 else torch.zeros(LENGTH), tmp_path)
-    assert stats["first_attempt"]["seq_abs_per_token"] > 0.015  # 20 planted tokens fail the 3,000-token sample
-    assert stats["rollouts"] == PROMPTS * K and stats["seq_abs_per_token"] <= 0.015
+    for step in range(TURNS):
+        with pytest.raises(ConsistencyError):
+            check(lambda i: torch.full((LENGTH,), 0.1), tmp_path, step)
 
 
 class ServedPolicy:
@@ -95,13 +87,12 @@ class ServedPolicy:
 
 def served_check(tmp_path, gap, deviation, check):
     rng = random.Random(1)
-    n = PROMPTS * K
-    seqs = [Sequence([i], [rng.randrange(1000) for _ in range(LENGTH)], 0.0) for i in range(n)]
-    sampler = [[-rng.random() for _ in range(LENGTH)] for _ in range(n)]
-    gaps = [torch.tensor([rng.gauss(0, 0.006) for _ in range(LENGTH)]) + gap for _ in range(n)]
+    seqs = [Sequence([i], [rng.randrange(1000) for _ in range(LENGTH)], 0.0) for i in range(ROWS)]
+    sampler = [[-rng.random() for _ in range(LENGTH)] for _ in range(ROWS)]
+    gaps = [torch.tensor([rng.gauss(0, 0.006) for _ in range(LENGTH)]) + gap for _ in range(ROWS)]
     run = SimpleNamespace(dir=tmp_path, cfg=_config({**TINY_PROFILE, "check": check}),
                           policy=ServedPolicy(sampler, gaps, deviation))
-    return Member(run, "m0").consistency_check(seqs, sampler, K)
+    return Member(run, "m0").consistency_check(seqs, sampler, check_rows(PROBLEMS, EPISODES, TURNS, 0))
 
 
 def test_limits_grow_with_the_member_s_deviation_but_still_catch_a_swap(tmp_path):

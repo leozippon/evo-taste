@@ -10,14 +10,15 @@ import pytest
 import torch
 from safetensors.torch import load_file
 
-from evotaste import cli, member as member_module, records, worker
+from evotaste import cli, episode, member as member_module, records, worker
 from evotaste.member import Member
 from evotaste.records import read_json, write_json
 from evotaste.trainer import Sequence
 from tests import engine_fakes
 from tests.conftest import make_policy
 
-MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "role": "baseline", "overrides": {"lr": 5e-4, "rollouts": 6}}]
+MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "role": "baseline", "overrides": {"lr": 5e-4}}]
+TURNS = engine_fakes.EPISODE["turns"]  # generations of a step or a probe
 
 
 class Killed(BaseException):
@@ -26,13 +27,13 @@ class Killed(BaseException):
 
 @pytest.fixture(autouse=True)
 def stub_scorer(monkeypatch):
-    monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+    monkeypatch.setattr(episode, "score_attempts", engine_fakes.stub_scores)
 
 
 @pytest.fixture(scope="module")
 def uninterrupted(tmp_path_factory, base_model):
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+        mp.setattr(episode, "score_attempts", engine_fakes.stub_scores)
         mp.setattr(member_module, "GRACE_S", 0)
         tmp_path = tmp_path_factory.mktemp("whole")
         writes = []
@@ -51,14 +52,15 @@ def _records(gz: bytes) -> list:
 
 def test_a_run_leaves_what_its_config_says(uninterrupted):
     out, calls, _ = uninterrupted
-    assert calls == 2 * 7  # each member: probes at steps 0, 2 and 4, and four steps
-    for m, rollouts in (("a", 4), ("b", 6)):  # the same three problems a step, each member's own attempts at them
+    assert calls == 2 * 7 * TURNS  # each member: probes at steps 0, 2 and 4, and four steps, turn by turn
+    for m in ("a", "b"):  # the same three problems a step, each member's own episodes of them
         state = out[m]["state"]
         assert state["status"] == "done" and state["step"] == 4 and state["failure"] is None
         assert [p["step"] for p in state["probes"]] == [0, 2, 4]
         assert [h["step"] for h in out[m]["history"]] == [0, 1, 2, 3] and all(
             h["problems"] == 3 for h in out[m]["history"])
-        assert len(_records(out[m]["files"]["rollouts/step_000003.jsonl.gz"])) == 3 * rollouts
+        # three problems, two episodes of each, the given program and two turns
+        assert len(_records(out[m]["files"]["episodes/step_000003.jsonl.gz"])) == 3 * 2 * (1 + TURNS)
         # one resumable checkpoint, the last; adapters kept where training.keep says, in bf16
         assert sorted(f for f in out[m]["files"] if f.startswith(("checkpoints/", "adapters/"))) == [
             *(f"adapters/step_00000{s}/{f}" for s in (2, 4) for f in ("adapter_config.json",
@@ -80,7 +82,7 @@ def test_kept_adapters_are_bf16_and_serve_as_the_checkpoint_does(tmp_path, base_
 
 
 def test_a_member_killed_at_any_generation_resumes_to_the_same_end(uninterrupted, tmp_path, base_model):
-    for fail_at in range(1, 8):
+    for fail_at in range(1, 7 * TURNS + 1):
         run_dir = engine_fakes.stub_run_dir(tmp_path / str(fail_at), "r", MEMBERS)
         with pytest.raises(RuntimeError, match="killed"):
             engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", ["a"], fail_at)
@@ -143,7 +145,7 @@ def test_of_two_processes_on_one_member_exactly_one_goes_on(uninterrupted, tmp_p
     newcomer, generate = Member(second, "a"), first.sampler.generate
 
     def taken_meanwhile(requests):
-        if first.sampler.calls == 2:  # the first process generates step 1, its step 0 committed
+        if first.sampler.calls == 2 * TURNS:  # the first process plays step 1, its step 0 committed
             newcomer.take()
         return generate(requests)
     first.sampler.generate = taken_meanwhile
@@ -163,7 +165,7 @@ def halfway(tmp_path, base_model):
     """Member a of a four-step run, stopped by a kill after committing step 2."""
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
     with pytest.raises(RuntimeError, match="killed"):
-        engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a"], fail_at=4)  # at the probe of step 2
+        engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a"], fail_at=3 * TURNS + 1)  # the probe at 2
     d = run_dir / "members" / "a"
     assert read_json(d / "state.json")["step"] == 2
 

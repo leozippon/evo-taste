@@ -11,14 +11,14 @@ import numpy as np
 import pytest
 import yaml
 
-from evotaste import evaluate, harvest, member as member_module, open_tasks
+from evotaste import episode, evaluate, harvest, member as member_module, open_tasks
 from evotaste.open_tasks import problems
 from evotaste.records import read_jsonl_gz
 from tests import engine_fakes
 from tests.conftest import make_policy
 
 MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "overrides": {"lr": 5e-4}}, {"id": "c", "seed": 3},
-           {"id": "w", "seed": 4, "role": "baseline", "overrides": {"rollouts": 6}}]
+           {"id": "w", "seed": 4, "role": "baseline"}]
 LEDGER = ("# Blind ledger\n\n## Blind families of the long-horizon runs\n\n"
           f"{harvest.LEDGER_COLUMNS}\n|---|---|---|---|---|---|---|---|\n")
 
@@ -39,7 +39,8 @@ def repo(tmp_path, monkeypatch, base_model):
     (tmp_path / "docs" / "blind-ledger.md").write_text(LEDGER)
     git("add", "docs/blind-ledger.md")
     git("commit", "-qm", "ledger")
-    monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+    for module in (member_module, episode):  # evaluation's attempts and training's episodes
+        monkeypatch.setattr(module, "score_attempts", engine_fakes.stub_scores)
     monkeypatch.setattr(open_tasks, "_UNSEALED", None)  # whatever a test unseals is sealed again after it
     for module in (evaluate, harvest):
         monkeypatch.setattr(module, "Run", engine_fakes.FakeRun)
@@ -94,7 +95,7 @@ def test_rank_writes_the_manifest_the_same_every_time(repo):
         assert [e["rank"] for e in ranked] == [1, 2, 3] and sorted(e["member"] for e in ranked) == ["a", "b", "c"]
         assert [e["selection"] for e in ranked] == sorted((e["selection"] for e in ranked), reverse=True)
         assert h["harvested"] == ranked[0]["member"] and h["top3"] == [e["member"] for e in ranked]
-        assert [(e["member"], e["role"], e["rank"], e["rollouts"]) for e in baselines] == [("w", "baseline", None, 6)]
+        assert [(e["member"], e["role"], e["rank"], e["episodes"]) for e in baselines] == [("w", "baseline", None, 2)]
         for e in h["members"]:  # what the blind evaluation will hold every adapter to
             evaluated = s[f"{e['member']}@{step}"]
             assert e["adapter_sha256"] == evaluated["adapter_sha256"] and e["step"] == step and e["status"] == "done"

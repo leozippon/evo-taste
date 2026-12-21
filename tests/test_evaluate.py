@@ -4,7 +4,7 @@ import contextlib
 
 import pytest
 
-from evotaste import evaluate, member as member_module, stages
+from evotaste import episode, evaluate, member as member_module, stages
 from evotaste.records import read_json
 from tests import engine_fakes
 from tests.conftest import make_policy
@@ -16,7 +16,7 @@ MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]
 def trained(tmp_path_factory, base_model):
     """A run of two members trained for two steps with the stub scorer, probed at steps 0 and 2, adapters kept at 2."""
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+        mp.setattr(episode, "score_attempts", engine_fakes.stub_scores)
         tmp_path = tmp_path_factory.mktemp("eval")
         run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS, steps=2)
         engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
@@ -119,8 +119,9 @@ def test_the_population_at_a_step_is_every_member_s_last_kept_adapter_by_then(tm
     """A member that failed earlier takes part with what it has; one that has nothing yet stops the command."""
     from tests.test_failure import faulty
 
-    monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
-    members = [*MEMBERS, {"id": "w", "seed": 3, "role": "baseline", "overrides": {"rollouts": 6}}]
+    for module in (member_module, episode):  # evaluation's attempts and training's episodes
+        monkeypatch.setattr(module, "score_attempts", engine_fakes.stub_scores)
+    members = [*MEMBERS, {"id": "w", "seed": 3, "role": "baseline"}]
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", members)
     faulty(monkeypatch, "b", 3, times=99)  # b fails at step 3, after its adapter of step 2 is kept
     engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])

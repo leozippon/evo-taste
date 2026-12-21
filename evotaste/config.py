@@ -19,7 +19,7 @@ from evotaste import paths
 
 LOADERS = ("standard", "fp8")
 ROLES = ("member", "baseline")
-OVERRIDABLE = ("lr", "rollouts")  # the keys of `training` a member may have of its own
+OVERRIDABLE = ("lr",)  # the keys of `training` a member may have of its own
 MODELS_FILE = Path("configs/models.yaml")  # relative to the repository root, where every command runs
 RUN_CONFIGS = Path("configs/run")  # the source config of the run <name> is <name>.yaml here
 _ID = paths.NAME
@@ -83,47 +83,37 @@ class Trainer:
     grad_checkpointing: bool = True
     max_grad_norm: float = 1.0
     weight_decay: float = 0.0
-    # policy-consistency check before every update: re-score at least check_tokens completion tokens and at least
-    # check_rollouts rollouts of the step's batch with the trainer (all of them if the batch is smaller)
-    check_rollouts: int = 8
-    check_tokens: int = 3000
 
 
 @dataclass(frozen=True)
 class Episode:
     """What an episode is (evotaste.episode): `turns` answers of up to `max_tokens` tokens each, in a server context of
-    `context` tokens, under the system sentence `system`."""
+    `context` tokens, under the system sentence `system`. A run config gives every key but `texts`, the words of the
+    episode (episode.TEXTS), which `worker prepare` freezes beside them."""
     turns: int
     max_tokens: int
     context: int
     system: str
-
-
-@dataclass(frozen=True)
-class Length:
-    """return = reward - slope * clip((tokens - free) / (max_tokens - free), 0, 1)"""
-    free: int = 2048
-    slope: float = 0.25
+    texts: dict | None = None
 
 
 @dataclass(frozen=True)
 class Training:
-    """A member's course: `steps` updates, each on `rollouts` attempts at each of the step's `problems` problems of
+    """A member's course: `steps` updates, each on `episodes` episodes of each of the step's `problems` problems of
     the training stream. Every member takes the same steps of the same problems. The adapters after the updates
     `keep` names are kept for evaluation (in bf16, as the server serves them)."""
     steps: int
     problems: int
+    episodes: int
     lr: float
     keep: tuple[int, ...]
-    rollouts: int = 4
-    max_tokens: int = 4096
-    length: Length = field(default_factory=Length)
 
 
 @dataclass(frozen=True)
 class Probes:
     every: int  # probe every `every` steps and after the last step
-    max_tokens: int = 4096  # also the limit of evaluation answers
+    episodes: int  # episodes of each probed problem
+    max_tokens: int = 4096  # the limit of evaluation answers
     # fixed settings of each family that a probe uses (default: all of them; evaluation always uses all): a seeded
     # choice made when the run is prepared, the same for the base model, every member and every probe step
     settings: int | None = None
@@ -136,7 +126,7 @@ class MemberSpec:
     # member: of the population, ranked by the harvest; baseline: trained, probed and evaluated like a member and
     # never ranked
     role: str = "member"
-    overrides: dict = field(default_factory=dict)  # its own learning rate (lr) or attempts per problem (rollouts)
+    overrides: dict = field(default_factory=dict)  # its own learning rate (lr)
 
 
 @dataclass(frozen=True)
@@ -145,6 +135,7 @@ class RunConfig:
     model: str  # the name of its profile in configs/models.yaml and of its directory in the model store
     seed: int  # the training stream
     fixed_seed: int  # the fixed problems of probes and evaluation: runs with one fixed seed share them
+    episode: Episode
     training: Training
     probes: Probes
     members: tuple[MemberSpec, ...]
@@ -208,12 +199,10 @@ def _build(cls, data, where: str):
 
 
 def _check_training(where: str, t: Training) -> None:
-    if t.steps < 0 or t.problems < 1 or t.max_tokens < 1 or t.lr <= 0:
-        raise ValueError(f"{where}: needs steps >= 0, problems >= 1, max_tokens >= 1 and lr > 0")
-    if t.rollouts < 2:  # an attempt is weighed against the member's other attempts at the same problem
-        raise ValueError(f"{where}: rollouts must be >= 2")
-    if not 0 <= t.length.free < t.max_tokens or t.length.slope < 0:
-        raise ValueError(f"{where}: length needs 0 <= free < max_tokens and slope >= 0")
+    if t.steps < 0 or t.problems < 1 or t.lr <= 0:
+        raise ValueError(f"{where}: needs steps >= 0, problems >= 1 and lr > 0")
+    if t.episodes < 2:  # a turn is weighed against the member's other episodes of the same problem at the same turn
+        raise ValueError(f"{where}: episodes must be >= 2")
     if list(t.keep) != sorted(set(t.keep)) or not all(1 <= s <= t.steps for s in t.keep):
         raise ValueError(f"{where}: keep lists steps from 1 to steps, increasing (no adapter is kept at step 0: it is "
                          "the base model)")
@@ -275,6 +264,10 @@ def parse(data: dict) -> RunConfig:
     repeated = sorted({s for s in seeds if seeds.count(s) > 1})
     if repeated:  # a shared seed means a shared LoRA initialisation and common random numbers in every draw
         raise ValueError(f"config.members: seeds must be distinct; repeated: {repeated}")
+    e = cfg.episode
+    if e.turns < 1 or e.max_tokens < 1 or e.context <= e.max_tokens or not e.system.strip():
+        raise ValueError("config.episode: needs turns >= 1, max_tokens >= 1, a context above max_tokens and a system "
+                         "sentence")
     _check_training("config.training", cfg.training)
     for m in cfg.members:
         if not _ID.match(m.id) or m.id in ("base", "population"):
@@ -283,9 +276,9 @@ def parse(data: dict) -> RunConfig:
         if m.role not in ROLES:
             raise ValueError(f"member {m.id}: role must be one of {ROLES}")
         _check_training(f"member {m.id}", cfg.training_of(m))  # also validates the overrides
-    if cfg.probes.every < 1 or cfg.probes.max_tokens < 1 or (cfg.probes.settings is not None
-                                                             and cfg.probes.settings < 1):
-        raise ValueError("config.probes: every, max_tokens and settings must be >= 1")
+    probes = cfg.probes
+    if min(probes.every, probes.episodes, probes.max_tokens, 1 if probes.settings is None else probes.settings) < 1:
+        raise ValueError("config.probes: every, episodes, max_tokens and settings must be >= 1")
     return cfg
 
 

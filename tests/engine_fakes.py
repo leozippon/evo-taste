@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import torch
 import yaml
 
-from evotaste import worker
+from evotaste import episode, worker
 from evotaste.member import Member, Run
 from evotaste.open_tasks import family, problems
 from evotaste.open_tasks.core import program_text
@@ -31,14 +31,20 @@ EOT = VOCAB - 1  # the fake end-of-turn token
 
 
 class FakeTokenizer:
-    """A chat template that closes an empty think block, and 4 to 8 token ids that are a function of the text."""
+    """A chat template that closes an empty think block, and 4 to 8 token ids that are a function of the text. It
+    remembers the text of every list of ids it gave (`texts`)."""
+
+    def __init__(self):
+        self.texts: dict[tuple, str] = {}
 
     def apply_chat_template(self, messages, tokenize, add_generation_prompt, enable_thinking):
         return "\n".join(m["content"] for m in messages) + THINK_OFF
 
     def __call__(self, text, add_special_tokens):
         rng = random.Random(stable_seed("prompt", text))
-        return SimpleNamespace(input_ids=[rng.randrange(VOCAB - 1) for _ in range(rng.randint(4, 8))])
+        ids = [rng.randrange(VOCAB - 1) for _ in range(rng.randint(4, 8))]
+        self.texts[tuple(ids)] = text
+        return SimpleNamespace(input_ids=ids)
 
 
 class FakeRun(Run):
@@ -108,16 +114,18 @@ def answer(name: str, kind: str | None) -> str:
 
 class ProgramSampler(FakeSampler):
     """Token ids and log-probabilities as the stand-in sampler draws them; the text is a reference program of the
-    prompt's family, by the sample's seed (standard, trivial, invalid, or no program), and every answer stopped."""
+    family of the problem the prompt asks, by the sample's seed (standard, trivial, invalid, or no program), and every
+    answer stopped."""
 
-    def __init__(self, policy, root, family_of: dict):
+    def __init__(self, policy, root, tokenizer: FakeTokenizer, family_of: dict):
         super().__init__(policy, root)
-        self.family_of = family_of  # prompt ids -> family
+        self.tokenizer, self.family_of = tokenizer, family_of  # question -> family
 
     def generate(self, requests):
         out = super().generate(requests)
         for r, group in zip(requests, out):
-            name = self.family_of[tuple(r.prompt)]
+            text = self.tokenizer.texts[tuple(r.prompt)]
+            name = next(f for question, f in self.family_of.items() if question in text)
             for k, s in enumerate(group):
                 kind = ["standard", "trivial", "invalid", None][(r.seed + k) % 4]
                 group[k] = dataclasses.replace(s, text=answer(name, kind), finish_reason="stop")
@@ -126,10 +134,11 @@ class ProgramSampler(FakeSampler):
 
 def stub_scores(jobs: list[tuple[dict, str, str]]) -> list[dict]:
     """In place of harness.score_attempts where a test is not about scoring: a graded reward from the answer's first
-    token (0, 0.25, .., 1; 0 and invalid for an answer that was cut off), no sandbox."""
+    token (0, 0.25, .., 1; 0 and invalid for an answer that was cut off), 0.25 for the given program, no sandbox."""
     out = []
     for _, text, finish in jobs:
-        level = int(text.split()[0]) % 5 if finish == "stop" else 0
+        head = text.split()[0]
+        level = (int(head) % 5 if head.isdigit() else 1) if finish == "stop" else 0
         out.append({"program": text if finish == "stop" else None, "status": "ok" if level else "invalid",
                     "valid": level > 0, "reproducible": True, "reward": level / 4, "instances": [], "repeat": None,
                     "introspection": []})
@@ -139,16 +148,17 @@ def stub_scores(jobs: list[tuple[dict, str, str]]) -> list[dict]:
 def stub_problem(uid: str, name: str) -> dict:
     """A problem that only a stub scorer can score: an id, a registered family (for its role) and a question."""
     return {"id": uid, "family": name, "setting": None, "params": {}, "question": f"question {uid}", "instances": [],
-            "anchors": [], "time_limit_s": 2, "memory_mb": 1024}
+            "anchors": [], "time_limit_s": 2, "memory_mb": 1024, "practice": {"instances": [], "anchors": []}}
 
 
 def write_run(tmp_path: Path, data: dict, fixed: list[dict], stream: list[list[dict]],
               base_training: float = 0.2) -> Path:
-    """runs/<name>/ under tmp_path as `worker prepare` leaves it: the frozen config with the tiny model's profile,
-    prepared.json, the given fixed problems and the given problems of each stream step, and a base probe summary
-    with the given score on the training families (what the failure rule halves)."""
+    """runs/<name>/ under tmp_path as `worker prepare` leaves it: the frozen config with the tiny model's profile and
+    the episode's words, prepared.json, the given fixed problems and the given problems of each stream step, and a
+    base probe summary with the given score on the training families (what the failure rule halves)."""
     run_dir = tmp_path / "runs" / data["name"]
     run_dir.mkdir(parents=True)
+    data = {**data, "episode": {**data["episode"], "texts": dict(episode.TEXTS)}}
     (run_dir / "config.yaml").write_text(yaml.safe_dump({"model": MODEL, "seed": 0, "fixed_seed": 0,
                                                          "profile": TINY_PROFILE, **data}))
     write_json(run_dir / "prepared.json", {"time": "t", "revision": "r", "scoring": SCORING})
@@ -161,18 +171,21 @@ def write_run(tmp_path: Path, data: dict, fixed: list[dict], stream: list[list[d
     return run_dir
 
 
+# Episodes of two turns of up to 12 tokens: the tiny model's own size.
+EPISODE = {"turns": 2, "max_tokens": 12, "context": 64, "system": "Be exact."}
+
+
 def stub_run_dir(tmp_path: Path, name: str, members: list[dict], steps: int = 4, every: int = 2,
                  base_training: float = 0.2, **sections) -> Path:
-    """A run for the stub scorer: `steps` steps of three problems, probes every `every` steps on four fixed problems
-    of two training and two selection families."""
+    """A run for the stub scorer: `steps` steps of three problems, two episodes each, probes every `every` steps by
+    one episode of four fixed problems of two training and two selection families."""
     fixed = [stub_problem(f"{f}/fixed-{i}", f) for i, f in enumerate(("makespan", "knapsack", "set-cover", "max-cut"))]
     stream = [[stub_problem(f"{f}/train-{t}-{j}", f) for j, f in enumerate(("makespan", "set-cover", "makespan"))]
               for t in range(steps)]
-    data = {"name": name, "training": {"steps": steps, "problems": 3, "rollouts": 4, "max_tokens": 12,
-                                       "lr": 1e-3, "keep": list(range(every, steps + 1, every)),
-                                       "length": {"free": 6, "slope": 0.25}},
-            "probes": {"every": every, "max_tokens": 12}, "trainer": {"check_tokens": 20, "check_rollouts": 4},
-            "members": members, **sections}
+    data = {"name": name, "episode": EPISODE,
+            "training": {"steps": steps, "problems": 3, "episodes": 2, "lr": 1e-3,
+                         "keep": list(range(every, steps + 1, every))},
+            "probes": {"every": every, "episodes": 1, "max_tokens": 12}, "members": members, **sections}
     return write_run(tmp_path, data, fixed, stream, base_training)
 
 
@@ -250,10 +263,9 @@ def real_run_dir(tmp_path: Path) -> Path:
     planted = [job for job in problems.stream_jobs(0, 0, 12) if job[1] in ("bin-packing", "makespan")]
     stream = [[problems.build_problem(job) for job in planted]]  # of the step's twelve, one of each family
     return write_run(tmp_path, {
-        "name": "real",
-        "training": {"steps": 1, "problems": 2, "rollouts": 4, "max_tokens": 12, "lr": 1e-3, "keep": [1],
-                     "length": {"free": 6, "slope": 0.25}},
-        "probes": {"every": 1, "max_tokens": 12}, "trainer": {"check_tokens": 20, "check_rollouts": 4},
+        "name": "real", "episode": EPISODE,
+        "training": {"steps": 1, "problems": 2, "episodes": 2, "lr": 1e-3, "keep": [1]},
+        "probes": {"every": 1, "episodes": 1, "max_tokens": 12},
         "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]}, fixed, stream)
 
 
@@ -264,6 +276,6 @@ def program_run(run_dir: Path, base_model, shm: Path) -> FakeRun:
     run = FakeRun(run_dir)
     run.policy = make_policy(base_model)
     asked = [*run.fixed, *problems.stream(run.dir, 0)]
-    run.sampler = ProgramSampler(make_policy(base_model), shm, {tuple(run.prompt(p["question"])): p["family"]
-                                                                for p in asked})
+    run.sampler = ProgramSampler(make_policy(base_model), shm, run.tokenizer,
+                                 {p["question"]: p["family"] for p in asked})
     return run

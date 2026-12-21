@@ -247,6 +247,8 @@ Practice instances are built with every problem (`problems.build_problem`: the p
 
 Which program counts: the given program, until a later turn's program has a strictly higher mean practice score, so the earliest of the best on ties. The episode's reward is the hidden score of the program that counts after its last turn (`episode.returned`). This rule differs on purpose from the census before 21 December, which returned the latest turn on ties and, without a given program, its first turn when no turn had a practice score above 0: a later program that only ties with the one that counts gains nothing.
 
+Members train and are probed by episodes under the run's `episode` settings, which also hold the system sentence and the frozen texts; how a turn is credited is in `docs/dev/ENGINE_NOTES.md` ("A member's life").
+
 ## Refinement census
 
 Can a model improve its program from what the sandbox says about it? The census (`evotaste/refine.py`) measures this without training: episodes of the base model or of a kept adapter at every probe problem of a run, `--turns` turns each, under the system sentence `--system S` (the engine's `prompts.SYSTEM_PROMPT` unless given) and with answers of up to `--max-tokens N` tokens (the run's probe limit unless given). The settings record the sentence, the limit, the context of 32,768 tokens and the texts, so a census keeps the wording it was made with, and the report names them.

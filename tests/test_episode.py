@@ -49,6 +49,23 @@ def test_the_given_program_counts_until_a_later_one_beats_it_strictly_and_ties_k
     assert episode.counts([0.3, 0.0, 0.0, 0.0]) == 0  # every turn failed: the given program
 
 
+def turns(*rows):
+    """Records of one episode from (practice score, hidden score) per turn, turn 0 the given program."""
+    scores = [practice for practice, _ in rows]
+    return [{"turn": t, "reward": hidden, "counts": episode.counts(scores[:t + 1])} for t, (_, hidden) in enumerate(rows)]
+
+
+def test_a_turn_is_credited_with_the_episode_s_reward_less_the_program_it_was_given_to_improve():
+    # turn 1 takes over (0.5), turn 2 does not (a cut-off turn: practice 0), turn 3 does (0.8): the reward is 0.75
+    records = turns((0.3, 0.3), (0.5, 0.45), (0.0, 0.0), (0.8, 0.75))
+    assert episode.credit(records) == pytest.approx([None, 0.45, 0.3, 0.3])
+    # a last turn that does not take over earns nothing, and neither does any turn of an episode that returns the given
+    assert episode.credit(turns((0.3, 0.3), (0.6, 0.6), (0.4, 0.9)))[2] == 0.0
+    assert episode.credit(turns((0.3, 0.3), (0.2, 0.9), (0.0, 0.0))) == [None, 0.0, 0.0]
+    # the program is chosen on practice and paid on hidden instances: a turn can earn less than nothing
+    assert episode.credit(turns((0.3, 0.3), (0.5, 0.1))) == pytest.approx([None, -0.2])
+
+
 def test_the_feedback_says_what_came_of_each_practice_instance(run_dir):
     p = problems.probe(run_dir)[0]  # bin-packing
     fam, q = family(p["family"]), episode.practice(p)

@@ -1,22 +1,22 @@
-# Smoke run: the whole path on one card in about an hour (docs/dev/ENGINE_NOTES.md, "End-to-end check"). Two members
-# of the 4B for four steps, probes at steps 0, 2 and 4 and adapters kept at 2 and 4, the second member at half the
-# learning rate, and a baseline
-# that makes twice the attempts at every problem and is never ranked. Schema: evotaste/config.py; every key not written
-# here has the default given there.
+# Smoke run: the whole path on the 4B, one member's process per card (docs/dev/ENGINE_NOTES.md, "End-to-end check").
+# Two members for three steps of twelve problems, two episodes each, probes at steps 0, 2 and 3 on one setting of
+# each family, adapters kept at 2 and 3, the second member at half the learning rate. Schema: evotaste/config.py.
 name: smoke
 model: Qwen3-4B-Instruct-2507
 seed: 2027              # the training stream
 fixed_seed: 20261129    # the fixed problems of probes and evaluation (the census's and pilot H's)
+episode:
+  turns: 4
+  max_tokens: 6144
+  context: 32768
+  system: Reason step by step, then give your final answer in exactly the form the problem asks for.
 training:
-  steps: 4
-  problems: 12          # problems per step, each attempted `rollouts` times
-  rollouts: 4
-  max_tokens: 4096
+  steps: 3
+  problems: 12          # problems per step, one of each training family
+  episodes: 2           # episodes of each problem
   lr: 5.0e-5
-  keep: [2, 4]          # the adapters kept for evaluation
-  length: {free: 2048, slope: 0.25}
-probes: {every: 2, max_tokens: 4096}
+  keep: [2, 3]          # the adapters kept for evaluation
+probes: {every: 2, episodes: 2, settings: 1}
 members:
   - {id: s1, seed: 401}
   - {id: s2, seed: 402, overrides: {lr: 2.5e-5}}
-  - {id: wide, seed: 403, role: baseline, overrides: {rollouts: 8}}

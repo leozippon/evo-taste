@@ -5,6 +5,7 @@ member's files, describe a run, or record a prepared run's move to later code.
   python -m evotaste.worker stream <name> [--steps N]       # build the stream's missing steps (no GPU)
   python -m evotaste.worker run <name> --member <id>        # one process per member, on one card; rerun to resume
   python -m evotaste.worker files <name> --member <id>      # the member's committed files by class, as JSON
+  python -m evotaste.worker check <name> --member <id>      # the consistency check on an untrained step, as JSON
   python -m evotaste.worker describe <name>                 # the run as JSON on standard output, for job tooling
   python -m evotaste.worker adopt <name> --reason "..."     # take over the current profile limits and scoring
 
@@ -14,7 +15,9 @@ Run from the repository root with the GPU pinned by CUDA_VISIBLE_DEVICES: `prepa
 probe; the run's problems are built on CPU before it is used), and so does `run`. `prepare` builds the fixed problems
 and the whole training stream, or with --stream-steps its first N steps; `stream` builds the rest, or up to step N,
 and may run while members train. A member that reaches a step that is not built stops with an error. After each
-committed step `run` prints one line, `member <id> committed step <T> of <N>`, on standard output.
+committed step `run` prints one line, `member <id> committed step <T> of <N>`, on standard output. `check` plays the
+member's first step untrained, on one card, and prints the consistency check's measures on every row of it, so that a
+model profile's limits are set from a measurement before its first update; it writes nothing of the member.
 """
 
 from __future__ import annotations
@@ -30,15 +33,14 @@ from pathlib import Path
 import torch
 import yaml
 
-from evotaste import config, paths
+from evotaste import config, episode, paths
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
-from evotaste.member import (FAULTS, Member, Run, attempt_records, load_state, member_files, probe_requests,
-                             rollout_records, summarize)
+from evotaste.member import (FAULTS, Member, Run, check_rows, check_stats, load_state, member_files, probe)
 from evotaste.open_tasks import problems
 from evotaste.open_tasks.harness import SCORING
 from evotaste.records import atomic_write, now, read_json, write_json, write_jsonl_gz
 from evotaste.sampler import Server, serving
-from evotaste.trainer import Policy, gpu_processes
+from evotaste.trainer import Policy, Sequence, gpu_processes
 
 log = logging.getLogger("evotaste.worker")
 
@@ -52,15 +54,15 @@ def run_server(run: Run, overrides: dict, label: str) -> Server:
              f"; set at launch: {sorted(overrides)}" if overrides else "")
     return Server(paths.model(run.cfg.model), run.cfg.model, settings, run.cfg.lora.rank,
                   paths.logs() / run.cfg.name / f"vllm-{label}-{os.getpid()}.log",
-                  extra_args=run.cfg.profile.server_args)
+                  max_model_len=run.cfg.episode.context, extra_args=run.cfg.profile.server_args)
 
 
 # -- prepare -------------------------------------------------------------------------------------------------------
 
 def freeze(name: str) -> Path:
-    """Write the run's source config (configs/run/<name>.yaml), with its model's profile, into config.yaml of the run's
-    directory, and prepared.json with the revision and the scoring version the run starts under. A run that exists
-    must have been frozen from this very config."""
+    """Write the run's source config (configs/run/<name>.yaml), with its model's profile and the episode's words
+    (episode.TEXTS, under `episode.texts`), into config.yaml of the run's directory, and prepared.json with the revision
+    and the scoring version the run starts under. A run that exists must have been frozen from this very config."""
     config_path = config.RUN_CONFIGS / f"{name}.yaml"
     data = yaml.safe_load(config_path.read_text())
     if "profile" in data:
@@ -68,12 +70,16 @@ def freeze(name: str) -> Path:
     cfg = config.load(config_path)  # validate before writing anything
     if cfg.name != name:
         raise SystemExit(f"{config_path} names the run {cfg.name!r}")
+    if cfg.episode.texts is not None:
+        raise SystemExit(f"{config_path}: the episode's words are the code's (episode.TEXTS), not a run config's")
     data["profile"] = config.profile_entry(data["model"])
+    data["episode"] = {**data["episode"], "texts": dict(episode.TEXTS)}
     run_dir = paths.run(name)
     if (run_dir / "config.yaml").exists():
         if yaml.safe_load((run_dir / "config.yaml").read_text()) != data:
-            raise SystemExit(f"{run_dir} exists with a different config, or another profile of {data['model']} than "
-                             f"{config.MODELS_FILE} holds now; a prepared run keeps both (use a new run name)")
+            raise SystemExit(f"{run_dir} exists with a different config, another profile of {data['model']} than "
+                             f"{config.MODELS_FILE} holds now, or other words of the episode than this code's; a "
+                             "prepared run keeps all three (use a new run name)")
         return run_dir
     atomic_write(run_dir / "config.yaml", yaml.safe_dump(data, sort_keys=False).encode())
     write_json(run_dir / "prepared.json", {"time": now(), "revision": revision(cfg.name), "scoring": SCORING})
@@ -96,19 +102,19 @@ def build_stream(run: Run, steps: int | None, builders: int) -> None:
 
 def prepare(name: str, overrides: dict, stream_steps: int | None = None, builders: int = problems.WORKERS) -> None:
     """Freeze the config, build the run's problems on CPU (the fixed set and the training stream, or its first
-    `stream_steps` steps), record which fixed problems the probes use, and record the base model's answers to those:
-    every member's reference. The base probe's summary is written last and marks the run as prepared; a prepare that
-    was interrupted continues where it stopped."""
+    `stream_steps` steps), record which fixed problems the probes use, and record the base model's episodes on those
+    (member.probe): every member's reference. The base probe's summary is written last and marks the run as prepared;
+    a prepare that was interrupted continues where it stopped."""
     run = Run(freeze(name))
     cfg = run.cfg
     build_stream(run, stream_steps, builders)
     problems.choose_probe(run.dir, cfg.fixed_seed, cfg.probes.settings)
     if not (run.dir / "base" / "probe_summary.json").exists():
         with serving(run_server(run, overrides, "prepare"), cfg.name) as sampler:
-            samples = sampler.generate(probe_requests(cfg.model, run, "base"))
-        records = [{"step": None, **r} for r in attempt_records([(p, g[0]) for p, g in zip(run.probed, samples)])]
+            run.sampler = sampler
+            records = [{"step": None, **r} for r in probe(run, cfg.model, "base")]
         write_jsonl_gz(run.dir / "base" / "probe.jsonl.gz", records)
-        summary = {"time": now(), **summarize(records)}
+        summary = {"time": now(), **episode.summary(records)}
         write_json(run.dir / "base" / "probe_summary.json", summary)
         log.info("base probe: score %s, valid %s", summary["score_by_role"], summary["valid_by_role"])
     log.info("run %s prepared", run.dir)
@@ -183,19 +189,17 @@ def advance(run: Run, m: Member) -> None:
             m.publish()
         if m.probe_due():
             t0 = time.perf_counter()
-            m.finish_probe(run.sampler.generate(m.probe_requests()))
+            m.finish_probe(m.play_probe())
             log.info("%s probe at step %d: %.0f s", m.id, m.state.step, time.perf_counter() - t0)
             continue
-        batch = m.step_problems()
         t0 = time.perf_counter()
-        samples = run.sampler.generate(m.rollout_requests(batch))
-        generate_s = time.perf_counter() - t0
+        batch, played, play_s = m.play_step()
         try:
-            m.update(batch, samples, rollout_records(batch, samples), generate_s)
+            m.update(batch, played, play_s)
         except FAULTS as e:  # the member's own: it tries the step once more, or has failed
             m.step_failed(e)
             continue
-        log.info("%s step %d committed (rollouts %.0f s, all %.0f s)", m.id, m.state.step, generate_s,
+        log.info("%s step %d committed (episodes %.0f s, all %.0f s)", m.id, m.state.step, play_s,
                  time.perf_counter() - t0)
     m.retire()
 
@@ -205,32 +209,44 @@ def advance(run: Run, m: Member) -> None:
 WORKER_CPU_THREADS = 4
 
 
-def run_member(run_dir: Path, member_id: str, overrides: dict) -> None:
-    """Advance one member to the end of its course on the one visible card, from its last committed step. Exits
-    normally when the member is done or has failed by the run's rules, and with an error for anything else."""
-    torch.set_num_threads(WORKER_CPU_THREADS)
-    run = Run(run_dir)
-    if not (run.dir / "base" / "probe_summary.json").exists():
-        raise SystemExit(f"{run.dir}: `worker prepare` has not finished (no base probe)")
-    run.cfg.member(member_id)  # an unknown member fails here
-    state = load_state(run.dir, member_id)
-    if state is not None and state.status in ("done", "failed"):
-        log.info("%s has %s at step %d: nothing to do", member_id, state.status, state.step)
-        return
+def one_card() -> str:
+    """The one GPU CUDA_VISIBLE_DEVICES pins: a member's process runs on one card."""
     gpus = [g for g in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if g]
     if len(gpus) != 1:
         raise SystemExit(f"a member runs on one card: pin exactly one GPU with CUDA_VISIBLE_DEVICES (now "
                          f"{os.environ.get('CUDA_VISIBLE_DEVICES')!r})")
+    return gpus[0]
+
+
+def prepared(run_dir: Path, member_id: str) -> Run:
+    """The run of a member's process, once `prepare` has finished; an unknown member fails here."""
+    torch.set_num_threads(WORKER_CPU_THREADS)
+    run = Run(run_dir)
+    if not (run.dir / "base" / "probe_summary.json").exists():
+        raise SystemExit(f"{run.dir}: `worker prepare` has not finished (no base probe)")
+    run.cfg.member(member_id)
+    return run
+
+
+def load_policy(run: Run) -> None:
+    run.policy = Policy(run.cfg.profile, run.cfg.lora, run.cfg.trainer, path=paths.model(run.cfg.model))
+
+
+def run_member(run_dir: Path, member_id: str, overrides: dict) -> None:
+    """Advance one member to the end of its course on the one visible card, from its last committed step. Exits
+    normally when the member is done or has failed by the run's rules, and with an error for anything else."""
+    run = prepared(run_dir, member_id)
+    state = load_state(run.dir, member_id)
+    if state is not None and state.status in ("done", "failed"):
+        log.info("%s has %s at step %d: nothing to do", member_id, state.status, state.step)
+        return
+    gpu = one_card()
     m = Member(run, member_id)
     m.take()
     log.info("member %s, pid %d, GPU %s, token %s, revision %s, scoring version %d; the training stream is built to "
-             "step %d of %d", member_id, os.getpid(), gpus[0], m.token, revision(run.cfg.name), SCORING,
+             "step %d of %d", member_id, os.getpid(), gpu, m.token, revision(run.cfg.name), SCORING,
              problems.built(run.dir), run.cfg.training.steps)
-
-    def load_policy():  # while vLLM starts
-        run.policy = Policy(run.cfg.profile, run.cfg.lora, run.cfg.trainer, path=paths.model(run.cfg.model))
-
-    with serving(run_server(run, overrides, member_id), run.cfg.name, load_policy) as sampler:
+    with serving(run_server(run, overrides, member_id), run.cfg.name, lambda: load_policy(run)) as sampler:
         run.sampler = sampler
         m.restore()
         try:
@@ -239,6 +255,33 @@ def run_member(run_dir: Path, member_id: str, overrides: dict) -> None:
             log.error("CUDA out of memory in pid %d; GPU memory now:\n%s", os.getpid(), gpu_processes())
             raise
     log.info("%s %s at step %d", member_id, m.state.status, m.state.step)
+
+
+def measure_check(run_dir: Path, member_id: str, overrides: dict) -> dict:
+    """The consistency check's measures on every row of the member's first step, played by the untrained member (as
+    a new member is: B = 0) and not trained, on the one visible card: over all rows, by turn, on the rows the check
+    takes (check_rows) beside the profile's limits, and per row. Nothing of the member is written."""
+    run, gpu = prepared(run_dir, member_id), one_card()
+    m = Member(run, member_id)
+    log.info("measuring the consistency check on %s's first step, untrained, on GPU %s", member_id, gpu)
+    with serving(run_server(run, overrides, f"check-{member_id}"), run.cfg.name, lambda: load_policy(run)) as sampler:
+        run.sampler = sampler
+        m.weights = run.policy.new_member(m.state.seed)
+        m.publish()
+        batch, played, _ = m.play_step()
+        answered = [(r, a) for records, turns in played for r, a in zip(records[1:], turns)]
+        rows = m.row_checks([Sequence(a.prompt, a.sample.token_ids) for _, a in answered],
+                            [a.sample.token_logprobs for _, a in answered], list(range(len(answered))))
+        m.retire()
+    turns, n = run.cfg.episode.turns, run.cfg.training.episodes
+    return {"run": run.cfg.name, "member": member_id, "step": 0, "limits": dataclasses.asdict(run.cfg.profile.check),
+            "all": check_stats(rows), "check": check_stats([rows[i] for i in check_rows(len(batch), n, turns, 0)]),
+            "by_turn": {t: check_stats(rows[t - 1::turns]) for t in range(1, turns + 1)},
+            "rows": [{"position": i // (n * turns), "episode": r["episode"], "turn": r["turn"],
+                      "prompt_tokens": r["prompt_tokens"], "completion_tokens": x["tokens"],
+                      "token_mean_abs": round(x["token_abs"] / x["tokens"], 5),
+                      "seq_abs_per_token": round(x["seq_abs"] / x["tokens"], 5)}
+                     for i, ((r, _), x) in enumerate(zip(answered, rows))]}
 
 
 def main(argv=None) -> None:
@@ -265,9 +308,11 @@ def main(argv=None) -> None:
     f.add_argument("run_dir", type=paths.run, metavar="run")
     f.add_argument("--member", required=True)
     r = sub.add_parser("run", help="advance one member on the visible GPU to the end of its course; resumes")
-    r.add_argument("run_dir", type=paths.run, metavar="run")
-    r.add_argument("--member", required=True)
-    server_options(r)
+    c = sub.add_parser("check", help="print the consistency check's measures on a member's untrained first step")
+    for parser in (r, c):
+        parser.add_argument("run_dir", type=paths.run, metavar="run")
+        parser.add_argument("--member", required=True)
+        server_options(parser)
     args = ap.parse_args(argv)
     if args.cmd == "prepare":
         setup_logging(args.run, "prepare")
@@ -283,6 +328,9 @@ def main(argv=None) -> None:
     elif args.cmd == "adopt":
         setup_logging(args.run_dir.name, "adopt")
         logged(adopt, args.run_dir, args.reason)
+    elif args.cmd == "check":
+        setup_logging(args.run_dir.name, f"check-{args.member}")
+        print(json.dumps(logged(measure_check, args.run_dir, args.member, server_overrides(args))), flush=True)
     else:
         setup_logging(args.run_dir.name, f"member-{args.member}")
         logged(run_member, args.run_dir, args.member, server_overrides(args))
