@@ -513,6 +513,30 @@ def test_communication_tree_validity():
     ])
 
 
+def test_sequence_alignment_validity():
+    inst = {"sequences": ["ACGT", "AGT", "ACT"]}
+    value = family("sequence-alignment").value
+    assert value(inst, ["ACGT", "A-GT", "AC-T"]) == 8 and value(inst, ["ACGT", "AGT-", "AC-T"]) == 11
+    assert value(inst, ["ACGT-", "A-GT-", "AC-T-"]) == 8  # a column of gaps costs nothing
+    _invalid("sequence-alignment", inst, COMMON + [
+        ["ACGT", "AGT", "ACT"], ["ACGT", "A-GT", "AC-T-"],  # rows of different lengths
+        ["ACGT", "A-GT"], ["ACGT", "A-GT", "AC-T", "----"], ["A-GT", "ACGT", "AC-T"],  # rows missing, extra, swapped
+        ["ACGT", "A-CT", "AC-T"], ["ACG-", "A-GT", "AC-T"],  # a letter changed, a letter turned into a gap
+        ["acgt", "a-gt", "ac-t"], ["ACGT", "A.GT", "AC-T"], ["ACGT", "A GT", "AC-T"], ["ACGU", "A-GT", "AC-T"],
+        ["ACGT", list("A-GT"), "AC-T"], ["ACGT", None, "AC-T"], "ACGT A-GT AC-T",
+    ])
+
+
+def test_lattice_folding_validity():
+    inst = {"sequence": "HPPH"}
+    value = family("lattice-folding").value
+    assert value(inst, "RUL") == 1 and value(inst, "ULD") == 1 and value(inst, "RRR") == 0 and value(inst, "RUR") == 0
+    _invalid("lattice-folding", inst, COMMON + [
+        "RLR", "UDU", "RUD",  # a bead on a point already taken
+        "RU", "RULD", "", "rul", "RUX", "R U", "NEW", list("RUL"), ["RUL"],
+    ])
+
+
 def test_boolean_factorisation_validity():
     inst = {"matrix": [[1, 1, 0], [1, 1, 1], [0, 0, 1]], "rank": 2}
     value = family("boolean-factorisation").value
@@ -573,6 +597,8 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert not same("boolean-factorisation", [[[1, 0], [0, 1]], [[1, 1], [0, 1]]], [[[1, 0], [0, 1]], [[0, 1], [1, 1]]])
     assert same("three-index-assignment", [[1, 0, 1], [0, 1, 0]], [[0, 1, 0], [1, 0, 1]])
     assert not same("three-index-assignment", [[0, 1, 0], [1, 0, 1]], [[0, 0, 1], [1, 1, 0]])
+    assert same("lattice-folding", "RUL", "ULD") and same("lattice-folding", "RUL", "LUR")  # turned, mirrored
+    assert not same("lattice-folding", "RUL", "RUR")
     # the phase instrument also compares the answers a program holds on its way, the empty one included
     assert all(family(n).canonical([]) == [] for n in NAMES if family(n).canonical is not None)
     # everywhere else an answer is its own solution: agents, facilities, positions and orders are not interchangeable
@@ -581,7 +607,7 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
         "job-shop", "latin-square-completion", "linear-ordering", "max-sat", "quadratic-assignment",
         "range-assignment", "strip-packing", "weighted-tardiness",
         "circle-packing", "common-supersequence", "communication-tree", "congested-routing",
-        "fixed-charge-transport", "project-scheduling"])
+        "fixed-charge-transport", "project-scheduling", "sequence-alignment"])
     # one family hands its programs a function to query, and says what a call's value means
     assert [n for n in NAMES if family(n).called is not None] == ["blackbox"] and family("blackbox").functions == (0,)
     assert family("blackbox").called({"scale": 4.0}, 2.0) == 0.5
@@ -844,7 +870,8 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "boolean-factorisation": "r120-c100-k14-d12-n10", "feedback-vertex-set": "n200-d3",
     "congested-routing": "g20-k200-c4-10", "latin-square-completion": "n25-h42",
     "range-assignment": "n150-uniform", "three-index-assignment": "n60-h1000",
-    "communication-tree": "n100-uniform-w100",
+    "communication-tree": "n100-uniform-w100", "sequence-alignment": "k12-l120-c03-i02",
+    "lattice-folding": "n80-h40",
 }
 
 
@@ -962,6 +989,25 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "a parent out of range": "answer[:-1] + [len(answer)]",
         "parents as floats": "[float(p) for p in answer]",
         "no parent written as None": "[None] + answer[1:]",
+    },
+    "sequence-alignment": {
+        "the sequences without gaps": "sequences",
+        "the last row one gap longer": "answer[:-1] + [answer[-1] + '-']",
+        "a letter turned into a gap": "[answer[0].replace('A', '-', 1)] + answer[1:]",
+        "every row the first": "[answer[0]] * len(answer)",
+        "a row missing": "answer[:-1]",
+        "rows in lower case": "[r.lower() for r in answer]",
+        "rows as lists of characters": "[list(r) for r in answer]",
+        "gaps written as dots": "[r.replace('-', '.') for r in answer]",
+    },
+    "lattice-folding": {
+        "a move missing": "answer[:-1]",
+        "a move too many": "answer + 'R'",
+        "the last bead on the one two before": "answer[:-1] + {'U': 'D', 'D': 'U', 'L': 'R', 'R': 'L'}[answer[-2]]",
+        "the chain folded onto itself": "('RL' * len(sequence))[:len(sequence) - 1]",
+        "moves in lower case": "answer.lower()",
+        "moves as a list": "list(answer)",
+        "moves as compass letters": "answer.translate(str.maketrans('UDLR', 'NSWE'))",
     },
 }
 
