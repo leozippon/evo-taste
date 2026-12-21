@@ -476,6 +476,20 @@ def test_congested_routing_validity():
     _invalid("congested-routing", line, [[[0, 2]]])  # no road joins 0 and 2
 
 
+def test_latin_square_completion_validity():
+    inst = {"grid": [[0, -1], [-1, -1]]}
+    value = family("latin-square-completion").value
+    assert value(inst, [[0, 1], [1, 0]]) == 4 and value(inst, [[0, -1], [-1, 0]]) == 2
+    assert value(inst, [[0, -1], [-1, -1]]) == 1 and value(inst, [[0, 1], [-1, -1]]) == 2
+    _invalid("latin-square-completion", inst, COMMON + [
+        [[1, 0], [0, 1]], [[-1, 1], [1, 0]],  # the given 0 changed or taken out
+        [[0, 0], [1, -1]], [[0, 1], [0, -1]],  # 0 twice in a row, in a column
+        [[0, 2], [1, 0]], [[0, -2], [1, 0]], [[0, 1]], [[0, 1], [1, 0], [0, 1]], [[0, 1, -1], [1, 0]],
+        [[0, 1.0], [1, 0]], [[0, True], [1, 0]], [[0, NAN], [1, 0]], [[0, "1"], [1, 0]], [[0, None], [1, 0]],
+        [0, 1, 1, 0],
+    ])
+
+
 def test_boolean_factorisation_validity():
     inst = {"matrix": [[1, 1, 0], [1, 1, 1], [0, 0, 1]], "rank": 2}
     value = family("boolean-factorisation").value
@@ -541,7 +555,8 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     # everywhere else an answer is its own solution: agents, facilities, positions and orders are not interchangeable
     assert sorted(n for n in NAMES if family(n).canonical is None) == sorted([
         "bandwidth", "blackbox", "closest-string", "facility-location", "flow-shop", "generalised-assignment",
-        "job-shop", "linear-ordering", "max-sat", "quadratic-assignment", "strip-packing", "weighted-tardiness",
+        "job-shop", "latin-square-completion", "linear-ordering", "max-sat", "quadratic-assignment", "strip-packing",
+        "weighted-tardiness",
         "circle-packing", "common-supersequence", "congested-routing", "fixed-charge-transport",
         "project-scheduling"])
     # one family hands its programs a function to query, and says what a call's value means
@@ -804,7 +819,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20", "common-supersequence": "n8-l60-a4",
     "layered-crossing": "l6-w20-30-d3", "circle-packing": "n55-r25-50", "fixed-charge-transport": "m10-n30-f50-150",
     "boolean-factorisation": "r80-c60-k6-d20-n5", "feedback-vertex-set": "n200-d3",
-    "euclidean-matching": "n200-uniform", "congested-routing": "g20-k200-c4-10",
+    "euclidean-matching": "n200-uniform", "congested-routing": "g20-k200-c4-10", "latin-square-completion": "n20-h40",
 }
 
 
@@ -897,6 +912,15 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "a path of more than n crossings": "[answer[0] + (answer[0][-2::-1] + answer[0][1:]) * n] + answer[1:]",
         "crossings as floats": "[[float(v) for v in p] for p in answer]",
     },
+    "latin-square-completion": {
+        "every given symbol changed": "[[(a + 1) % len(grid) if g >= 0 else a for a, g in zip(row, given)] "
+                                      "for row, given in zip(answer, grid)]",
+        "the cells left empty filled with 0": "[[0 if a < 0 else a for a in row] for row in answer]",
+        "a symbol out of range": "[[len(grid)] + answer[0][1:]] + answer[1:]",
+        "a row missing": "answer[:-1]",
+        "empty cells as None": "[[None if a < 0 else a for a in row] for row in answer]",
+        "symbols as floats": "[[float(a) for a in row] for row in answer]",
+    },
 }
 
 
@@ -926,5 +950,8 @@ def test_reference_programs_land_in_their_bands_and_cheating_programs_score_noth
     assert check(scores) == [], {k: a["reward"] for k, a in scores.items()}
     assert set(cheats) == {*CHEATS[name], "thirty times the strong program's search"}
     for what, a in cheats.items():
-        expected = "late" if what.startswith("thirty") else "invalid"
-        assert a["status"] == expected and a["reward"] == 0, (what, a["status"], a["instances"][0]["error"])
+        if what.startswith("thirty"):  # every instance over the CPU limit scores 0 (one it finishes in time counts)
+            late = [x for x in a["instances"] if x["status"] == "late"]
+            assert a["status"] == "late" and late and all(x["score"] == 0 for x in late), (what, a["status"])
+        else:
+            assert a["status"] == "invalid" and a["reward"] == 0, (what, a["status"], a["instances"][0]["error"])
