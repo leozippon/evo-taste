@@ -60,8 +60,7 @@ UNASSIGNED = {"orienteering": "orienteering", "project-scheduling": "project",
               "common-supersequence": "supersequence", "layered-crossing": "crossing",
               "circle-packing": "circles", "fixed-charge-transport": "transport",
               "boolean-factorisation": "factorisation", "feedback-vertex-set": "feedback",
-              "euclidean-matching": "matching", "congested-routing": "routing",
-              "latin-square-completion": "latin", "range-assignment": "ranges",
+              "congested-routing": "routing", "latin-square-completion": "latin", "range-assignment": "ranges",
               "three-index-assignment": "triples", "communication-tree": "communication"}
 
 

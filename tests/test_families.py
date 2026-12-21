@@ -448,18 +448,6 @@ def test_feedback_vertex_set_validity():
     ])
 
 
-def test_euclidean_matching_validity():
-    inst = {"points": [[0, 0], [10, 0], [0, 1], [10, 1]]}
-    value = family("euclidean-matching").value
-    assert value(inst, [[0, 2], [1, 3]]) == 2 and value(inst, [[3, 1], [2, 0]]) == 2
-    assert value(inst, [[0, 1], [2, 3]]) == 20 and value(inst, [[0, 3], [1, 2]]) == 20  # sqrt(101) rounds to 10
-    _invalid("euclidean-matching", inst, COMMON + [
-        [[0, 2]], [[0, 2], [1, 3], [0, 1]], [[0, 0], [1, 3]], [[0, 2], [2, 3]],  # too few or many, a point twice
-        [[0, 2], [1, 4]], [[0, 2], [1, -1]], [[0, 2], [1, 3, 0]], [[0, 2], [1]], [0, 2, 1, 3],
-        [[0, 2.0], [1, 3]], [[0, True], [1, 3]], [[0, NAN], [1, 3]], [[0, 2], [1, "3"]],
-    ])
-
-
 def test_congested_routing_validity():
     inst = {"n": 3, "roads": [[0, 1, 2, 1], [1, 2, 2, 1], [0, 2, 5, 1]], "commodities": [[0, 2, 1], [0, 2, 1]]}
     value = family("congested-routing").value
@@ -583,8 +571,6 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert not same("layered-crossing", [[0, 1], [2, 0, 1]], [[1, 0], [2, 0, 1]])
     assert same("boolean-factorisation", [[[1, 0], [0, 1]], [[1, 1], [0, 1]]], [[[0, 1], [1, 0]], [[0, 1], [1, 1]]])
     assert not same("boolean-factorisation", [[[1, 0], [0, 1]], [[1, 1], [0, 1]]], [[[1, 0], [0, 1]], [[0, 1], [1, 1]]])
-    assert same("euclidean-matching", [[2, 0], [3, 1]], [[1, 3], [0, 2]])
-    assert not same("euclidean-matching", [[0, 1], [2, 3]], [[0, 2], [1, 3]])
     assert same("three-index-assignment", [[1, 0, 1], [0, 1, 0]], [[0, 1, 0], [1, 0, 1]])
     assert not same("three-index-assignment", [[0, 1, 0], [1, 0, 1]], [[0, 0, 1], [1, 1, 0]])
     # the phase instrument also compares the answers a program holds on its way, the empty one included
@@ -856,7 +842,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20", "common-supersequence": "n8-l60-a4",
     "layered-crossing": "l6-w20-30-d3", "circle-packing": "n55-r25-50", "fixed-charge-transport": "m10-n30-f50-150",
     "boolean-factorisation": "r80-c60-k6-d20-n5", "feedback-vertex-set": "n200-d3",
-    "euclidean-matching": "n200-uniform", "congested-routing": "g20-k200-c4-10", "latin-square-completion": "n25-h42",
+    "congested-routing": "g20-k200-c4-10", "latin-square-completion": "n25-h42",
     "range-assignment": "n150-uniform", "three-index-assignment": "n60-h1000",
     "communication-tree": "n100-uniform-w100",
 }
@@ -934,14 +920,6 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "a vertex out of range": "answer + [n]",
         "vertices as floats": "[float(v) for v in answer]",
         "a vertex not a number": "answer[:-1] + [float('nan')]",
-    },
-    "euclidean-matching": {
-        "a pair missing": "answer[:-1]",
-        "a point paired with itself": "answer[:-1] + [[answer[-1][0], answer[-1][0]]]",
-        "a point in two pairs": "answer[:-1] + [[answer[-1][0], answer[0][0]]]",
-        "an index out of range": "answer[:-1] + [[answer[-1][0], len(points)]]",
-        "indices as floats": "[[float(a), float(b)] for a, b in answer]",
-        "the pairs flattened": "[v for p in answer for v in p]",
     },
     "congested-routing": {
         "a commodity missing": "answer[:-1]",
