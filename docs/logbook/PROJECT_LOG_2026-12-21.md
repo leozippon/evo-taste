@@ -62,6 +62,19 @@ An independent audit attacked the twelve with programs of its own.
 - **One reference value depended on the processor.** Circle packing's reference changed with the BLAS kernel, twice by about 0.3%. The kernel is now pinned where problems are built, and the platform check compares reference values between the two machines.
 - **Shared methods.** Layered crossing and feedback vertex set share their method with linear ordering, a selection family. A rule added to the proposal keeps such families out of the blind draw.
 
+By the evening twenty new families were committed.
+
+- **Repairs.** Latin square completion now draws random squares by Jacobson and Matthews's walk and says nothing of how. Euclidean matching is removed. Boolean factorisation has a higher rank and more noise, and its reference is no longer the planted value. Common supersequence lost two settings that a table could solve.
+- **Second batch, five families.** Three-index assignment, communication tree, sequence alignment, lattice folding and graph drawing.
+- **Third batch, four families.** Maximum parsimony, target set selection, pairwise coverage and low autocorrelation.
+- **Kinds removed.** Decision trees, edge matching, periodic timetabling, polyomino packing, syndrome decoding and rectangle cover were written and removed, and best-subset regression and discrete tomography were given up after a probe. In each the scale could not hold a greedy program at 0.6 to 0.8 and a strong one above 0.9 together, or the strong program already equalled its long run.
+- **Exact routes.** Eleven families are held against an exact method in the test suite, an integer program where one exists. None reaches the top on any instance within the limit.
+- **What a count means.** Kinds are getting harder to find, so the proposal now says about twenty-four and counts what passes. A fourth batch looks for kinds whose answer is a sequence of operations, a form the training families do not have.
+- **Second audit.** An independent auditor is attacking the nine families not yet audited and the three repaired ones, and grades for all twenty how far a family's method is shared with a training or selection family. Only a family graded strong is kept out of the blind draw. The blind result will also be reported apart for families graded none or weak.
+- **A relabelled commit.** A developer amended a commit just after another developer had committed, which gave the other's engine commit the wrong message. The original commit was restored and the six local commits above it re-parented, with no file changed and nothing pushed in between.
+
 ## Work under way
 
-The engine build, the second twelve families, the audit of the first twelve, and the diagnosis of the smoke job.
+The engine build, the fourth batch of families, the second audit, and the readiness job on Zenith.
+
+On Zenith the job tooling passed its exercise against the real platform. A supervisor kept two stand-in members alive as jobs, resubmitted the one that failed on purpose, and ended when both were done. One-card jobs waited two to nine minutes in the evening against nearly two hours in the afternoon. With the pinned kernel the reference values and the reference programs' scores of 272 problems in 34 families are the same on both machines.
