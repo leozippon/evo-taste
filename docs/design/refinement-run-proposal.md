@@ -121,7 +121,7 @@ Members are evaluated the way they train: by full episodes on fixed problems the
 
 The six blind families are spent. The twelve unseen families of the long run become selection families, and the twelve training families stay. New blind families have to be written, and this time a family has to pass a usability gate before it can take a role.
 
-1. **Write** about twenty-four new families of kinds not yet present, in batches, each with its generator, its strict check, its four reference programs and its self-test. A kind is kept only if its scale separates a greedy program from a strong one and the strong one from its own long run, and if no short exact method, an integer program included, reaches the top within the time limit. Kinds that fail are removed, so the count is what passes and not a target to be met. An independent audit then attacks every family with programs of its own. The count rose from sixteen with the move to Zenith: a single family says little about a member, so more families sharpen both the selection and the blind test.
+1. **Write** new families of kinds not yet present, each with its generator, its strict check, its four reference programs and its self-test. A kind is kept only if its scale separates a greedy program from a strong one and the strong one from its own long run, and if no short exact method, an integer program included, reaches the top within the time limit. An independent audit then attacks every family with programs of its own. The aim was twenty-four. Nineteen stand: thirty-five kinds were tried in four batches, sixteen failed these tests or the audit and were removed, and the last batch of six yielded none, so the writing stopped there. Nineteen are still three times the six blind families of the long run: a single family says little about a member, so more families sharpen both the selection and the blind test.
 2. **Gate.** The untrained model is run through episodes on every new family and on the twelve old unseen ones, four fixed problems and eight episodes each. A family passes if its reference programs land where they should on the platform and if all four of these hold:
    - at most 75% of its episodes end with nothing better than the given program,
    - at most 50% of its episodes end within 0.02 of the reference,
@@ -180,7 +180,7 @@ The pilot's members are not carried into the long run.
 |---|---|---|
 | Platform | Environment, weights and code on Zenith. The second sandbox. Submitting, resuming and reading jobs. One job that proves the path. | 1 to 2 days, beside the build |
 | Build | Episodes as the one path for training, probes, evaluation and the census. Credit by turn. Long rows on the 27B trainer. Members as resumable jobs on one card. Crash line in the feedback, the two statements, settings recorded. Ranking by mean rank. Readings of how a member refines. | 3 to 4 days |
-| Families | About twenty-four new families in batches, their audit, the gate, the draw. Runs beside the build. | 4 days |
+| Families | Nineteen new families, their audits, the gate, the draw. Runs beside the build. | 4 days |
 | Pilot | Four members, 30 steps, and the census of the larger model. | 1 to 2 days |
 | Check-in | The pilot's result, the model, the size and the protocol, before the long run. | |
 | Long run | Training, evaluation, harvest, blind opening, report. | 7 to 9 days |
@@ -199,7 +199,7 @@ Taken on 21 December, with the user's go-ahead for the phase and its move to Zen
 
 1. **Environment.** Episodes of four turns with feedback, starting from a given program. Untrained, a turn is worth no more than a fresh attempt, so what the run can newly show is whether training changes that.
 2. **Platform.** Zenith, low-priority jobs, one card per member, personal storage.
-3. **Families.** About twenty-four new families, gated before a seeded draw into two thirds blind and one third selection.
+3. **Families.** Nineteen new families, gated before a seeded draw into two thirds blind and one third selection, about twelve blind if all pass.
 4. **Pilot.** Four members of the 27B for 30 steps, and one census of the larger model.
 
 Checked in again after the pilot, before any long run:

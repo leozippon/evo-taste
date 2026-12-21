@@ -81,6 +81,17 @@ The second audit came back at night.
 - **Five rest on attacks that were not close.** For communication tree, sequence alignment, maximum parsimony, pairwise coverage and low autocorrelation the auditor's own programs stayed well below the strong ones.
 - **Grades of shared method, all twenty.** None is strong. Nine are moderate: orienteering (travelling salesman), project scheduling (flow shop), layered crossing and feedback vertex set (linear ordering), Boolean factorisation and low autocorrelation (max-cut), Latin square completion (colouring), target set selection (set cover), pairwise coverage (max-sat). Eight are weak: circle packing, fixed-charge transport, congested routing, range assignment, three-index assignment, communication tree, graph drawing, maximum parsimony. Three are none: common supersequence, sequence alignment, lattice folding. By the rule fixed beforehand every family that passes the gate enters the draw, and the blind result is also reported for the none and weak ones alone. The first audit had called layered crossing strong on a looser reading. On the fixed scale it is moderate, nearly strong within a layer.
 
+The repairs followed, and the writing of families ended at nineteen.
+
+- **Target set selection** has a strong program built on the auditor's idea and beyond it, on graphs of 250 to 600 vertices. The auditor's program now scores 0.90 to 0.98 and reaches the reference on none of 32 instances.
+- **Graph drawing** starts its strong program from a force-directed layout. The auditor's programs now score 0.93 to 0.96 and reach the reference on 2 of 32.
+- **Lattice folding is removed.** On chains of 150 to 300 beads a beam search still reached the reference on 18 of 32 instances.
+- **Three-index assignment** has a larger setting in place of the flat one.
+- **Boolean factorisation** takes the smaller of the long run's value and the planted factors' error as its reference, which is the planted value on most instances. Four settings changed and the scale widened to keep the bands.
+- **The fourth batch yielded nothing.** Token swapping was written and removed. Shortest linear programs, smallest grammars, the firefighter problem, a reversed cellular automaton and addition chains were given up on a prototype: the greedy is within a few percent of the best, or the outcome is all or nothing, or a second of search is far from enough.
+- **The count.** Thirty-five kinds were tried, nineteen stand. With two in three blind that is about twelve blind families if all pass the gate, against the sixteen first planned and the six of the long run. The proposal says so.
+- **One more attack.** The auditor is re-attacking the three families whose strong program or reference changed: target set selection, graph drawing and Boolean factorisation.
+
 ## The gate's thresholds
 
 The usability gate decides whether a family can tell models apart, from the untrained model's episodes on it. Its thresholds are now in the proposal, set before any model has run on a new family.
