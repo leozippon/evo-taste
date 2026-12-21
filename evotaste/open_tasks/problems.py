@@ -41,6 +41,7 @@ from evotaste.open_tasks.core import gap, statement, trivial_value
 from evotaste.open_tasks.harness import INSTRUCTION
 from evotaste.records import read_json, read_jsonl_gz, write_json, write_jsonl_gz
 from evotaste.sandbox import WORKERS
+from evotaste.sandbox.host import OPENBLAS_CORETYPE
 from evotaste.seeds import stable_seed
 
 log = logging.getLogger(__name__)
@@ -97,6 +98,9 @@ def build(jobs: list[tuple], seal=None, processes: int = WORKERS):
     if os.environ.get("PYTHONHASHSEED") != "0" or sys.flags.hash_randomization:
         raise RuntimeError("building problems needs PYTHONHASHSEED=0 set before Python starts (source scripts/env.sh): "
                            "reference programs must run as programs do in the sandbox")
+    if os.environ.get("OPENBLAS_CORETYPE") != OPENBLAS_CORETYPE:  # read once, when NumPy loads OpenBLAS
+        raise RuntimeError(f"building problems needs OPENBLAS_CORETYPE={OPENBLAS_CORETYPE} set before Python starts "
+                           "(source scripts/env.sh): reference values must not depend on the processor's BLAS kernel")
     with builders(seal, processes) as pool:
         yield from pool.map(build_problem, jobs)
 

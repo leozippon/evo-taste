@@ -22,6 +22,9 @@ export VLLM_NO_USAGE_STATS=1
 # reference values would otherwise depend on the process. evotaste.open_tasks.problems refuses to build under any
 # other value; child processes inherit it from here.
 export PYTHONHASHSEED=0
+# The same holds for the OpenBLAS kernel, whose last bits change reference values: the value is the sandbox's
+# (evotaste.sandbox.host.OPENBLAS_CORETYPE), and problems are refused under any other.
+export OPENBLAS_CORETYPE=Haswell
 # FlashInfer JIT-compiles kernels on vLLM's first start. Build them with the CUDA 13 toolkit that matches torch (cu130)
 # and the driver (13.2); the nvcc first on the default PATH is CUDA 12.8 and links a second CUDA runtime.
 export CUDA_HOME=/usr/local/cuda-13.2

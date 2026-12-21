@@ -441,3 +441,30 @@ def test_every_scored_attempt_carries_the_flags():
                                      (problem, peek, "length")])
     assert [s["introspection"] for s in scored] == [["gc"], [], []]  # of the program as run; nothing was refused
     assert scored[0]["status"] == "ok" and scored[0]["reward"] == pytest.approx(1.0)
+
+
+def test_references_are_the_same_in_a_fresh_process_under_the_pinned_blas_kernel_and_refused_without_it(monkeypatch):
+    import json
+    import os
+    import re
+    import subprocess
+    import sys
+
+    from evotaste.sandbox.host import OPENBLAS_CORETYPE
+
+    assert os.environ["OPENBLAS_CORETYPE"] == OPENBLAS_CORETYPE  # the suite runs under scripts/env.sh
+    assert re.search(r"^export OPENBLAS_CORETYPE=(\S+)$", open("scripts/env.sh").read(), re.M)[1] == OPENBLAS_CORETYPE
+    job = problems.fixed_jobs(0, ["circle-packing"])[0]  # circle packing's reference runs on BLAS
+    anchors = "import json; from evotaste.open_tasks import problems; " \
+              "p = next(problems.build(problems.fixed_jobs(0, ['circle-packing'])[:1], processes=1)); " \
+              "print(json.dumps([p['anchors'], p['practice']['anchors']]))"
+    fresh = subprocess.Popen([sys.executable, "-c", anchors], stdout=subprocess.PIPE, text=True)
+    p = next(problems.build([job], processes=1))
+    assert json.loads(fresh.communicate()[0]) == [p["anchors"], p["practice"]["anchors"]] and fresh.returncode == 0
+    for value in (None, "Sandybridge"):
+        if value is None:
+            monkeypatch.delenv("OPENBLAS_CORETYPE")
+        else:
+            monkeypatch.setenv("OPENBLAS_CORETYPE", value)
+        with pytest.raises(RuntimeError, match=f"needs OPENBLAS_CORETYPE={OPENBLAS_CORETYPE}"):
+            next(problems.build([job], processes=1))
