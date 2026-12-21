@@ -73,6 +73,12 @@ By the evening twenty new families were committed.
 - **Second audit.** An independent auditor is attacking the nine families not yet audited and the three repaired ones, and grades for all twenty how far a family's method is shared with a training or selection family. Only a family graded strong is kept out of the blind draw. The blind result will also be reported apart for families graded none or weak.
 - **A relabelled commit.** A developer amended a commit just after another developer had committed, which gave the other's engine commit the wrong message. The original commit was restored and the six local commits above it re-parented, with no file changed and nothing pushed in between.
 
+## The gate's thresholds
+
+The usability gate decides whether a family can tell models apart, from the untrained model's episodes on it. Its thresholds are now in the proposal, set before any model has run on a new family.
+
+A reader computed four numbers per family from the finished 27B census of the twelve training and six old selection families (72 problems, 576 episodes, headline 0.684 reproduced): the share of episodes that end at the given program, the share that end at the top, the spread of episode scores within a problem, and the share of valid programs at their problem's most common score. Bin packing, which an earlier reading had called flat, stands apart on the last two: a spread of 0.03 against 0.07 and more, and 94% of valid programs at one score against at most 56%. Job shop and generalised assignment have the most episodes at the given program, 66% and 59%, and are otherwise spread. The thresholds sit in the gaps: at most 75% at the given program, at most 50% at the top, a spread of at least 0.05, at most 75% of valid programs at one score.
+
 ## Work under way
 
 The engine build, the fourth batch of families, the second audit, and the readiness job on Zenith.
