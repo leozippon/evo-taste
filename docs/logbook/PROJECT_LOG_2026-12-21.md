@@ -23,6 +23,36 @@ Read from the wrapper's rules in `~/compute` and from the platform's own descrip
 - **Driver.** The cards run driver 535 with CUDA 12.2. Our environment's CUDA 13 build sees the card once the compatibility libraries shipped in the image are on the library path.
 - **Sandbox.** The containers forbid every kernel namespace, so the local sandbox cannot run there. A second sandbox is being built for such containers: an unprivileged user, a changed root directory, and a filter on system calls, with the same limits and scoring. Because the public area is writable by everyone, it must also keep a program from creating any file outside its own scratch directory.
 
+## What the setup measured
+
+The procedure and the full figures are in [dev/ZENITH_NOTES.md](../dev/ZENITH_NOTES.md).
+
+- **Second sandbox.** Committed and tested as root on the platform. Over the four reference programs of 159 problems, every status is the same under both sandboxes. Four rewards of 636 differ in their last floating-point digits, all on the black-box family, and the same programs run without any sandbox on the platform match its sandbox exactly, so the processor causes the difference. One gap is recorded: the total size of a program's scratch directory has no cap beyond the file-size and time limits.
+- **Environment.** 9.4 GiB on personal storage, installed from the lockfile's exact hashes through a mirror the platform can reach. The code is deployed as an export of a commit with its hash in a file.
+- **Storage.** 19.4 GiB of the quota are free after the environment.
+- **Weights.** Ours is the public `Qwen/Qwen3.8-27B-FP8`. The 27B on the platform's published disk is another model and shares no weight file with it. ModelScope serves ours without credentials in about an hour, and its weight files match ours by hash. At 28.8 GiB it does not fit the free quota.
+- **One card.** Server and trainer cannot be loaded together on 80 GB. Alone, the trainer takes a row of 28,672 tokens at 63 GiB and 37 s with the exact gradient, so the longest rows fit as the code is. The server alone generates 1,331 tokens per second for 96 conversations when it has 36 GiB for its cache, against 810 with the 8 GiB it had beside a trainer. A step on one card comes to about 3 minutes of server start, 30 of generation and 13 of training.
+- **Queue.** The first smoke job waited 1 hour 50 minutes for a card. The platform's reasons were that low-priority work had no share of the zone and that standard jobs come first.
+- **The first smoke job failed, by our own fault.** It ended after five minutes with its log unreadable through the platform. Its output on personal storage showed exit 127: the submit tool had passed its own `--gpus` option into the job's command, because the option followed the job's name as the usage says. The tool now splits its arguments from the job's command at the separator, with a test. The failure also proved one thing: a job mounts personal storage and runs our wrapper from it. The job was submitted again at 18:25 UTC.
+- **Card-hours.** The setup machine ran for about five and a half hours.
+
+Two slips by the setup developer on the machine, both without effect: a search by file name that listed directory names in the public area and in other projects' personal directories, and a process kill by pattern instead of by number that matched only its own shell.
+
+## The engine design
+
+The first engine developer read the code and proposed a design, which I approved with these decisions. A usage limit then stopped it before it changed any file, and a second developer builds from the same design.
+
+- An episode core shared by training, probes and evaluation. The census becomes an evaluation of the untrained model, and its own stage goes.
+- One rule for which program counts: a program counts until a later one beats it on the practice instances, the given program included. The census took the latest on ties. On its data the change moves the mean episode score from 0.6841 to 0.6840.
+- One member per process on one card, with the server and the trainer taking turns. The worker that drove many members in lockstep and the two-card layout go.
+- One commit point per step. A stopped member resumes at its last finished step, and the step in flight is drawn again under the same seeds. It is not bit-identical, because the server reproduces draws only approximately and a program near the time limit can be late on one run and not the next. Nothing of an unfinished step survives.
+- A member needs 2.8 GB to resume: 0.93 for its adapter and 1.87 for its optimizer. Only one such state is kept per member, and adapters for later evaluation only at the steps the configuration names.
+- The finished runs are not readable by the new code. The tag `single-attempt-engine-2026-12-21` marks the last state that reads them.
+
+## Families
+
+The first twelve new families are committed with the two corrected statements: orienteering, project scheduling, common supersequence, layered crossing, circle packing, fixed-charge transport, Boolean factorisation, feedback vertex set, Euclidean matching, congested routing, Latin square completion and range assignment. On the development seeds the greedy programs score 0.60 to 0.80 and the strong ones 0.91 to 1.00. They hold no role until the gate and the draw. An independent audit of their checks is running, and the second twelve are being written.
+
 ## Work under way
 
-Three developers work side by side on separate parts of the repository: the Zenith environment, the second sandbox and the job tooling, the design of the episode engine with credit by turn and members as resumable jobs, and the first twelve of the new families with the two corrected statements.
+The engine build, the second twelve families, the audit of the first twelve, and the diagnosis of the smoke job.
