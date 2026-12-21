@@ -1,12 +1,14 @@
 """Graph drawing: put the vertices of a graph on distinct points of an integer grid so that as few pairs of its edges,
 drawn as straight segments, cross as possible (the rectilinear crossing number, as in the graph drawing contests).
 
-Instances are random graphs with a given number of vertices and edges, each edge a pair of distinct vertices drawn
-uniformly without repetition, with more edges than a planar graph of their size can have, so every drawing has
-crossings. Counting the crossings of a drawing is easy; finding the fewest is not known to be possible by any table or
-linear program, the geometry being continuous in all but the grid. No optimum is known; the reference value is the
-strong program's on the host with REFERENCE_EFFORT times its search (its rounds extend the candidate-sized run, so it is
-never worse than the strong program itself).
+Instances are random graphs with a given number of vertices and 2.5 to 3.5 edges per vertex, each edge a pair of
+distinct vertices drawn uniformly without repetition. Four of the eight settings have more edges than a planar graph of
+their size can have; the other four could be planar by their number of edges, but random graphs this dense almost never
+are (none of 200 instances per setting was), so every drawing has crossings in practice. Counting the crossings of a
+drawing is easy; finding the fewest is not known to be possible by any table or linear program, the geometry being
+continuous in all but the grid. No optimum is known; the reference value is the strong program's on the host with
+REFERENCE_EFFORT times its search (its rounds extend the candidate-sized run, so it is never worse than the strong
+program itself).
 """
 
 from __future__ import annotations
