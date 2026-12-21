@@ -20,7 +20,7 @@ echo "== gpu"
 python -c "import torch; x = torch.randn(4096, 4096, device='cuda'); torch.cuda.synchronize()
 print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0), float((x @ x).abs().sum()) > 0)" || status=1
 echo "== generation"
-python scripts/zenith/gpu_check.py --model-dir "$model" --steps server --kv-cache 8G --conversations 8 \
-    --max-tokens 256 --out "${JOB_OUTPUT:-/dev/shm}/smoke-generation.jsonl" || status=1
+CUDA_VISIBLE_DEVICES=0 python scripts/zenith/gpu_check.py --model-dir "$model" --steps server --kv-cache 8G \
+    --conversations 8 --max-tokens 256 --out "${JOB_OUTPUT:-/dev/shm}/smoke-generation.jsonl" || status=1
 echo "smoke status $status"
 exit "$status"

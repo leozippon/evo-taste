@@ -80,16 +80,22 @@ def submit(name: str, gpus: int, command: list[str]) -> None:
     key = f"{PREFIX}{name}-{secrets.token_hex(6)}"
     print(f"submitting with idempotency key {key} (reuse it to retry an uncertain submission)", flush=True)
     receipt = api("POST", f"/pt/api/compute-offerings/{offering}/jobs", request, key=key)
-    op = receipt["operation_id"]
-    for _ in range(60):
-        state = api("GET", f"/pt/api/operations/{op}")["operation"]
-        if state["state"] in ("SUCCEEDED", "FAILED"):
-            break
-        time.sleep(5)
-    print(json.dumps(state))
+    print(f"job {receipt['operation_id']}")  # the creation operation's ID, the job's from the start
+
+
+def operation(job: str) -> dict:
+    """A job's creation operation: RUNNING while the platform queues and creates it (submission_state, queue_reason),
+    then SUCCEEDED (the job exists), FAILED or UNKNOWN."""
+    return api("GET", f"/pt/api/operations/{job}")["operation"]
+
+
+def wait(job: str) -> None:
+    """Until the platform has created the job, then until the job ends (compute wait)."""
+    while (state := operation(job))["state"] in ("CLAIMED", "RUNNING"):
+        time.sleep(30)
     if state["state"] != "SUCCEEDED":
-        sys.exit(f"submission {op} is {state['state']}")
-    print(f"job {op}")
+        sys.exit(f"creation of {job} ended {state['state']}: {json.dumps(state, ensure_ascii=False)}")
+    os.execvp("compute", ["compute", "wait", "zenith", "--id", job])
 
 
 def main() -> None:
@@ -111,13 +117,16 @@ def main() -> None:
             sys.exit("submit needs a command after --")
         submit(args.name, args.gpus, command)
     elif args.cmd == "show":
-        print(json.dumps(api("GET", f"/pt/api/ai/jobs/by-id/{args.id}"), indent=1, ensure_ascii=False))
+        state = operation(args.id)
+        print(json.dumps(state, ensure_ascii=False))
+        if state["state"] == "SUCCEEDED":
+            print(json.dumps(api("GET", f"/pt/api/ai/jobs/by-id/{args.id}"), indent=1, ensure_ascii=False))
     elif args.cmd == "logs":
         logs = api("GET", f"/pt/api/ai/jobs/by-id/{args.id}/logs?log_num=1000")
         for line in logs["lines"]:  # untrusted output of the job
             print(line["body"])
     elif args.cmd == "wait":
-        os.execvp("compute", ["compute", "wait", "zenith", "--id", args.id])
+        wait(args.id)
     elif args.cmd == "cancel":
         print(json.dumps(api("POST", f"/pt/api/ai/jobs/by-id/{args.id}/cancel", key=f"{PREFIX}cancel-{args.id}")))
 
