@@ -62,7 +62,7 @@ UNASSIGNED = {"orienteering": "orienteering", "project-scheduling": "project",
               "boolean-factorisation": "factorisation", "feedback-vertex-set": "feedback",
               "euclidean-matching": "matching", "congested-routing": "routing",
               "latin-square-completion": "latin", "range-assignment": "ranges",
-              "three-index-assignment": "triples"}
+              "three-index-assignment": "triples", "communication-tree": "communication"}
 
 
 class Blind(Exception):

@@ -513,6 +513,18 @@ def test_three_index_assignment_validity():
     ])
 
 
+def test_communication_tree_validity():
+    inst = {"points": [[0, 0], [3, 4], [6, 0]], "weights": [1, 2, 1]}
+    value = family("communication-tree").value
+    assert value(inst, [-1, 0, 1]) == 30 and value(inst, [-1, 2, 0]) == 38 and value(inst, [-1, 0, 0]) == 38
+    _invalid("communication-tree", inst, COMMON + [
+        [-1, 2, 1], [-1, 1, 0], [0, 0, 1], [1, 0, 1],  # a circle, or point 0 with a parent
+        [-1, -1, 1], [-1, 0, -1],  # a second point without a parent
+        [-1, 0], [-1, 0, 1, 2], [-1, 0, 3], [-1, 0, -2], [-1, 0, 1.0], [-1, 0, True], [-1, 0, NAN], [-1, 0, "1"],
+        [None, 0, 1],
+    ])
+
+
 def test_boolean_factorisation_validity():
     inst = {"matrix": [[1, 1, 0], [1, 1, 1], [0, 0, 1]], "rank": 2}
     value = family("boolean-factorisation").value
@@ -582,8 +594,8 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
         "bandwidth", "blackbox", "closest-string", "facility-location", "flow-shop", "generalised-assignment",
         "job-shop", "latin-square-completion", "linear-ordering", "max-sat", "quadratic-assignment",
         "range-assignment", "strip-packing", "weighted-tardiness",
-        "circle-packing", "common-supersequence", "congested-routing", "fixed-charge-transport",
-        "project-scheduling"])
+        "circle-packing", "common-supersequence", "communication-tree", "congested-routing",
+        "fixed-charge-transport", "project-scheduling"])
     # one family hands its programs a function to query, and says what a call's value means
     assert [n for n in NAMES if family(n).called is not None] == ["blackbox"] and family("blackbox").functions == (0,)
     assert family("blackbox").called({"scale": 4.0}, 2.0) == 0.5
@@ -846,6 +858,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "boolean-factorisation": "r80-c60-k6-d20-n5", "feedback-vertex-set": "n200-d3",
     "euclidean-matching": "n200-uniform", "congested-routing": "g20-k200-c4-10", "latin-square-completion": "n20-h40",
     "range-assignment": "n150-uniform", "three-index-assignment": "n60-h1000",
+    "communication-tree": "n100-uniform-w100",
 }
 
 
@@ -963,6 +976,14 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "an index out of range": "answer[:-1] + [answer[-1][:2] + [len(ab)]]",
         "the triples flattened": "[x for t in answer for x in t]",
         "indices as floats": "[[float(x) for x in t] for t in answer]",
+    },
+    "communication-tree": {
+        "point 0 given a parent": "[0] + answer[1:]",
+        "the last two points each other's parent": "answer[:-2] + [len(answer) - 1, len(answer) - 2]",
+        "a parent missing": "answer[:-1]",
+        "a parent out of range": "answer[:-1] + [len(answer)]",
+        "parents as floats": "[float(p) for p in answer]",
+        "no parent written as None": "[None] + answer[1:]",
     },
 }
 
