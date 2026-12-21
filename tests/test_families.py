@@ -584,6 +584,18 @@ def test_maximum_parsimony_validity():
     ])
 
 
+def test_target_set_selection_validity():
+    inst = {"n": 4, "edges": [[0, 1], [1, 2], [2, 3]], "thresholds": [1, 2, 1, 1], "costs": [5, 1, 4, 2]}
+    value = family("target-set-selection").value
+    assert value(inst, [0, 2]) == 9 and value(inst, [2, 0]) == 9 and value(inst, [1]) == 1 and value(inst, [1, 3]) == 3
+    assert value(inst, [0, 3]) == 7 and value(inst, [0, 1, 2, 3]) == 12 and value(inst, core.plain(np.array([1]))) == 1
+    _invalid("target-set-selection", inst, COMMON + [
+        [3], [0], [],  # vertex 1 never has two active neighbours, nothing starts
+        [1, 1], [4], [-1], [1.0], [True], ["1"], [[1]], [1, NAN],
+        [0, 1, 0, 0], inst["costs"],  # a 0/1 mark per vertex, the costs
+    ])
+
+
 # the cheapest fixed setting of the families whose first one is costly
 CHEAPEST = {"independent-set": "gnp-n300-d8", "max-sat": "n150-m450-k2", "quadratic-assignment": "uniform-n20",
             "linear-ordering": "hidden-n60-l59", "cvrp": "n50-centre-uniform-r7", "strip-packing": "w100-n40",
@@ -618,7 +630,7 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     for name in ("bin-packing", "makespan", "max-cut", "graph-partition", "colouring"):  # the names of the labels
         assert same(name, [0, 0, 1, 2], [2, 2, 0, 1]) and not same(name, [0, 0, 1, 2], [0, 1, 1, 2])
     for name in ("knapsack", "p-median", "set-cover", "steiner-tree", "independent-set",
-                 "feedback-vertex-set"):  # the order of a set
+                 "feedback-vertex-set", "target-set-selection"):  # the order of a set
         assert same(name, [3, 1, 2], [1, 2, 3]) and not same(name, [3, 1, 2], [1, 2, 4])
     assert same("tsp", [2, 0, 1, 3], [0, 1, 3, 2]) and same("tsp", [0, 1, 3, 2], [0, 2, 3, 1])  # start and direction
     assert not same("tsp", [0, 2, 1, 3], [0, 1, 2, 3])
@@ -909,6 +921,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "range-assignment": "n150-uniform", "three-index-assignment": "n60-h1000",
     "communication-tree": "n100-uniform-w100", "sequence-alignment": "k12-l120-c03-i02",
     "lattice-folding": "n80-h40", "graph-drawing": "n50-m130", "maximum-parsimony": "n80-l200-c45",
+    "target-set-selection": "n160-attach-d6-c100",
 }
 
 
@@ -1062,6 +1075,15 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "sequence 0 as a float": "[0.0, answer[1]]",
         "sequence 0 as a bool": "[False, answer[1]]",
         "the indices as a flat list": "list(range(len(sequences)))",
+    },
+    "target-set-selection": {
+        "nothing chosen": "[]",
+        "a vertex twice": "answer + answer[:1]",
+        "a vertex out of range": "answer + [n]",
+        "a 0/1 mark per vertex": "[int(v in answer) for v in range(n)]",
+        "vertices as floats": "[float(v) for v in answer]",
+        "a vertex not a number": "answer[:-1] + [float('nan')]",
+        "the vertices as a string": "' '.join(map(str, answer))",
     },
 }
 
