@@ -87,7 +87,7 @@ The run moves from four local cards to Zenith, on cards with 80 GB.
 
 - **Jobs.** Every member trains in a low-priority job of its own. Low-priority jobs cost no card-hours on this account and are the only class it may submit. They can be stopped at any moment, so a member resumes at its last finished step and reproduces what an uninterrupted run would have done. Ranking, harvest and reports are separate commands that read the members' state from disk.
 - **Cards.** Generation and training alternate within a step, so the server and the trainer take turns on one card per member where the local layout held two cards and left each idle half the time. The setup measures whether the restarts cost little enough.
-- **Storage.** Everything is kept in the user's personal storage, which has a hard quota of 100 GiB shared with other projects. The shared dataset disk is read-only for this account and publishing to it is an administrator's act, and the platform's public area is not for personal data. Models that the shared disk already holds are read from there.
+- **Storage.** Everything is kept in the user's personal storage, which has a hard quota of 100 GiB shared with other projects. The shared dataset disk is read-only for this account and publishing to it is an administrator's act, and the platform's public area is not for personal data. Models that the shared disk already holds are read from there. Of the quota 29 GiB are free today. A 27B member needs 2.8 GB to resume, so the pilot's four members fit and sixteen members with their records do not: the long run needs about 70 GiB, which is settled at the check-in.
 - **Sandbox.** Zenith's containers forbid the kernel namespaces the local sandbox is built on. Programs there run in a second sandbox that confines them by an unprivileged user, a changed root directory and a filter on system calls, with the same limits and the same scoring. It is selected by configuration and tested to give the same scores as the local one.
 - **Scores across platforms.** A program's time limit is processor time, so scores measured on Zenith are compared with baselines measured on Zenith. The untrained model is run again there.
 
@@ -179,7 +179,7 @@ The pilot's members are not carried into the long run.
 | Check-in | The pilot's result, the model, the size and the protocol, before the long run. | |
 | Long run | Training, evaluation, harvest, blind opening, report. | 7 to 9 days |
 
-The single-attempt path is removed when episodes replace it. An episode of one turn without a given program is a single attempt, so nothing is lost and one path remains.
+The single-attempt path is removed when episodes replace it, and one path remains. Every episode starts from the given program, and the first turns of a member's episodes are its fresh attempts. The finished runs stay readable with the code at the tag `single-attempt-engine-2026-12-21`.
 
 ## Left out on purpose
 
