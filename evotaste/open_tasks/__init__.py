@@ -63,7 +63,8 @@ UNASSIGNED = {"orienteering": "orienteering", "project-scheduling": "project",
               "congested-routing": "routing", "latin-square-completion": "latin", "range-assignment": "ranges",
               "three-index-assignment": "triples", "communication-tree": "communication",
               "sequence-alignment": "alignment", "lattice-folding": "folding", "graph-drawing": "drawing",
-              "maximum-parsimony": "parsimony", "target-set-selection": "targets"}
+              "maximum-parsimony": "parsimony", "target-set-selection": "targets",
+              "pairwise-coverage": "pairwise"}
 
 
 class Blind(Exception):

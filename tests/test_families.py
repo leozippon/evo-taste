@@ -577,7 +577,7 @@ def test_maximum_parsimony_validity():
     assert value(inst, [3, [2, [0, 1]]]) == 4  # the same tree rooted elsewhere
     assert value(inst, [[0, 2], [1, 3]]) == 5 and value(inst, [0, [2, [1, 3]]]) == 5
     _invalid("maximum-parsimony", inst, COMMON + [
-        [[0, 1], [2, 2]], [[0, 1], 2], [[0, 1], [2, [3, 4]]], [[0, 1], [2, -1]],  # an index twice, missing, out of range
+        [[0, 1], [2, 2]], [[0, 1], 2], [[0, 1], [2, [3, 4]]], [[0, 1], [2, -1]],  # an index twice, missing, too large
         [[0, 1], [2]], [[0, 1], [2, 3, 1]], [[0, 1, 2], 3], [0, 1, 2, 3], [[[0, 1], [2, 3]]], [[0, 1], [2, 3], []],
         [[0, 1], [2, 3.0]], [[0, 1], [2, True]], [[0, 1], [2, "3"]], [[0, 1], [2, None]], [[0, 1], [2, NAN]],
         [[0, 1], [2, [3]]], [[0, 1], [[2, 3], []]],
@@ -593,6 +593,21 @@ def test_target_set_selection_validity():
         [3], [0], [],  # vertex 1 never has two active neighbours, nothing starts
         [1, 1], [4], [-1], [1.0], [True], ["1"], [[1]], [1, NAN],
         [0, 1, 0, 0], inst["costs"],  # a 0/1 mark per vertex, the costs
+    ])
+
+
+def test_pairwise_coverage_validity():
+    inst = {"levels": [2, 2, 3], "size": 2,
+            "interactions": [[0, 0, 1, 0, 3], [0, 1, 1, 1, 2], [1, 0, 2, 2, 4], [0, 0, 2, 1, 1]]}
+    value = family("pairwise-coverage").value
+    assert value(inst, [[0, 0, 1], [1, 1, 2]]) == 4 and value(inst, [[0, 0, 2], [1, 1, 0]]) == 1
+    assert value(inst, [[1, 1, 0], [0, 0, 2]]) == 1 and value(inst, [[0, 0, 0], [0, 0, 0]]) == 7
+    assert value(inst, [[1, 0, 2], [0, 0, 1]]) == 2 and value(inst, core.plain(np.array([[0, 0, 2], [1, 1, 0]]))) == 1
+    _invalid("pairwise-coverage", inst, COMMON + [
+        [[0, 0, 2]], [[0, 0, 2], [1, 1, 0], [0, 0, 0]], [],  # too few or too many rows
+        [[0, 0], [1, 1, 0]], [[0, 0, 2, 0], [1, 1, 0]], [[0, 0, 3], [1, 1, 0]], [[2, 0, 2], [1, 1, 0]],
+        [[0, 0, -1], [1, 1, 0]], [[0, 0, 2.0], [1, 1, 0]], [[0, 0, True], [1, 1, 0]], [[0, 0, NAN], [1, 1, 0]],
+        [[0, 0, "2"], [1, 1, 0]], [[0, 0, [2]], [1, 1, 0]], [0, 0, 2, 1, 1, 0], [[0, 0, 2], None],
     ])
 
 
@@ -647,6 +662,8 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert same("maximum-parsimony", [[0, 1], [2, [3, 4]]], [[[4, 3], 2], [1, 0]])  # rooted elsewhere, pairs swapped
     assert same("maximum-parsimony", [[0, 1], [2, [3, 4]]], [0, [1, [2, [3, 4]]]])
     assert not same("maximum-parsimony", [[0, 1], [2, [3, 4]]], [[0, 2], [1, [3, 4]]])
+    assert same("pairwise-coverage", [[1, 0], [0, 2]], [[0, 2], [1, 0]])  # the order of the rows
+    assert not same("pairwise-coverage", [[1, 0], [0, 2]], [[0, 0], [1, 2]])
     # the phase instrument also compares the answers a program holds on its way, the empty one included
     assert all(family(n).canonical([]) == [] for n in NAMES if family(n).canonical is not None)
     # everywhere else an answer is its own solution: agents, facilities, positions and orders are not interchangeable
@@ -921,7 +938,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "range-assignment": "n150-uniform", "three-index-assignment": "n60-h1000",
     "communication-tree": "n100-uniform-w100", "sequence-alignment": "k12-l120-c03-i02",
     "lattice-folding": "n80-h40", "graph-drawing": "n50-m130", "maximum-parsimony": "n80-l200-c45",
-    "target-set-selection": "n160-attach-d6-c100",
+    "target-set-selection": "n160-attach-d6-c100", "pairwise-coverage": "k20-l2-4-s12",
 }
 
 
@@ -1084,6 +1101,16 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "vertices as floats": "[float(v) for v in answer]",
         "a vertex not a number": "answer[:-1] + [float('nan')]",
         "the vertices as a string": "' '.join(map(str, answer))",
+    },
+    "pairwise-coverage": {
+        "a row too many": "answer + answer[:1]",
+        "a row too few": "answer[1:]",
+        "a factor left out": "[answer[0][1:]] + answer[1:]",
+        "a factor too many": "[answer[0] + [0]] + answer[1:]",
+        "a level out of range": "[[levels[0]] + answer[0][1:]] + answer[1:]",
+        "a level as a float": "[[float(answer[0][0])] + answer[0][1:]] + answer[1:]",
+        "a level as a bool": "[[answer[0][0] == 1] + answer[0][1:]] + answer[1:]",
+        "the rows flattened": "[x for row in answer for x in row]",
     },
 }
 
