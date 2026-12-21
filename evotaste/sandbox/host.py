@@ -19,6 +19,15 @@ The host keeps its own deadline on every job and kills the whole sandbox past it
 is SIGKILLed with its process group; the supervisor dies with it (--die-with-parent), and with the namespace's init
 the kernel kills every process left in it. bwrap is started under `setpriv --pdeathsig KILL`, so the death of the
 thread that started it, or of the whole process by any signal, also tears the sandbox down.
+
+EVOTASTE_SANDBOX selects how sandboxes are made, read once at import: `bwrap` (the default) as above, or `chroot` for
+containers whose processes run as root and may not create namespaces (chroot.py; docs/dev/ZENITH_NOTES.md). There a
+sandbox is a slot with an unprivileged uid and a root tree of its own; the supervisor runs as root outside the tree
+under `setpriv --pdeathsig KILL` and starts each job inside it. The same limits, timeouts and answers apply. The job's
+seccomp filter also refuses `socket`, every System V IPC call and `mq_open` (there is no network or IPC namespace of
+its own) and every i386 call. When the host kills a slot's supervisor it kills the slot's processes too; a slot taken
+over from a process that died is cleared before its first job. Neither way falls back to the other: a sandbox that
+cannot be made in the selected way stops the process with the reason.
 """
 
 from __future__ import annotations
@@ -38,8 +47,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from evotaste.sandbox import supervisor
+from evotaste.sandbox import chroot, supervisor
 
+MODE = os.environ.get("EVOTASTE_SANDBOX", "bwrap")
+if MODE not in ("bwrap", "chroot"):
+    raise RuntimeError(f"EVOTASTE_SANDBOX must be bwrap or chroot, not {MODE!r}")
 TMPFS_BYTES = 64 << 20  # size of the writable /tmp
 FILE_BYTES = 8 << 20  # largest file a job may write, stdout and stderr included (RLIMIT_FSIZE)
 TASKS = 32  # processes plus threads of a job, the supervisor included (RLIMIT_NPROC, counted per user namespace)
@@ -98,31 +110,46 @@ def _readonly_roots() -> list[Path]:
     return roots
 
 
-def seccomp_filter() -> bytes:
-    """The sandbox's seccomp filter, in classic BPF as bwrap's --seccomp reads it: add_key, request_key and keyctl fail
-    with EPERM (x86-64 and i386 numbers), as does every x32 call; every other call runs as before."""
+KEY_CALLS = (248, 249, 250)  # add_key, request_key, keyctl (x86-64)
+I386_KEY_CALLS = (286, 287, 288)
+# socket; shmget, shmat, shmctl, semget, semop, semctl, shmdt, msgget, msgsnd, msgrcv, msgctl, semtimedop; mq_open
+CHROOT_CALLS = (41, 29, 30, 31, 64, 65, 66, 67, 68, 69, 70, 71, 220, 240)
+
+
+def seccomp_filter(refused: tuple[int, ...] = KEY_CALLS, i386_refused: tuple[int, ...] | None = I386_KEY_CALLS) \
+        -> bytes:
+    """A seccomp filter in classic BPF, as bwrap's --seccomp and prctl read it: the x86-64 calls `refused` fail with
+    EPERM, as does every x32 call, and so do the i386 calls `i386_refused` (every i386 call when None) and the calls
+    of any other architecture; every other call runs as before. The defaults are the bwrap sandbox's filter."""
     if os.uname().machine != "x86_64":
         raise RuntimeError("sandbox: the seccomp filter knows the system-call numbers of x86-64 only")
-    ld, jeq, jge, jgt, ret = 0x20, 0x15, 0x35, 0x25, 0x06  # BPF_LD|W|ABS, BPF_JMP|JEQ/JGE/JGT|K, BPF_RET|K
+    ld, jeq, jge, ret = 0x20, 0x15, 0x35, 0x06  # BPF_LD|W|ABS, BPF_JMP|JEQ/JGE|K, BPF_RET|K
     allow, eperm = 0x7FFF0000, 0x00050000 | 1  # SECCOMP_RET_ALLOW, SECCOMP_RET_ERRNO | EPERM
-    program = [
-        (ld, 0, 0, 4),  # 0: the call's architecture
-        (jeq, 0, 7, 0xC000003E),  # 1: not x86-64: to 9
-        (ld, 0, 0, 0),  # 2: the call's number
-        (jge, 4, 0, 0x40000000),  # 3: an x32 call: refused
-        (jeq, 3, 0, 248),  # 4: add_key
-        (jeq, 2, 0, 249),  # 5: request_key
-        (jeq, 1, 0, 250),  # 6: keyctl
-        (ret, 0, 0, allow),  # 7
-        (ret, 0, 0, eperm),  # 8
-        (jeq, 0, 3, 0x40000003),  # 9: not i386 either: refused (no other architecture exists here)
-        (ld, 0, 0, 0),  # 10
-        (jge, 0, 2, 286),  # 11: below add_key: allowed
-        (jgt, 1, 0, 288),  # 12: above keyctl: allowed; add_key, request_key, keyctl: refused
-        (ret, 0, 0, eperm),  # 13
-        (ret, 0, 0, allow),  # 14
-    ]
-    return b"".join(struct.pack("=HBBI", *insn) for insn in program)
+    # Jumps name their targets ("eperm", "i386"); offsets are resolved below (forward only, as BPF requires).
+    program = [(ld, None, None, 4),  # the call's architecture
+               (jeq, None, "i386", 0xC000003E),  # x86-64, else to i386
+               (ld, None, None, 0),  # the call's number
+               (jge, "eperm", None, 0x40000000),  # an x32 call
+               *[(jeq, "eperm", None, n) for n in refused],
+               (ret, None, None, allow),
+               "i386",
+               (jeq, None, "eperm", 0x40000003)]
+    if i386_refused is None:
+        program += [(ret, None, None, eperm)]
+    else:
+        program += [(ld, None, None, 0), *[(jeq, "eperm", None, n) for n in i386_refused], (ret, None, None, allow)]
+    program += ["eperm", (ret, None, None, eperm)]
+    labels, code = {}, []
+    for insn in program:
+        if isinstance(insn, str):
+            labels[insn] = len(code)
+        else:
+            code.append(insn)
+    out = []
+    for i, (op, jt, jf, k) in enumerate(code):
+        jt, jf = (0 if j is None else labels[j] - i - 1 for j in (jt, jf))
+        out.append(struct.pack("=HBBI", op, jt, jf, k))
+    return b"".join(out)
 
 
 def _bwrap_args(seccomp_fd: int) -> list[str]:
@@ -147,20 +174,30 @@ class SandboxError(Exception):
 
 
 class Sandbox:
-    """One bwrap sandbox with its supervisor, running jobs one at a time."""
+    """One sandbox (bwrap, or a chroot slot) with its supervisor, running jobs one at a time."""
 
     def __init__(self):
+        self.slot = chroot.acquire() if MODE == "chroot" else None  # RuntimeError when it cannot be had
         req_r, self.requests = os.pipe()
         self.responses, resp_w = os.pipe()
         seccomp = os.memfd_create("seccomp")
-        os.write(seccomp, seccomp_filter())
+        os.write(seccomp, seccomp_filter() if self.slot is None else
+                 seccomp_filter(KEY_CALLS + CHROOT_CALLS, i386_refused=None))
         os.lseek(seccomp, 0, os.SEEK_SET)
         python = str(Path(sys.prefix) / "bin" / "python")
+        if self.slot is None:
+            args, env = _bwrap_args(seccomp) + [python, "-I", "-B", _SUPERVISOR, str(req_r), str(resp_w), python], {}
+        else:  # the same interpreter path inside the slot's tree
+            args = ["/usr/bin/setpriv", "--pdeathsig", "KILL", "--", python, "-I", "-B", supervisor.__file__,
+                    str(req_r), str(resp_w), python, str(self.slot.root), str(self.slot.uid), str(seccomp)]
+            env = _ENV
         try:
-            self.proc = subprocess.Popen(_bwrap_args(seccomp) + [python, "-I", "-B", _SUPERVISOR, str(req_r),
-                                                                 str(resp_w), python],
-                                         pass_fds=(req_r, resp_w, seccomp), stdin=subprocess.DEVNULL,
-                                         stdout=subprocess.DEVNULL, start_new_session=True, env={})
+            self.proc = subprocess.Popen(args, pass_fds=(req_r, resp_w, seccomp), stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL, start_new_session=True, env=env)
+        except BaseException:
+            if self.slot is not None:
+                self.slot.release()
+            raise
         finally:
             for fd in (req_r, resp_w, seccomp):
                 os.close(fd)
@@ -181,6 +218,13 @@ class Sandbox:
             except ProcessLookupError:
                 pass
         self.proc.wait()
+        if self.slot is not None:  # no namespace ends with the supervisor: its uid's processes are killed here
+            deadline = time.monotonic() + supervisor.REAP_S
+            while supervisor.user_processes(self.slot.uid) and time.monotonic() < deadline:
+                supervisor.kill_user(self.slot.uid)
+                time.sleep(0.01)
+            self.slot.release()
+            self.slot = None
         for fd in (self.requests, self.responses):
             try:
                 os.close(fd)

@@ -16,8 +16,10 @@ import pytest
 from evotaste.sandbox import host as sandbox, supervisor
 from evotaste.sandbox.host import EXIT_S, FILE_BYTES, TMPFS_BYTES, WALL_FACTOR, Sandbox, run_python
 
+pytestmark = pytest.mark.skipif(sandbox.MODE != "bwrap", reason="the bwrap sandbox (tests/test_sandbox_chroot.py for "
+                                                                 "the chroot one)")
 REPO = Path(__file__).resolve().parents[1]
-PROCESSES = "import os\nprint(sorted(int(p) for p in os.listdir('/proc') if p.isdigit()) == [1, os.getpid()])"
+PROCESSES ="import os\nprint(sorted(int(p) for p in os.listdir('/proc') if p.isdigit()) == [1, os.getpid()])"
 
 
 def run(code, **kw):
