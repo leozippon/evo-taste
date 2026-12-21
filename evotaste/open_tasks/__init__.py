@@ -57,7 +57,8 @@ MODULES = {  # every family of the three draws, by role
 # they move to MODULES with their draw file). They are reached by name only: `families` never lists them, so no run
 # trains, probes, selects or evaluates on them, and the self-test runs them when named (--families).
 UNASSIGNED = {"orienteering": "orienteering", "project-scheduling": "project",
-              "common-supersequence": "supersequence"}
+              "common-supersequence": "supersequence", "layered-crossing": "crossing",
+              "circle-packing": "circles"}
 
 
 class Blind(Exception):

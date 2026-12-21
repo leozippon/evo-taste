@@ -395,6 +395,35 @@ def test_common_supersequence_validity():
     ])
 
 
+def test_layered_crossing_validity():
+    inst = {"layers": [2, 3, 1], "edges": [[0, 0, 2], [0, 1, 0], [0, 1, 1], [1, 0, 0], [1, 2, 0]]}
+    value = family("layered-crossing").value
+    assert value(inst, [[0, 1], [0, 1, 2], [0]]) == 2 and value(inst, [[1, 0], [0, 1, 2], [0]]) == 0
+    assert value(inst, [[0, 1], [2, 0, 1], [0]]) == 0  # the edges at vertex 0 of layer 2 share an end
+    _invalid("layered-crossing", inst, COMMON + [
+        [[0, 1], [0, 1, 2]], [[0, 1], [0, 1, 2], [0], []],  # a layer missing, one too many
+        [[0, 0], [0, 1, 2], [0]], [[0, 1], [0, 1], [0]], [[0, 1], [0, 1, 2, 2], [0]],  # not each vertex once
+        [[0, 1], [0, 1, 3], [0]], [[0, 1], [-1, 0, 1], [0]], [[0, 1], [0, 1, 2], [1]],  # out of range
+        [[0, 1.0], [0, 1, 2], [0]], [[0, True], [0, 1, 2], [0]], [[0, NAN], [0, 1, 2], [0]],
+        [0, 1, 2], [[0, 1], [0, 1, 2], 0],
+    ])
+
+
+def test_circle_packing_validity():
+    from evotaste.open_tasks import circles
+    inst = {"radii": [2, 1, 1]}
+    value = family("circle-packing").value
+    assert value(inst, [[0, 0], [3, 0], [0, 3]]) == 6 and value(inst, [[0, 0], [3.0, 0.0], [0, 3]]) == 6
+    assert value(inst, [[10, 10], [13, 10], [10, 13]]) == 6  # only the square's side counts, not where it is
+    assert value(inst, [[0, 0], [3 - 1e-7, 0], [0, 3]]) <= 6  # touching up to rounding
+    _invalid("circle-packing", inst, COMMON + [
+        [[0, 0], [2.9, 0], [0, 3]], [[0, 0], [3 - 1e-5, 0], [0, 3]], [[0, 0], [0, 0], [0, 3]],  # overlaps
+        [[0, 0], [3, 0]], [[0, 0], [3, 0], [0, 3], [9, 9]], [[0, 0], [3, 0], [0]], [[0, 0], [3, 0], [0, 3, 0]],
+        [[0, 0], [3, 0], [0, NAN]], [[0, 0], [3, 0], [0, math.inf]], [[0, 0], [3, 0], [0, True]],
+        [[0, 0], [3, 0], ["0", "3"]], [[0, 0], [3, 0], [0, circles.LIMIT + 1]], [0, 3, 0, 0, 3, 0],
+    ])
+
+
 # the cheapest fixed setting of the families whose first one is costly
 CHEAPEST = {"independent-set": "gnp-n300-d8", "max-sat": "n150-m450-k2", "quadratic-assignment": "uniform-n20",
             "linear-ordering": "hidden-n60-l59", "cvrp": "n50-centre-uniform-r7", "strip-packing": "w100-n40",
@@ -434,13 +463,15 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert not same("tsp", [0, 2, 1, 3], [0, 1, 2, 3])
     assert same("cvrp", [[3, 1], [2], []], [[2], [1, 3]]) and not same("cvrp", [[1, 2, 3]], [[1, 3, 2]])
     assert same("orienteering", [3, 1, 2], [2, 1, 3]) and not same("orienteering", [1, 2, 3], [1, 3, 2])  # direction
+    assert same("layered-crossing", [[0, 1], [2, 0, 1]], [[1, 0], [1, 0, 2]])  # mirrored
+    assert not same("layered-crossing", [[0, 1], [2, 0, 1]], [[1, 0], [2, 0, 1]])
     # the phase instrument also compares the answers a program holds on its way, the empty one included
     assert all(family(n).canonical([]) == [] for n in NAMES if family(n).canonical is not None)
     # everywhere else an answer is its own solution: agents, facilities, positions and orders are not interchangeable
     assert sorted(n for n in NAMES if family(n).canonical is None) == sorted([
         "bandwidth", "blackbox", "closest-string", "facility-location", "flow-shop", "generalised-assignment",
         "job-shop", "linear-ordering", "max-sat", "quadratic-assignment", "strip-packing", "weighted-tardiness",
-        "common-supersequence", "project-scheduling"])
+        "circle-packing", "common-supersequence", "project-scheduling"])
     # one family hands its programs a function to query, and says what a call's value means
     assert [n for n in NAMES if family(n).called is not None] == ["blackbox"] and family("blackbox").functions == (0,)
     assert family("blackbox").called({"scale": 4.0}, 2.0) == 0.5
@@ -698,7 +729,8 @@ def test_reference_programs_score_in_their_bands(name, assessed):
 
 UNASSIGNED = sorted(open_tasks.UNASSIGNED)
 FIRST = {"orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20",
-         "common-supersequence": "n8-l60-a4"}  # a cheap fixed setting of each
+         "common-supersequence": "n8-l60-a4", "layered-crossing": "l6-w20-30-d3",
+         "circle-packing": "n55-r25-50"}  # a fixed setting of each, cheap and well inside the bands
 
 
 def altered(name, expression):
@@ -733,6 +765,22 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "longer than all strings together": "''.join(strings) + strings[0][0]",
         "the alphabet only": "''.join(sorted(set(answer)))",
         "in lower case": "answer.lower()",
+    },
+    "layered-crossing": {
+        "a layer missing": "answer[:-1]",
+        "a vertex twice in a layer": "[answer[0][:-1] + answer[0][:1]] + answer[1:]",
+        "a vertex out of range": "[answer[0] + [layers[0]]] + answer[1:]",
+        "every layer the same order": "[answer[0]] * len(layers)",
+        "the layers as one list": "[v for row in answer for v in row]",
+        "positions as floats": "[[float(v) for v in row] for row in answer]",
+    },
+    "circle-packing": {
+        "every circle shrunk a little": "[[x * 0.999, y * 0.999] for x, y in answer]",
+        "a centre missing": "answer[:-1]",
+        "two circles at one centre": "answer[:-1] + answer[:1]",
+        "a centre not a number": "answer[:-1] + [[float('nan'), 0.0]]",
+        "a centre at infinity": "answer[:-1] + [[float('inf'), 0.0]]",
+        "the centres flattened": "[c for xy in answer for c in xy]",
     },
 }
 
