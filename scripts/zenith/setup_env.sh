@@ -18,7 +18,7 @@ if [ "$("$uv" --version 2>/dev/null | cut -d' ' -f2)" != "$UV_VERSION" ]; then
     rm -rf "$ZENITH_HOME/tools/uv"
     PIP_NO_CACHE_DIR=1 python3 -m pip install -q --target "$ZENITH_HOME/tools/uv" "uv==$UV_VERSION"
 fi
-"$uv" python install "$PYTHON_VERSION"
+"$uv" python install --no-bin "$PYTHON_VERSION"
 cd "$ZENITH_HOME/code"
 "$uv" export --frozen --no-emit-project --format requirements.txt -o /dev/shm/evotaste-requirements.txt >/dev/null
 [ -x "$ZENITH_HOME/venv/bin/python" ] || "$uv" venv --python "$PYTHON_VERSION" "$ZENITH_HOME/venv"
