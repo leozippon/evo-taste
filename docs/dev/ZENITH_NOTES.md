@@ -10,7 +10,7 @@ Internal notes on running EvoTaste on the Zenith GPU platform as low-priority ba
 | Image | `pytorch:2.9.1-cu13.0.3-py3.12-ubuntu24.04` (preset) | the same image |
 | Host | 112 CPUs (Xeon Platinum 8362), 227 GB RAM, kernel 5.4 | not yet observed |
 | User | root, no namespaces, no CAP_SYS_ADMIN | not yet observed |
-| Storage | `/personal_fast_storage` (ours), `/public_fast_storage`, `/public-dataset` (read-only) | not yet observed |
+| Storage | `/personal_fast_storage` (ours), `/public_fast_storage`, `/public-dataset` (read-only) | personal storage mounted (the first smoke job ran `job.sh` from it); the rest not yet observed |
 | Cost | one card-hour per hour from the weekly 168 | low priority: free |
 
 `/` is a 20 GB overlay and `/dev/shm` a 159 GB tmpfs, and neither survives the container. `/personal_fast_storage` has a hard 100 GiB quota shared with the account's other projects. Writing beyond it fails with errno 122, and `df` does not show it. Everything of this project lives under `/personal_fast_storage/evo-taste/`, and nothing is ever written to `/public_fast_storage`.
@@ -25,7 +25,8 @@ A CUDA 13 build of torch sees the GPU only with the image's forward-compatibilit
 | `tools/uv/` | uv 0.13.7 | `scripts/zenith/setup_env.sh` |
 | `python/` | uv-managed CPython 3.12.16 | `setup_env.sh` |
 | `venv/` | the environment of `uv.lock` | `setup_env.sh` |
-| `jobs/<time>-<host>/` | a job's standard output and error and exit status | `scripts/zenith/job.sh` |
+| `jobs/<time>-<host>/` | a job's standard output and error and exit status, and `engine.log` | `scripts/zenith/job.sh`, `engine.sh` |
+| `runs/`, `results/`, `logs/` | the engine's runs, results and logs (`EVOTASTE_RUNS`, `EVOTASTE_RESULTS`, `EVOTASTE_LOGS`) | the engine |
 
 On 21 December the project held 9.4 GiB (10,054,860,177 bytes): the environment 9.23 GiB, the interpreter 0.10 GiB, uv 0.04 GiB and the code 2 MB. Most of the environment is the lock's CUDA stack: the NVIDIA libraries 3.5 GiB, torch 1.1 GiB, Triton 0.9 GiB, FlashInfer 0.6 GiB, vLLM 0.5 GiB and CUTLASS DSL 0.5 GiB. Its compiled bytecode is 0.53 GiB. Removing it would save that much, but every new container would then compile the code again at each import. The account's other projects used 76,454,729,216 bytes (71.2 GiB) at 14:05 UTC that day. That leaves 19.4 GiB of the 100 GiB quota if their use has not changed since.
 
@@ -35,7 +36,14 @@ That budget holds no 27B weights (28.8 GiB, see Weights). One member's resumable
 
 `scripts/zenith/setup_env.sh`, run on the machine from the deployed code, installs uv with pip, the interpreter with `uv python install` from npmmirror's copy of python-build-standalone, and then the lock's packages: `uv export --frozen` writes the lock as hashed requirements and `uv pip sync --require-hashes` installs exactly those files from the Aliyun mirror. `uv sync --frozen` cannot be used, because it fetches every wheel from the URL recorded in the lock, on files.pythonhosted.org. The project itself is not installed, and its code is imported from `code/`. The uv cache lives in `/dev/shm` and is removed afterwards, so personal storage holds no cache.
 
-`scripts/zenith/env.sh` is sourced before every command. It sets the CUDA 13 compatibility path and `CUDA_HOME`, keeps compiled kernels and other caches in `/dev/shm`, sets the offline and hash-seed variables of `scripts/env.sh`, `EVOTASTE_SANDBOX=chroot` and the import path of `code/`, and activates the environment.
+`scripts/zenith/env.sh` is sourced before every command. It does these things:
+
+- It sets the CUDA 13 compatibility path and `CUDA_HOME`, and keeps compiled kernels and other caches in `/dev/shm`.
+- It sets the offline and hash-seed variables of `scripts/env.sh` and the BLAS kernel pin `OPENBLAS_CORETYPE=Haswell`, which must equal the local one in `scripts/env.sh`.
+- It sets `EVOTASTE_SANDBOX=chroot` and the import path of `code/`.
+- It sets the engine's places (`evotaste/paths.py`): runs, results and logs under our directory on personal storage, and adapters handed to the server in `/dev/shm/evotaste-handoff`.
+- It sets the model store `EVOTASTE_MODELS` (default `/dev/shm/models`) and `ZENITH_MODEL_SOURCE` (default `modelscope`). A job's request can set either of these to use another copy (see Weights).
+- It activates the environment.
 
 ## Sandbox without namespaces
 
@@ -60,18 +68,87 @@ The four reference programs of 159 development-seed problems (one draw of every 
 
 Our 27B is Hugging Face `Qwen/Qwen3.8-27B-FP8` at revision `017b9c7a`, as its local download records. The published `/public-dataset/Models/Qwen/Qwen3.5-27B-FP8` is another model (Qwen3.5, eleven shards and a different configuration). No weight file is in common, and of its thirteen other files only the vocabulary, the merges and two preprocessor configurations are ours. `/public-dataset` holds no Qwen3.8-27B.
 
-ModelScope publishes `Qwen/Qwen3.8-27B-FP8` without credentials, with a SHA-256 per file. Its 76 weight, configuration and tokenizer files have the same hashes as ours. It differs in `chat_template.jinja`, `tokenizer_config.json`, `README.md`, `LICENSE` and `.gitattributes`, and adds `configuration.json`. Its chat template wraps assistant turns in `{% generation %}` markers, and its tokenizer configuration carries a `response_template` instead of an embedded chat template. A copy on the platform therefore takes the weights from ModelScope and those five files from ours, and is checked against the SHA-256 of our copy. The machine fetched it with eight parallel connections in about an hour (3,622 s, while the environment was downloading too), and ten of the 82 files had to be fetched again after connection resets. `hf-mirror.com` gives about 110 KB/s. The copy (28.8 GiB) lives in `/dev/shm` and does not survive the container, because it does not fit on personal storage beside the environment (see the budget above).
+ModelScope publishes `Qwen/Qwen3.8-27B-FP8` without credentials, with a SHA-256 per file. Its 76 weight, configuration and tokenizer files have the same hashes as ours. It differs in `chat_template.jinja`, `tokenizer_config.json`, `README.md`, `LICENSE` and `.gitattributes`, and adds `configuration.json`. Its chat template wraps assistant turns in `{% generation %}` markers, and its tokenizer configuration carries a `response_template` instead of an embedded chat template. By hand, the machine fetched it with eight parallel connections in about an hour (3,622 s, while the environment was downloading too), and ten of the 82 files had to be fetched again after connection resets. `hf-mirror.com` gives about 110 KB/s.
+
+The copy (28.8 GiB) does not fit on personal storage beside the environment (see the budget above), so for the pilot every job fetches it into `/dev/shm` before it starts work. `configs/weights/Qwen3.8-27B-FP8/` holds the manifest `SHA256SUMS` of a working copy: 79 of our 81 files with their SHA-256. `README.md` and `.gitattributes` are left out of the manifest and of the copy, because no loader reads them. The directory also holds our chat template and tokenizer configuration, the two differing files that affect behaviour. It also holds our `LICENSE` (Apache 2.0), which allows redistribution and asks that a copy of the licence go with it.
+
+`scripts/zenith/weights.py ensure MODEL` makes `$EVOTASTE_MODELS/MODEL` match the manifest:
+
+- Every file of the manifest must be there with its SHA-256, and no other file may be.
+- With `ZENITH_MODEL_SOURCE=modelscope`, it fetches each missing or differing file. Files the repository holds come from it. The others come from ModelScope without credentials, eight at a time, with curl's retries for reset connections. Each download is written aside and kept only once its SHA-256 matches, with three attempts per file.
+- With `none`, it changes nothing. This is for a published copy on the read-only disk, or a copy on personal storage.
+- A copy that already matches is only verified, which reads every file.
+- It exits non-zero unless the whole copy matches, and `engine.sh` then does not start the work.
+
+To use another copy without a code change, a job's request sets `EVOTASTE_MODELS` and `ZENITH_MODEL_SOURCE=none` (`--env` of `zenith.py submit` and `members.py`).
 
 ## Jobs
 
-`scripts/zenith/zenith.py` drives jobs from the Compute side. Its `body()` is the one definition of a job's request: a name starting `evotaste-`, the entrypoint `bash <home>/code/scripts/zenith/job.sh COMMAND...`, zone 5, the preset image, `execution_class: low_priority`, one replica and the published datasets disk (`/public-dataset`, read-only). Storage fields are left out, because the explicit mount flags are refused for API tokens. The interface says the platform's default personal storage then applies. That is not yet verified (see the smoke job below). No `project_id` is sent, so the job is personal and free.
+`scripts/zenith/zenith.py` drives jobs from the Compute side. Its `body()` is the one definition of a job's request: a name starting `evotaste-`, the entrypoint `bash <home>/code/scripts/zenith/job.sh COMMAND...`, zone 5, the preset image, `execution_class: low_priority`, one replica and the published datasets disk (`/public-dataset`, read-only). Storage fields are left out, because the explicit mount flags are refused for API tokens, and the platform's default then mounts personal storage. `envs` carries the settings a submission gives with `--env`. No `project_id` is sent, so the job is personal and free.
 
 ```
-python3 scripts/zenith/zenith.py submit NAME [--gpus 1|2] -- COMMAND...
+python3 scripts/zenith/zenith.py submit NAME --max-jobs N [--gpus 1|2] [--env NAME=VALUE]... -- COMMAND...
 python3 scripts/zenith/zenith.py show ID | logs ID | wait ID | cancel ID
 ```
 
-`submit` refuses while another `evotaste-` job has not ended. It runs the platform's pre-check, which reserves nothing, and submits only when the answer is `allowed`. It prints the fresh idempotency key it uses, so an uncertain submission can be retried with the same key and never with a new one. It then prints the job's ID, which is the ID of its creation operation. A low-priority submission first waits in the platform's own queue, where it is not yet a job. There `show` prints the operation's `submission_state` and `queue_reason`, and `wait` follows the operation until the job exists before handing over to `compute wait zenith`. `logs` prints the platform's last 1,000 lines. `job.sh` keeps a job's whole standard output, error and exit status in `<home>/jobs/<time>-<host>/`. `cancel` asks the platform to stop the job, which keeps its logs and storage.
+`submit` refuses while `--max-jobs` jobs of ours hold or wait for a card. Those are the listed `evotaste-` jobs that have not ended, plus the submissions the platform has not created yet, which its job list does not show. It runs the platform's pre-check, which reserves nothing, and submits only when the answer is `allowed`. Every submission goes into the ledger `logs/zenith/submissions.jsonl` on the Compute side before it is sent, with its idempotency key and request. A submission whose answer was lost is sent again with the same key and request by the next `submit` or `members.py`, and the platform then returns the same receipt and never a second job. The job's ID is the ID of its creation operation.
+
+A low-priority submission first waits in the platform's own queue, where it is not yet a job. There `show` prints the operation's `submission_state` and `queue_reason`, and `wait` follows the operation until the job exists before handing over to `compute wait zenith`. `logs` prints the platform's last 1,000 lines. `job.sh` keeps a job's whole standard output, error and exit status in `<home>/jobs/<time>-<host>/`. `cancel` asks the platform to stop the job, which keeps its logs and storage. It refuses any job whose name lacks the `evotaste-` prefix, and it records the cancellation in the ledger.
+
+### Engine commands in jobs
+
+`scripts/zenith/engine.sh RUN COMMAND...` runs an engine command in a job, through `job.sh`:
+
+1. It asks the engine for the run's model (`python -m evotaste.worker describe RUN`).
+2. It puts that model's weights in place with `weights.py ensure`, and stops if they do not match.
+3. It runs the command. The command's whole output goes to `engine.log` in the job's output directory. Standard output, which is what the platform's job log shows, gets only the worker's step commits (`member <id> committed step <T> of <N>`), the command line and the exit status.
+
+### Members as jobs
+
+```
+python3 scripts/zenith/members.py RUN --members m00,m01,... --max-jobs N [--max-failures 3] [--env NAME=VALUE]...
+```
+
+This keeps one low-priority one-card job per member alive until the member is done. Member M is the job `evotaste-RUN-M`, running `python -m evotaste.worker run RUN --member M` through `engine.sh`. It is one OS process that reads the platform's job list every minute, so it is run in the background and waited for. A new job is submitted only while fewer than `--max-jobs` jobs of ours, of any run, hold or wait for a card. It acts on how each member's last job ended:
+
+| Job status | Meaning | What happens |
+|---|---|---|
+| `SUCCEEDED` | the worker exited 0: the member is done, or ended by the run's own rules | never submitted again |
+| `FAILED` | the worker exited non-zero, our fault | submitted again, until `--max-failures` failures in a row, then left with a message |
+| `STOPPED` | stopped by the platform, or by our `cancel` | submitted again, unless the ledger records our cancellation |
+| any other end, or a creation the platform could not make | unknown | left with a message for a person to look at, never retried |
+
+The states in the table were observed on this account on 21 December. `SUCCEEDED` / `Completed` and `STOPPED` / `Stopped` (status / raw state) were seen on other projects' jobs. `FAILED` / `Failed` was seen on our smoke job that exited 127. The state a low-priority job reports when the platform stops it for capacity has not been observed. If it reports `FAILED`, it counts against `--max-failures`. If it reports a state outside the table, the member is left for a look. Once observed, it is added to `ENDS` in `members.py` and here.
+
+Everything the supervisor knows comes from the platform and the ledger, so it can be stopped and started again at any time. It exits when no member has anything left to wait for. The exit status is 0 when all are done, else 1 with each other member's reason. A run's name must not be reused, because the ledger would count the old run's jobs as its own.
+
+### What can be seen without a machine
+
+Through the platform's interface, without a running machine, these can be seen:
+
+- every job's status, the provider's raw state and message, and its creation and end times;
+- a queued submission's queue reason;
+- a job's log, a sample of at most 1,000 lines, when log reads are not paused. They were paused on 21 December. `engine.sh` keeps the workers' step commits there, one line per step.
+
+These cannot be seen without a machine, because personal storage is reachable only through one:
+
+- the job's own output files (`<home>/jobs/`) and exit status;
+- the engine's logs, records and state;
+- why a job failed, when its log is unreadable.
+
+### Export and prune
+
+```
+python3 scripts/zenith/export.py RUN --members m00,m01,... [--prune]
+```
+
+This needs the machine running, with the current code deployed. On the machine, the engine lists each member's files in three classes:
+
+- what resumes the member, which this tool never copies or removes;
+- the records and probes the worker never reads again, which are copied and, with `--prune`, removed;
+- the adapters kept for later evaluation, which are copied and kept.
+
+Every copied file is hashed on the machine. The files are copied with `compute zenith dev copy` into `$EVOTASTE_RUNS/RUN` on the Compute side, and hashed again there. A record is removed only when its copy has the machine's SHA-256, and only if the file on the machine still has that hash and is still listed as a record at the moment of removal. The project's use of personal storage is reported before and after. The account's total use cannot be measured without reading other projects' directories, so only ours is reported. An interrupted export removes nothing and is simply run again. A file whose copy differs is reported, kept and makes the exit status 1.
 
 The first smoke job (`bash scripts/zenith/smoke.sh`, one A100) was submitted at 16:17:43 UTC on 21 December. It waited 1 h 50 min in the platform's queue, and the platform created it at 18:07:46. The queue reasons alternated between these:
 
@@ -79,7 +156,7 @@ The first smoke job (`bash scripts/zenith/smoke.sh`, one A100) was submitted at 
 - The fair share of low-priority jobs in this zone is 0 cards, and no idle capacity can be borrowed.
 - The current share is 3 cards, waiting for a reclaimable whole job or idle capacity.
 
-The job ended `FAILED` at 18:12:48, with the provider's message that its one instance ended abnormally. Its cause is unknown. Both log routes answered "Training log reads temporarily paused", and the job's own output in `<home>/jobs/` is reachable only through a running machine. The same script passed on the machine, run through `job.sh`. So the job column of the table above is still unverified, and so is whether a job gets personal storage at all when the request omits the storage fields. The interface says only that omitting `mount_personal` "uses the current entitled platform default".
+The job ended `FAILED` at 18:12:48, with the provider's message that its one instance ended abnormally. Both log routes answered "Training log reads temporarily paused". The job's output in `<home>/jobs/`, read later through the machine, showed exit 127 from `job.sh`: `--gpus` was not found as a command. With the option after the job's name, as the usage showed, `submit` had passed its own option into the job's command. The tool now splits its arguments from the job's command at the first `--`, with a test. The failure proved that a job mounts personal storage and runs our wrapper from it. The rest of the job column of the table above is still unverified.
 
 The interface does not say what happens to a low-priority job that is stopped for capacity (API 4.25.0, `openapi.json`, read without testing). The description of `createTrainingJob` says only that the low-priority class "follow[s] the console on Volcengine" (zone 5's provider), and that no native `queue_id`, `priority`, `preemptible`, `flavor_id` or storage overrides are accepted. `CreateTrainingJobRequest` has no restart or retry field, and `max_runtime_seconds` was removed. `TrainingJob.status` is a free string ("last observed unified status") beside the provider's `raw_state` and `state_message`, with no list of values. The wrapper's `compute wait` (`~/compute/lib/wait.py`) counts `stopped`, `preempted`, `killed` and `terminated` as failed ends, and `recovering` and `restarting` as still active. So a job cannot be given a restart policy, and a stopped job must be taken as ended. Whatever it did not save to personal storage is lost, and it is submitted again to resume.
 
@@ -113,4 +190,7 @@ The server and the trainer cannot share one 80 GB card. With the server at the p
 1. Commit, then deploy from the Compute side with the machine running: `ZGCA_INSTANCE=<machine> python3 scripts/zenith/zenith.py deploy [COMMIT]`. It copies the commit's tracked files (`git archive`, never the working tree, `.env`, `runs/` or `.venv`) and its hash in `REVISION` to `<home>/code`. Personal storage is reachable only through a machine: the platform's object-storage routes serve buckets, not these files.
 2. When `uv.lock` changes, on the machine in tmux: `bash <home>/code/scripts/zenith/setup_env.sh` (about 15 minutes from the Aliyun mirror).
 3. On the machine, `source <home>/code/scripts/zenith/env.sh` before any command, and run long work in tmux.
-4. Submit a job with `zenith.py submit NAME -- COMMAND...` (for example `bash scripts/zenith/smoke.sh`), follow it with `wait`, `logs` and `show`, and read its output in `<home>/jobs/`. One job at a time. Cancel any job that hangs.
+4. Submit a single job with `zenith.py submit NAME --max-jobs N -- COMMAND...` (for example `bash scripts/zenith/smoke.sh`). Follow it with `wait`, `logs` and `show`, and read its output in `<home>/jobs/` through a machine. An engine command goes through `engine.sh`, for example `zenith.py submit prepare-RUN --max-jobs 1 -- bash scripts/zenith/engine.sh RUN python -m evotaste.worker prepare RUN`.
+5. Train a run's members with `members.py RUN --members ... --max-jobs N`, as a background process on the Compute side. The platform's job log shows each member's step commits.
+6. With the machine running and the current code deployed, `export.py RUN --members ... --prune` brings the records, probes and kept adapters to the Compute side and frees personal storage.
+7. Cancel any job that hangs with `zenith.py cancel ID`.

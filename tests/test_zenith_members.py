@@ -1,0 +1,93 @@
+"""Members as jobs (scripts/zenith/members.py) against a stand-in for the platform's job routes: a job queues for one
+poll, runs for one, and ends as the member's script says."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "scripts" / "zenith"))
+import members  # noqa: E402
+import zenith  # noqa: E402
+
+
+class Platform:
+    def __init__(self, ends: dict[str, list[str]]):
+        self.ends = {m: list(e) for m, e in ends.items()}
+        self.receipts, self.ops, self.jobs = {}, {}, {}
+        self.foreign = {"id": "f" * 25, "name": "another-project", "status": "RUNNING", "ended_at": None}
+        self.peak = 0
+        self.touched = []  # mutating calls
+
+    def api(self, method, path, body=None, key=None):
+        if method == "POST":
+            self.touched.append(path)
+        if path.endswith("/jobs/precheck"):
+            return {"decision": "allowed"}
+        if method == "POST" and path.endswith("/jobs"):
+            if key not in self.receipts:  # a replay with the same key gets the same receipt
+                job = f"{len(self.receipts):025d}"
+                self.receipts[key] = job
+                self.ops[job] = {"state": "RUNNING", "name": body["name"], "polls": 0}
+            return {"operation_id": self.receipts[key]}
+        if path.startswith("/pt/api/operations/"):
+            return {"operation": {"state": self.ops[path.rsplit("/", 1)[1]]["state"]}}
+        if path.startswith("/pt/api/ai/jobs?"):
+            return {"jobs": [*self.jobs.values(), self.foreign]}
+        raise AssertionError(f"unexpected call {method} {path}")
+
+    def tick(self, _seconds):
+        for job, op in self.ops.items():
+            if op["state"] == "RUNNING":  # created after one poll in the queue
+                op["state"] = "SUCCEEDED"
+                self.jobs[job] = {"id": job, "name": op["name"], "status": "RUNNING", "ended_at": None}
+            elif (j := self.jobs[job])["ended_at"] is None:
+                j.update(status=self.ends[op["name"].rsplit("-", 1)[1]].pop(0), raw_state="x", ended_at=1)
+        self.peak = max(self.peak, sum(j["ended_at"] is None for j in self.jobs.values())
+                        + sum(op["state"] == "RUNNING" for op in self.ops.values()))
+
+
+@pytest.fixture
+def platform(tmp_path, monkeypatch):
+    def start(ends):
+        p = Platform(ends)
+        monkeypatch.setattr(zenith, "LEDGER", tmp_path / "submissions.jsonl")
+        monkeypatch.setattr(zenith, "api", p.api)
+        monkeypatch.setattr(members.time, "sleep", p.tick)
+        return p
+    return start
+
+
+def test_members_are_resubmitted_after_a_stop_and_left_after_our_failures_or_an_unknown_end(platform, capsys):
+    p = platform({"m00": ["STOPPED", "SUCCEEDED"], "m01": ["FAILED", "FAILED"], "m02": ["PREEMPTED"],
+                  "m03": ["SUCCEEDED"]})
+    assert members.supervise("r", ["m00", "m01", "m02", "m03"], 2, 2, {}) == 1
+    sent = [json.loads(line)["name"] for line in zenith.LEDGER.read_text().splitlines()
+            if json.loads(line)["event"] == "submit"]
+    assert sorted(sent) == ["evotaste-r-m00"] * 2 + ["evotaste-r-m01"] * 2 + ["evotaste-r-m02", "evotaste-r-m03"]
+    assert p.peak <= 2  # never more than --max-jobs of ours at once; the other project's job is not counted
+    assert not [path for path in p.touched if "cancel" in path or p.foreign["id"] in path]
+    out = capsys.readouterr().out
+    assert "2 of 4 members done" in out
+    assert "m01: job" in out and "2 failures in a row, our fault" in out
+    assert "m02: job" in out and "an end state this tool does not know" in out
+
+
+def test_a_submission_whose_answer_was_lost_is_sent_again_and_never_becomes_a_second_job(platform):
+    p = platform({"m00": ["SUCCEEDED"]})
+    zenith.record({"event": "submit", "key": "evotaste-r-m00-1", "name": "evotaste-r-m00",
+                   "offering": zenith.OFFERINGS[1], "body": zenith.body("evotaste-r-m00", ["true"])})
+    p.api("POST", "/pt/api/compute-offerings/x/jobs", {"name": "evotaste-r-m00"}, key="evotaste-r-m00-1")
+    assert members.supervise("r", ["m00"], 1, 1, {}) == 0
+    assert list(p.receipts) == ["evotaste-r-m00-1"]
+
+
+def test_a_job_that_is_not_ours_is_never_cancelled(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(zenith, "LEDGER", tmp_path / "submissions.jsonl")
+    monkeypatch.setattr(zenith, "api", lambda method, path, body=None, key=None:
+                        calls.append((method, path)) or {"job": {"name": "another-project"}})
+    with pytest.raises(SystemExit, match="not one of ours"):
+        zenith.cancel("f" * 25)
+    assert [m for m, _ in calls] == ["GET"]

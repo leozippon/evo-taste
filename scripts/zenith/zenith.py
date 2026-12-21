@@ -2,11 +2,14 @@
 """EvoTaste on the Zenith platform, from the Compute side, through `compute zenith` (docs/dev/ZENITH_NOTES.md).
 
   zenith.py deploy [COMMIT]                    a commit's tracked tree (default HEAD) to <home>/code, with REVISION
-  zenith.py submit NAME [--gpus N] -- CMD...   pre-check, then submit CMD as a low-priority job (scripts/zenith/job.sh)
+  zenith.py submit NAME --max-jobs N [--gpus N] [--env NAME=VALUE]... -- CMD...
+                                               pre-check, then submit CMD as a low-priority job (scripts/zenith/job.sh)
   zenith.py show ID | logs ID | wait ID | cancel ID
 
 deploy needs ZGCA_INSTANCE (the running machine). Only low-priority jobs in zone 5 without a project, of at most two
-GPUs, one at a time: submit refuses while an evotaste job is still active.
+GPUs, and at most --max-jobs of ours holding or waiting for a card at once. Every submission is written to the ledger
+(logs/zenith/submissions.jsonl) before it is sent, so that one whose answer was lost is sent again with the same
+idempotency key and never becomes a second job. Only jobs whose name starts with `evotaste-` are ever cancelled.
 """
 
 from __future__ import annotations
@@ -27,8 +30,14 @@ IMAGE = "vemlp-cn-beijing.cr.volces.com/preset-images/pytorch:2.9.1-cu13.0.3-py3
 ZONE = "5"
 OFFERINGS = {1: "4t1wljq0txvl12f0s4h9r5hg9", 2: "5u5uztodd6f42r1jxrdh9lq87"}  # A100 80 GB x 1 and x 2
 DATASETS = ["bnp5k86ldnxyms6ognbdjvxm5"]  # the published models and datasets at /public-dataset, read-only
-PREFIX = "evotaste-"  # every job's name
+PREFIX = "evotaste-"  # every job's name; no other job is ever touched
 REPO = Path(__file__).resolve().parents[2]
+LEDGER = REPO / "logs" / "zenith" / "submissions.jsonl"  # the Compute side's record of every submission
+PENDING = ("CLAIMED", "RUNNING")  # states of a creation operation that has not settled (the job may still queue)
+
+
+class PlatformError(RuntimeError):
+    """A call to the platform failed."""
 
 
 def api(method: str, path: str, body: dict | None = None, key: str | None = None) -> dict:
@@ -36,15 +45,93 @@ def api(method: str, path: str, body: dict | None = None, key: str | None = None
     r = subprocess.run(["compute", "zenith", "api", method, path], input=json.dumps(body) if body is not None else "",
                        capture_output=True, text=True, env=env)
     if r.returncode != 0:
-        sys.exit(f"{method} {path} failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
+        raise PlatformError(f"{method} {path} failed ({r.returncode}): {r.stdout.strip()} {r.stderr.strip()}")
     return json.loads(r.stdout)
 
 
-def body(name: str, command: list[str]) -> dict:
-    """The one definition of a job's request."""
+def body(name: str, command: list[str], envs: dict[str, str] | None = None) -> dict:
+    """The one definition of a job's request. `envs` are set in the job before job.sh sources env.sh, which keeps
+    them where it has a default (for example the model location)."""
     return {"name": name, "entrypoint": f"bash {HOME}/code/scripts/zenith/job.sh {shlex.join(command)}",
             "resource_zone": ZONE, "image_id": IMAGE, "execution_class": "low_priority", "replicas": 1,
-            "mount_disk_ids": DATASETS}
+            "mount_disk_ids": DATASETS, **({"envs": envs} if envs else {})}
+
+
+def record(event: dict) -> None:
+    LEDGER.parent.mkdir(parents=True, exist_ok=True)
+    with open(LEDGER, "a") as f:
+        f.write(json.dumps({"time": int(time.time()), **event}) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def submissions() -> dict[str, dict]:
+    """The ledger's submissions by idempotency key, in order: name, offering, body, and `job` (the job's ID) once the
+    platform's receipt came, `created` once its creation operation settled, `cancelled` once we cancelled it."""
+    subs, by_job = {}, {}
+    if LEDGER.exists():
+        for line in LEDGER.read_text().splitlines():
+            e = json.loads(line)
+            if e["event"] == "submit":
+                subs[e["key"]] = {k: e[k] for k in ("name", "offering", "body")} | {"key": e["key"]}
+            elif e["event"] == "receipt":
+                subs[e["key"]]["job"] = e["job"]
+                by_job[e["job"]] = subs[e["key"]]
+            elif e["event"] in ("created", "cancelled") and e["job"] in by_job:
+                by_job[e["job"]][e["event"]] = e.get("state", True)
+    return subs
+
+
+def receive(key: str) -> str:
+    """Send the ledger's submission `key` (again: the same key and body give the same receipt, never a second job)
+    and record its job ID."""
+    s = submissions()[key]
+    receipt = api("POST", f"/pt/api/compute-offerings/{s['offering']}/jobs", s["body"], key=key)
+    record({"event": "receipt", "key": key, "job": receipt["operation_id"]})
+    return receipt["operation_id"]
+
+
+def submit_job(name: str, gpus: int, command: list[str], envs: dict[str, str] | None = None) -> str:
+    """Pre-check, record and submit one job; its ID."""
+    if gpus not in OFFERINGS:
+        raise SystemExit(f"--gpus must be one of {sorted(OFFERINGS)}")
+    if not name.startswith(PREFIX):
+        raise SystemExit(f"a job's name must start with {PREFIX!r}: {name!r}")
+    request, offering = body(name, command, envs), OFFERINGS[gpus]
+    check = api("POST", f"/pt/api/compute-offerings/{offering}/jobs/precheck", request)
+    if check.get("decision") != "allowed":
+        raise SystemExit(f"pre-check refused {name}: {json.dumps(check, ensure_ascii=False)}")
+    key = f"{name}-{secrets.token_hex(6)}"[-128:]
+    record({"event": "submit", "key": key, "name": name, "offering": offering, "body": request})
+    return receive(key)
+
+
+def our_jobs() -> dict[str, dict]:
+    """The platform's record of every job of ours, by ID (all pages of the job list)."""
+    jobs, page = {}, 1
+    while True:
+        batch = api("GET", f"/pt/api/ai/jobs?page={page}&page_size=100")["jobs"]
+        jobs.update((j["id"], j) for j in batch if j["name"].startswith(PREFIX))
+        if len(batch) < 100:
+            return jobs
+        page += 1
+
+
+def settle() -> None:
+    """Send again every recorded submission without a receipt, and record each creation that has settled since."""
+    for key, s in submissions().items():
+        if "job" not in s:
+            receive(key)
+        elif "created" not in s and (state := operation(s["job"])["state"]) not in PENDING:
+            record({"event": "created", "job": s["job"], "state": state})
+
+
+def active(jobs: dict[str, dict]) -> list[str]:
+    """Names of our jobs that hold or wait for a card: listed and not ended, or submitted and not yet created."""
+    names = [j["name"] for j in jobs.values() if j.get("ended_at") is None]
+    names += [s["name"] for s in submissions().values()  # a created job the list does not show yet counts too
+              if s.get("job") not in jobs and s.get("created", "SUCCEEDED") == "SUCCEEDED"]
+    return names
 
 
 def deploy(commit: str) -> None:
@@ -65,22 +152,21 @@ def deploy(commit: str) -> None:
         sys.exit("deploy failed")
 
 
-def submit(name: str, gpus: int, command: list[str]) -> None:
-    if gpus not in OFFERINGS:
-        sys.exit(f"--gpus must be one of {sorted(OFFERINGS)}")
-    active = [j for j in api("GET", "/pt/api/ai/jobs?page=1&page_size=100")["jobs"]
-              if j["name"].startswith(PREFIX) and j.get("ended_at") is None]
-    if active:
-        sys.exit(f"an evotaste job is still active: {[(j.get('id'), j['name'], j['status']) for j in active]}")
-    request = body(PREFIX + name, command)
-    offering = OFFERINGS[gpus]
-    check = api("POST", f"/pt/api/compute-offerings/{offering}/jobs/precheck", request)
-    if check.get("decision") != "allowed":
-        sys.exit(f"pre-check refused: {json.dumps(check)}")
-    key = f"{PREFIX}{name}-{secrets.token_hex(6)}"
-    print(f"submitting with idempotency key {key} (reuse it to retry an uncertain submission)", flush=True)
-    receipt = api("POST", f"/pt/api/compute-offerings/{offering}/jobs", request, key=key)
-    print(f"job {receipt['operation_id']}")  # the creation operation's ID, the job's from the start
+def submit(name: str, gpus: int, command: list[str], envs: dict[str, str], max_jobs: int) -> None:
+    settle()
+    if len(held := active(our_jobs())) >= max_jobs:
+        sys.exit(f"{len(held)} jobs of ours hold or wait for a card, at most {max_jobs} allowed: {held}")
+    print(f"job {submit_job(PREFIX + name, gpus, command, envs)}")  # its creation operation's ID
+
+
+def cancel(job: str) -> dict:
+    """Ask the platform to stop one of our jobs; any job whose name lacks our prefix is refused."""
+    name = api("GET", f"/pt/api/ai/jobs/by-id/{job}")["job"]["name"]
+    if not name.startswith(PREFIX):
+        raise SystemExit(f"{job} is {name!r}, not one of ours: not cancelled")
+    reply = api("POST", f"/pt/api/ai/jobs/by-id/{job}/cancel", key=f"{PREFIX}cancel-{job}")
+    record({"event": "cancelled", "job": job})
+    return reply
 
 
 def operation(job: str) -> dict:
@@ -91,7 +177,7 @@ def operation(job: str) -> dict:
 
 def wait(job: str) -> None:
     """Until the platform has created the job, then until the job ends (compute wait)."""
-    while (state := operation(job))["state"] in ("CLAIMED", "RUNNING"):
+    while (state := operation(job))["state"] in PENDING:
         time.sleep(30)
     if state["state"] != "SUCCEEDED":
         sys.exit(f"creation of {job} ended {state['state']}: {json.dumps(state, ensure_ascii=False)}")
@@ -107,7 +193,9 @@ def arguments(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     sub.add_parser("deploy").add_argument("commit", nargs="?", default="HEAD")
     s = sub.add_parser("submit")
     s.add_argument("name")
+    s.add_argument("--max-jobs", type=int, required=True, help="jobs of ours that may hold or wait for a card at once")
     s.add_argument("--gpus", type=int, default=1)
+    s.add_argument("--env", action="append", default=[], type=env_setting, help="NAME=VALUE set in the job")
     for cmd in ("show", "logs", "wait", "cancel"):
         sub.add_parser(cmd).add_argument("id")
     args, command = ap.parse_args(argv[:cut]), argv[cut + 1:]
@@ -116,25 +204,35 @@ def arguments(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     return args, command
 
 
+def env_setting(text: str) -> tuple[str, str]:
+    name, sep, value = text.partition("=")
+    if not sep or not name:
+        raise argparse.ArgumentTypeError(f"not NAME=VALUE: {text!r}")
+    return name, value
+
+
 def main() -> None:
     args, command = arguments(sys.argv[1:])
-    if args.cmd == "deploy":
-        deploy(args.commit)
-    elif args.cmd == "submit":
-        submit(args.name, args.gpus, command)
-    elif args.cmd == "show":
-        state = operation(args.id)
-        print(json.dumps(state, ensure_ascii=False))
-        if state["state"] == "SUCCEEDED":
-            print(json.dumps(api("GET", f"/pt/api/ai/jobs/by-id/{args.id}"), indent=1, ensure_ascii=False))
-    elif args.cmd == "logs":
-        logs = api("GET", f"/pt/api/ai/jobs/by-id/{args.id}/logs?log_num=1000")
-        for line in logs["lines"]:  # untrusted output of the job
-            print(line["body"])
-    elif args.cmd == "wait":
-        wait(args.id)
-    elif args.cmd == "cancel":
-        print(json.dumps(api("POST", f"/pt/api/ai/jobs/by-id/{args.id}/cancel", key=f"{PREFIX}cancel-{args.id}")))
+    try:
+        if args.cmd == "deploy":
+            deploy(args.commit)
+        elif args.cmd == "submit":
+            submit(args.name, args.gpus, command, dict(args.env), args.max_jobs)
+        elif args.cmd == "show":
+            state = operation(args.id)
+            print(json.dumps(state, ensure_ascii=False))
+            if state["state"] == "SUCCEEDED":
+                print(json.dumps(api("GET", f"/pt/api/ai/jobs/by-id/{args.id}"), indent=1, ensure_ascii=False))
+        elif args.cmd == "logs":
+            logs = api("GET", f"/pt/api/ai/jobs/by-id/{args.id}/logs?log_num=1000")
+            for line in logs["lines"]:  # untrusted output of the job
+                print(line["body"])
+        elif args.cmd == "wait":
+            wait(args.id)
+        elif args.cmd == "cancel":
+            print(json.dumps(cancel(args.id)))
+    except PlatformError as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":

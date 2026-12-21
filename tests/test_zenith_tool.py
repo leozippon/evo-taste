@@ -11,16 +11,18 @@ zenith = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(zenith)
 
 
-@pytest.mark.parametrize("argv", (["submit", "smoke", "--gpus", "2", "--", "bash", "check.sh", "--gpus", "x"],
-                                  ["submit", "--gpus", "2", "smoke", "--", "bash", "check.sh", "--gpus", "x"]))
+@pytest.mark.parametrize("argv", (["submit", "smoke", "--max-jobs", "1", "--gpus", "2", "--", "bash", "check.sh",
+                                   "--gpus", "x"],
+                                  ["submit", "--gpus", "2", "smoke", "--max-jobs", "1", "--", "bash", "check.sh",
+                                   "--gpus", "x"]))
 def test_the_job_gets_exactly_what_follows_the_separator(argv):
     args, command = zenith.arguments(argv)
     assert (args.name, args.gpus, command) == ("smoke", 2, ["bash", "check.sh", "--gpus", "x"])
     assert zenith.body(args.name, command)["entrypoint"].endswith("job.sh bash check.sh --gpus x")
 
 
-@pytest.mark.parametrize("argv", (["submit", "smoke", "--gpus", "2"], ["submit", "smoke", "--"],
-                                  ["show", "some-id", "--", "bash"]))
+@pytest.mark.parametrize("argv", (["submit", "smoke", "--max-jobs", "1", "--gpus", "2"],
+                                  ["submit", "smoke", "--max-jobs", "1", "--"], ["show", "some-id", "--", "bash"]))
 def test_a_submission_without_a_command_and_a_command_where_none_belongs_are_refused(argv):
     with pytest.raises(SystemExit):
         zenith.arguments(argv)

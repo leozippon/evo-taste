@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Keep one low-priority one-card job per member of a run on Zenith until every member is done.
+
+  python3 scripts/zenith/members.py RUN --members m00,m01,... --max-jobs N [--max-failures K] [--env NAME=VALUE]...
+
+Member M of run RUN is the job `evotaste-RUN-M`, which runs `python -m evotaste.worker run RUN --member M` through
+scripts/zenith/engine.sh. One OS process reads the platform's job list every POLL_S seconds and acts on how each
+member's last job ended:
+
+- done (the worker exited 0: the member is done or ended by the run's own rules): never submitted again;
+- failed (the worker exited non-zero, our fault): submitted again, until K failures in a row, then left with a message;
+- stopped by the platform: submitted again; stopped because we cancelled it: left;
+- any other end, or a submission the platform could not create: left with a message for a person to look at.
+
+A new job is submitted only while fewer than N jobs of ours (of any run) hold or wait for a card. Everything it knows
+comes from the platform and the ledger of zenith.py, so it can be stopped and started again at any time. It exits when
+no member has anything left to wait for: 0 when all are done, else 1 with each other member's reason.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+
+import zenith
+
+POLL_S = 60
+READ_FAILURES = 10  # polls in a row whose platform calls fail before giving up
+# The end states a job of ours can report (job list `status`), with what they mean. Observed on this account on
+# 21 December 2026 (status / raw_state): SUCCEEDED / Completed and STOPPED / Stopped on other projects' jobs, FAILED /
+# Failed on our smoke job that exited 127. What the platform reports for a low-priority job it stops for capacity is
+# not documented and not yet observed; an end outside this table is left for a person to look at, never retried.
+ENDS = {"SUCCEEDED": "done", "FAILED": "failed", "STOPPED": "stopped"}
+
+
+def job_name(run: str, member: str) -> str:
+    return f"{zenith.PREFIX}{run}-{member}"
+
+
+def command(run: str, member: str) -> list[str]:
+    return ["bash", "scripts/zenith/engine.sh", run, "python", "-m", "evotaste.worker", "run", run, "--member", member]
+
+
+def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple[str, str]:
+    """What a member needs, from its submissions in order: ("wait", why) while its last job is pending or running,
+    ("submit", why) when it needs a job, or a final ("done" | "left", why)."""
+    if not subs:
+        return "submit", "no job yet"
+    last = subs[-1]
+    if "job" not in last:
+        return "wait", "submission sent, receipt pending"
+    if last.get("created", "SUCCEEDED") != "SUCCEEDED":
+        return "left", f"the platform could not create job {last['job']} ({last['created']}): look at it"
+    job = jobs.get(last["job"])
+    if job is None or job.get("ended_at") is None:
+        return "wait", f"job {last['job']} " + (job["status"].lower() if job else "waiting for a card")
+    end = ENDS.get(job["status"])
+    why = f"job {job['id']} ended {job['status']} ({job.get('raw_state')}: {job.get('state_message')})"
+    if end == "done":
+        return "done", why
+    if end == "stopped":
+        return ("left", why + ", cancelled by us") if last.get("cancelled") else ("submit", why + ", by the platform")
+    if end == "failed":
+        failures = 0
+        for s in reversed(subs):  # failures in a row, back to the last job that did not fail
+            j = jobs.get(s.get("job"))
+            if j is None or j.get("status") != "FAILED":
+                break
+            failures += 1
+        if failures >= max_failures:
+            return "left", f"{why}: {failures} failures in a row, our fault; see <home>/jobs/ and the job's log"
+        return "submit", f"{why}, failure {failures} of {max_failures}"
+    return "left", f"{why}: an end state this tool does not know; look at it, then record its meaning in ENDS"
+
+
+def supervise(run: str, members: list[str], max_jobs: int, max_failures: int, envs: dict[str, str]) -> int:
+    names = {job_name(run, m): m for m in members}
+    final, failed_reads = {}, 0
+    while True:
+        try:
+            zenith.settle()
+            jobs = zenith.our_jobs()
+            held = zenith.active(jobs)
+            subs = {n: [] for n in names}
+            for s in zenith.submissions().values():
+                if s["name"] in subs:
+                    subs[s["name"]].append(s)
+            for name, member in names.items():
+                if member in final:
+                    continue
+                need, why = verdict(subs[name], jobs, max_failures)
+                if need in ("done", "left"):
+                    final[member] = (need, why)
+                    say(f"{member}: {need}: {why}")
+                elif need == "submit" and len(held) < max_jobs:
+                    job = zenith.submit_job(name, 1, command(run, member), envs)
+                    held.append(name)
+                    say(f"{member}: submitted job {job} ({why})")
+            failed_reads = 0
+        except zenith.PlatformError as e:
+            failed_reads += 1
+            say(f"platform call failed ({failed_reads} of {READ_FAILURES}): {e}")
+            if failed_reads >= READ_FAILURES:
+                say("giving up; start again to continue where this stopped")
+                return 1
+        if len(final) == len(names):
+            left = {m: why for m, (need, why) in final.items() if need != "done"}
+            say(f"{len(names) - len(left)} of {len(names)} members done" + "".join(
+                f"\n  {m}: {why}" for m, why in left.items()))
+            return 1 if left else 0
+        time.sleep(POLL_S)
+
+
+def say(text: str) -> None:
+    print(time.strftime("%Y-%m-%d %H:%M:%S UTC ", time.gmtime()) + text, flush=True)
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("run")
+    ap.add_argument("--members", required=True, help="comma-separated member ids")
+    ap.add_argument("--max-jobs", type=int, required=True, help="jobs of ours that may hold or wait for a card at once")
+    ap.add_argument("--max-failures", type=int, default=3, help="failures in a row of one member before it is left")
+    ap.add_argument("--env", action="append", default=[], type=zenith.env_setting, help="NAME=VALUE set in each job")
+    args = ap.parse_args(argv)
+    members = [m for m in args.members.split(",") if m]
+    if not members or args.max_jobs < 1 or args.max_failures < 1:
+        ap.error("--members, --max-jobs and --max-failures must be given and positive")
+    sys.exit(supervise(args.run, members, args.max_jobs, args.max_failures, dict(args.env)))
+
+
+if __name__ == "__main__":
+    main()
