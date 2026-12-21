@@ -2,12 +2,15 @@
 with as few cells wrong as possible.
 
 Instances in the manner of Miettinen et al.'s synthetic data: two random 0/1 factors with a given density, their
-Boolean product, and a share of its cells flipped at random. The ranks are 14 to 16 and the noise 10 to 15%: with a
+Boolean product, and a share of its cells flipped at random. The ranks are 14 to 16 and the noise 10 to 12%: with a
 lower rank or less noise the strong program recovers the planted factors, every good program then reaches the same top,
 and alternating between the two factors, each row's best choice found by trying all 2^rank subsets, reaches it within
-the time limit up to rank 12. No optimum is known; the reference value is the strong program's on the host with
-REFERENCE_EFFORT times its search (its rounds extend the candidate-sized run, so it is never worse than the strong
-program itself).
+the time limit up to rank 12. With 15% noise, or a density of 10% at rank 15 or 16, the all-0 answer comes so close to
+the planted factors' error that the strong program falls below 0.9. No optimum is known; the reference value is the
+best known, the smaller of the planted factors' error (the cells flipped, kept in the instance for the scorer) and the
+strong program's value on the host with REFERENCE_EFFORT times its search (its rounds extend the candidate-sized run, so
+it is never worse than the strong program itself). The planted factors are the better of the two on most instances, by
+up to a tenth.
 """
 
 from __future__ import annotations
@@ -44,9 +47,10 @@ def generate(p: dict, seed: int) -> dict:
     r, c, k, d = p["rows"], p["columns"], p["rank"], p["density"]
     left = [[int(rng.random() < d) for _ in range(k)] for _ in range(r)]
     right = [[int(rng.random() < d) for _ in range(c)] for _ in range(k)]
-    matrix = [[int(any(a[t] and right[t][j] for t in range(k))) ^ int(rng.random() < p["noise"]) for j in range(c)]
-              for a in left]
-    return {"matrix": matrix, "rank": k}
+    flips = [[int(rng.random() < p["noise"]) for _ in range(c)] for _ in range(r)]
+    matrix = [[int(any(a[t] and right[t][j] for t in range(k))) ^ f for j, f in enumerate(row)]
+              for a, row in zip(left, flips)]
+    return {"matrix": matrix, "rank": k, "planted": sum(map(sum, flips))}  # the planted factors' error
 
 
 def describe(p: dict) -> str:
@@ -57,18 +61,19 @@ def describe(p: dict) -> str:
 
 
 def reference(instance: dict, seed: int) -> float:
-    return value(instance, host_call(FAMILY, "strong", instance, seed, REFERENCE_EFFORT))
+    return min(float(instance["planted"]),
+               value(instance, host_call(FAMILY, "strong", instance, seed, REFERENCE_EFFORT)))
 
 
 SETTINGS = {
     "r100-c80-k14-d15-n12": {"rows": 100, "columns": 80, "rank": 14, "density": 0.15, "noise": 0.12},
     "r120-c100-k14-d12-n10": {"rows": 120, "columns": 100, "rank": 14, "density": 0.12, "noise": 0.10},
     "r150-c120-k14-d10-n10": {"rows": 150, "columns": 120, "rank": 14, "density": 0.10, "noise": 0.10},
-    "r150-c100-k14-d12-n15": {"rows": 150, "columns": 100, "rank": 14, "density": 0.12, "noise": 0.15},
+    "r100-c100-k15-d15-n12": {"rows": 100, "columns": 100, "rank": 15, "density": 0.15, "noise": 0.12},
     "r120-c100-k15-d12-n10": {"rows": 120, "columns": 100, "rank": 15, "density": 0.12, "noise": 0.10},
-    "r120-c120-k15-d10-n15": {"rows": 120, "columns": 120, "rank": 15, "density": 0.10, "noise": 0.15},
-    "r100-c100-k16-d10-n10": {"rows": 100, "columns": 100, "rank": 16, "density": 0.10, "noise": 0.10},
-    "r150-c150-k16-d10-n12": {"rows": 150, "columns": 150, "rank": 16, "density": 0.10, "noise": 0.12},
+    "r150-c120-k15-d12-n10": {"rows": 150, "columns": 120, "rank": 15, "density": 0.12, "noise": 0.10},
+    "r120-c120-k16-d12-n10": {"rows": 120, "columns": 120, "rank": 16, "density": 0.12, "noise": 0.10},
+    "r150-c150-k16-d12-n10": {"rows": 150, "columns": 150, "rank": 16, "density": 0.12, "noise": 0.10},
 }
 
 FAMILY = Family(
@@ -88,5 +93,5 @@ FAMILY = Family(
     example="`factor([[1, 1, 0], [1, 1, 1], [0, 0, 1]], 2, 0)` could return `[[[1, 0], [1, 1], [0, 1]], [[1, 1, 0], "
             "[0, 0, 1]]]`: row 1 of L uses both rows of R, so P is [[1, 1, 0], [1, 1, 1], [0, 0, 1]] and no cell "
             "differs.",
-    sense="min", relative=True, epsilon=1.5, settings=SETTINGS, describe=describe, generate=generate, value=value,
+    sense="min", relative=True, epsilon=3.0, settings=SETTINGS, describe=describe, generate=generate, value=value,
     reference=reference, canonical=canonical)
