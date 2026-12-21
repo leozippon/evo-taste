@@ -490,6 +490,17 @@ def test_latin_square_completion_validity():
     ])
 
 
+def test_range_assignment_validity():
+    inst = {"points": [[0, 0], [3, 0], [3, 4]]}
+    value = family("range-assignment").value
+    assert value(inst, [9, 16, 16]) == 41 and value(inst, [9, 16, 25]) == 50 and value(inst, [25, 25, 25]) == 75
+    _invalid("range-assignment", inst, COMMON + [
+        [9, 9, 16], [9, 16, 15], [0, 0, 0],  # point 2 not reached, not reaching back, nothing reached
+        [9, 16], [9, 16, 16, 0], [-1, 16, 16], [9, 16, 2000001], [9, 16, 10 ** 400],
+        [9.0, 16, 16], [True, 16, 16], [NAN, 16, 16], ["9", 16, 16], [[9], 16, 16],
+    ])
+
+
 def test_boolean_factorisation_validity():
     inst = {"matrix": [[1, 1, 0], [1, 1, 1], [0, 0, 1]], "rank": 2}
     value = family("boolean-factorisation").value
@@ -555,8 +566,8 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     # everywhere else an answer is its own solution: agents, facilities, positions and orders are not interchangeable
     assert sorted(n for n in NAMES if family(n).canonical is None) == sorted([
         "bandwidth", "blackbox", "closest-string", "facility-location", "flow-shop", "generalised-assignment",
-        "job-shop", "latin-square-completion", "linear-ordering", "max-sat", "quadratic-assignment", "strip-packing",
-        "weighted-tardiness",
+        "job-shop", "latin-square-completion", "linear-ordering", "max-sat", "quadratic-assignment",
+        "range-assignment", "strip-packing", "weighted-tardiness",
         "circle-packing", "common-supersequence", "congested-routing", "fixed-charge-transport",
         "project-scheduling"])
     # one family hands its programs a function to query, and says what a call's value means
@@ -820,6 +831,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "layered-crossing": "l6-w20-30-d3", "circle-packing": "n55-r25-50", "fixed-charge-transport": "m10-n30-f50-150",
     "boolean-factorisation": "r80-c60-k6-d20-n5", "feedback-vertex-set": "n200-d3",
     "euclidean-matching": "n200-uniform", "congested-routing": "g20-k200-c4-10", "latin-square-completion": "n20-h40",
+    "range-assignment": "n150-uniform",
 }
 
 
@@ -920,6 +932,14 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "a row missing": "answer[:-1]",
         "empty cells as None": "[[None if a < 0 else a for a in row] for row in answer]",
         "symbols as floats": "[[float(a) for a in row] for row in answer]",
+    },
+    "range-assignment": {
+        "every power one less": "[max(0, p - 1) for p in answer]",
+        "ranges for powers": "[int(p ** 0.5) for p in answer]",
+        "a power missing": "answer[:-1]",
+        "a power above the largest squared distance": "answer[:-1] + [2000001]",
+        "powers as floats": "[float(p) for p in answer]",
+        "a power not a number": "answer[:-1] + [float('inf')]",
     },
 }
 
