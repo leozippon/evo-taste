@@ -540,6 +540,22 @@ def test_lattice_folding_validity():
     ])
 
 
+def test_graph_drawing_validity():
+    inst = {"n": 4, "edges": [[0, 2], [1, 3]], "size": 2}
+    value = family("graph-drawing").value
+    assert value(inst, [[0, 0], [0, 2], [2, 0], [2, 2]]) == 0 and value(inst, [[0, 0], [2, 0], [2, 2], [0, 2]]) == 1
+    assert value(inst, [[0, 0], [1, 1], [2, 2], [0, 2]]) == 1  # an edge through an end of the other
+    assert value({"n": 3, "edges": [[0, 1], [0, 2]], "size": 4}, [[0, 0], [2, 0], [4, 0]]) == 1  # along each other
+    assert value({"n": 3, "edges": [[0, 1], [0, 2]], "size": 4}, [[2, 0], [0, 0], [4, 0]]) == 0
+    _invalid("graph-drawing", inst, COMMON + [
+        [[0, 0], [0, 0], [2, 0], [2, 2]],  # two vertices on one point
+        [[0, 0], [0, 2], [2, 0]], [[0, 0], [0, 2], [2, 0], [2, 2], [1, 1]], [[0, 0], [0, 2], [2, 0], [2, 3]],
+        [[0, 0], [0, 2], [2, 0], [-1, 2]], [[0, 0], [0, 2], [2, 0], [2.0, 2]], [[0, 0], [0, 2], [2, 0], [True, 2]],
+        [[0, 0], [0, 2], [2, 0], [NAN, 2]], [[0, 0], [0, 2], [2, 0], [2]], [[0, 0], [0, 2], [2, 0], [2, 2, 2]],
+        [0, 0, 0, 2, 2, 0, 2, 2],
+    ])
+
+
 def test_boolean_factorisation_validity():
     inst = {"matrix": [[1, 1, 0], [1, 1, 1], [0, 0, 1]], "rank": 2}
     value = family("boolean-factorisation").value
@@ -610,7 +626,7 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
         "job-shop", "latin-square-completion", "linear-ordering", "max-sat", "quadratic-assignment",
         "range-assignment", "strip-packing", "weighted-tardiness",
         "circle-packing", "common-supersequence", "communication-tree", "congested-routing",
-        "fixed-charge-transport", "project-scheduling", "sequence-alignment"])
+        "fixed-charge-transport", "graph-drawing", "project-scheduling", "sequence-alignment"])
     # one family hands its programs a function to query, and says what a call's value means
     assert [n for n in NAMES if family(n).called is not None] == ["blackbox"] and family("blackbox").functions == (0,)
     assert family("blackbox").called({"scale": 4.0}, 2.0) == 0.5
@@ -875,7 +891,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "congested-routing": "g20-k200-c4-10", "latin-square-completion": "n25-h42",
     "range-assignment": "n150-uniform", "three-index-assignment": "n60-h1000",
     "communication-tree": "n100-uniform-w100", "sequence-alignment": "k12-l120-c03-i02",
-    "lattice-folding": "n80-h40",
+    "lattice-folding": "n80-h40", "graph-drawing": "n50-m130",
 }
 
 
@@ -1012,6 +1028,14 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "moves in lower case": "answer.lower()",
         "moves as a list": "list(answer)",
         "moves as compass letters": "answer.translate(str.maketrans('UDLR', 'NSWE'))",
+    },
+    "graph-drawing": {
+        "every vertex on one point": "[[0, 0]] * n",
+        "the last vertex on the first one's point": "answer[:-1] + [answer[0]]",
+        "the drawing stretched past the grid": "[[2 * x, 2 * y] for x, y in answer]",
+        "a vertex left out": "answer[:-1]",
+        "points as floats": "[[x + 0.5, y] for x, y in answer]",
+        "points as tuples of a flat list": "[c for p in answer for c in p]",
     },
 }
 
