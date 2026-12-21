@@ -16,7 +16,7 @@ VOCAB = 97
 TINY_PROFILE = {"lora_targets": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj",
                                                  "down_proj"],
                 "packed_rows": True, "adapter_prefix": "model.layers.", "loader": "standard", "thinking_switch": True,
-                "cards": 1, "server_args": [],
+                "server_args": [],
                 "server": {"kv_cache": "20G", "gpu_memory_utilization": 0.65, "max_num_seqs": 512,
                            "max_num_batched_tokens": 8192, "max_loras": 8},
                 "token_budget": 8192, "allocator": None, "check": {"token_mean_abs": 0.04, "seq_abs_per_token": 0.015}}
@@ -33,6 +33,14 @@ def session_roots(tmp_path_factory):
         mp.setenv(variable, str(root / name))
     yield
     mp.undo()
+
+
+@pytest.fixture(autouse=True)
+def no_grace(monkeypatch):
+    """A process that takes a member does not wait before it restores it: in a test no earlier process is writing."""
+    from evotaste import member
+
+    monkeypatch.setattr(member, "GRACE_S", 0)
 
 
 @pytest.fixture(autouse=True)

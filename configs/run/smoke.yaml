@@ -1,5 +1,6 @@
 # Smoke run: the whole path on one card in about an hour (docs/dev/ENGINE_NOTES.md, "End-to-end check"). Two members
-# of the 4B for four steps, probes at steps 0, 2 and 4, the second member at half the learning rate, and a baseline
+# of the 4B for four steps, probes at steps 0, 2 and 4 and adapters kept at 2 and 4, the second member at half the
+# learning rate, and a baseline
 # that makes twice the attempts at every problem and is never ranked. Schema: evotaste/config.py; every key not written
 # here has the default given there.
 name: smoke
@@ -12,6 +13,7 @@ training:
   rollouts: 4
   max_tokens: 4096
   lr: 5.0e-5
+  keep: [2, 4]          # the adapters kept for evaluation
   length: {free: 2048, slope: 0.25}
 probes: {every: 2, max_tokens: 4096}
 members:

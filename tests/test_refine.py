@@ -73,7 +73,7 @@ def no_server(mp, served: list, sampler=None) -> None:
 
 def test_a_blind_family_is_refused_before_anything_is_built_or_served(tmp_path, monkeypatch):
     data = {"name": "blind", "training": {"steps": 1, "problems": 1, "rollouts": 2, "max_tokens": 12, "lr": 1e-3,
-                                          "length": {"free": 6, "slope": 0.25}},
+                                          "keep": [1], "length": {"free": 6, "slope": 0.25}},
             "probes": {"every": 1, "max_tokens": 12}, "members": [{"id": "a", "seed": 1}]}
     run_dir = engine_fakes.write_run(tmp_path, data, [engine_fakes.stub_problem("tsp/x", "tsp")], [])
     no_server(monkeypatch, [])

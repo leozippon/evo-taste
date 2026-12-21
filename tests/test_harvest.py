@@ -114,13 +114,13 @@ def test_rank_refuses_an_unfinished_population_a_missing_label_and_a_changed_ada
     state.write_text(done.replace('"status": "done"', '"status": "active"'))
     with pytest.raises(SystemExit, match="c have neither completed their course nor failed"):
         harvest.rank(run_dir, "final", "early", None)
-    harvest.rank(run_dir, "final", "early", 4)  # before the horizon: at a probe step every member has reached
+    harvest.rank(run_dir, "final", "early", 4)  # before the horizon: at a kept step every member has reached
     with pytest.raises(SystemExit, match="--step 3: .* no kept adapter at that step"):
         harvest.rank(run_dir, "final", "early", 3)
     state.write_text(done)
     with pytest.raises(SystemExit, match="a@2 is not in the evaluation final"):
         harvest.rank(run_dir, "final", "early", 2)
-    weights = run_dir / "members" / "a" / "checkpoints" / "step_000004" / "adapter_model.safetensors"
+    weights = run_dir / "members" / "a" / "adapters" / "step_000004" / "adapter_model.safetensors"
     weights.write_bytes(weights.read_bytes() + b"\0")
     with pytest.raises(SystemExit, match="a@4: the adapter evaluated under final is not the one"):
         harvest.rank(run_dir, "final", "early", None)
@@ -172,7 +172,7 @@ def test_the_blind_evaluation_refuses_without_a_committed_unmodified_manifest_of
         refused(run_dir, "not of r at")
     path.write_text(committed)
     git("commit", "-qam", "restored")
-    weights = run_dir / "members" / "b" / "checkpoints" / "step_000004" / "adapter_model.safetensors"
+    weights = run_dir / "members" / "b" / "adapters" / "step_000004" / "adapter_model.safetensors"
     original = weights.read_bytes()
     weights.write_bytes(original + b"\0")
     refused(run_dir, "the adapter b@4 on disk is not the one the manifest names")

@@ -7,8 +7,8 @@ Internal notes on the training engine as it now is: how a run is prepared, train
 | Module | Role |
 |---|---|
 | `evotaste/config.py` | the run config schema and the model profiles |
-| `evotaste/worker.py` | the commands `prepare`, `run` and `adopt`; a worker's loop over its members |
-| `evotaste/member.py` | a member's life: start, step, consistency check, probe, checkpoint, resume; the attempt record and its summary |
+| `evotaste/worker.py` | the commands `prepare`, `stream`, `run`, `files`, `describe` and `adopt`; a member's loop |
+| `evotaste/member.py` | a member's life: start, step, consistency check, probe, commit, resume; its files by class; the attempt record and its summary |
 | `evotaste/trainer.py`, `evotaste/fp8.py` | the policy: scoring and the update on a frozen base model, in bf16 or 8-bit storage |
 | `evotaste/sampler.py` | the vLLM server, seeded generation, adapter versions |
 | `evotaste/evaluate.py` | evaluation of adapters on the fixed problems |
@@ -21,13 +21,14 @@ Internal notes on the training engine as it now is: how a run is prepared, train
 
 ## Commands
 
-All commands run from the repository root after `source scripts/env.sh`, with the GPUs pinned by `CUDA_VISIBLE_DEVICES`. A command that generates text starts its own vLLM server (1 to 4 minutes with warm compile caches) and stops it on exit; the server also dies if its parent is killed.
+All commands run from the repository root after `source scripts/env.sh`, with the GPU pinned by `CUDA_VISIBLE_DEVICES`. A command that generates text starts its own vLLM server (1 to 4 minutes with warm compile caches) and stops it on exit; the server also dies if its parent is killed.
 
 | Step | Command | Cards |
 |---|---|---|
 | Prepare a run | `python -m evotaste.worker prepare <name> [--stream-steps N] [--builders N] [server overrides]` | one, after the problems are built on CPU |
 | Build the training stream further | `python -m evotaste.worker stream <name> [--steps N] [--builders N]` | none |
-| Run or resume a worker | `python -m evotaste.worker run <name> --members m00,m01 [--checkpoint-every N] [--sequential] [server overrides]` | as the profile's `cards` |
+| Run or resume a member | `python -m evotaste.worker run <name> --member <id> [server overrides]` | one |
+| List a member's committed files by class | `python -m evotaste.worker files <name> --member <id>` | none |
 | Record a move to later code | `python -m evotaste.worker adopt <name> --reason "..."` | none |
 | Describe a run for job tooling | `python -m evotaste.worker describe <name>` | none |
 | Evaluate | `python -m evotaste.evaluate run <name> --adapters base,m00@300,population@300 --samples 8 [--shard i/n] [--tag T] [--chunk 32] [server overrides]` | one per shard |
@@ -37,6 +38,8 @@ All commands run from the repository root after `source scripts/env.sh`, with th
 | Read method on the harvest's and the blind evaluation's attempts | `python -m evotaste.harvest method <name>` | none |
 | The comparisons on the blind families | `python -m evotaste.harvest report <name> [--boot 2000] [--reference <other>]` | none |
 
+One process advances one member. After each committed step `run` prints exactly one line on standard output, `member <id> committed step <T> of <N>`, flushed; nothing else prints that form. It exits normally when the member is done or has failed by the run's rules (after the probe of the last step, or at the failure), and with an error for anything else; starting it again resumes the member. `files` prints the member's committed files by class as JSON (On-disk layout).
+
 `describe` prints one line of JSON and nothing else: the run's name, its model's name (also its directory in the model store), the horizon `steps`, and every member with its committed step and its status, `done` (its course is complete), `ended` (it failed) or `to run`. It reads the frozen config once the run is prepared and the source config `configs/run/<name>.yaml` before, so the job that prepares a run can learn which model to fetch.
 
 Server overrides are `--kv-cache SIZE`, `--max-loras N` and `--gpu-memory-utilization F`: they replace the run's server settings for one process and change memory footprint and speed, never results. Resuming is the same `run` command again. The method comparison's commands are in `docs/dev/OPEN_TASKS_NOTES.md`.
@@ -45,7 +48,7 @@ Server overrides are `--kv-cache SIZE`, `--max-loras N` and `--gpu-memory-utiliz
 
 The scripts that kept a run's lockstep workers alive, restarted them at checkpoints, ran an evaluation as shards and chained the harvest after the last step (`scripts/supervise_run.sh`, `roll_run.sh`, `run_eval.sh`, `finish_run.sh` and their helper `run_state.sh`) took run directories and drove the multi-member worker. They are at the tag `single-attempt-engine-2026-12-21`.
 
-Every command writes whatever ends it to its own log before it exits: the traceback of an exception (`terminated by an exception`, or `exiting: <message>` for a refusal), or `received SIGTERM` and `stopped by …` for a deliberate stop. Keep stderr (the scripts append it to `stderr-gpu<g>.log`), since a failure before logging starts can only appear there.
+Every command writes whatever ends it to its own log before it exits: the traceback of an exception (`terminated by an exception`, or `exiting: <message>` for a refusal), or `received SIGTERM` and `stopped by …` for a deliberate stop. Keep stderr, since a failure before logging starts can only appear there.
 
 ## Run configuration
 
@@ -58,9 +61,10 @@ A run config is YAML; unknown keys, missing required keys and wrongly typed valu
 | `seed` | required | the training stream |
 | `fixed_seed` | required | the fixed problems of probes and evaluation; runs with one fixed seed share them |
 | `training.steps`, `.problems`, `.lr` | required | updates, problems per step (the same for every member), learning rate |
+| `training.keep` | required | the steps after which the adapter is kept for evaluation, increasing, from 1 to `steps` |
 | `training.rollouts`, `.max_tokens` | 4, 4096 | attempts per problem (at least 2); sampling is always at temperature 1, top-p 1 |
 | `training.length.free`, `.slope` | 2048, 0.25 | the length deduction of the return (below) |
-| `probes.every`, `.max_tokens` | required, 4096 | probe and keep the adapter every E steps and after the last step; the token limit is also evaluation's |
+| `probes.every`, `.max_tokens` | required, 4096 | probe every E steps and after the last step; the token limit is also evaluation's |
 | `probes.settings` | all | how many of each family's fixed settings a probe uses; evaluation always uses all |
 | `members` | required | list of `{id, seed, role?, overrides?}` |
 | `server.*` | the profile's | `kv_cache`, `gpu_memory_utilization`, `max_num_seqs`, `max_num_batched_tokens`, `max_loras` |
@@ -73,11 +77,11 @@ A member id uses letters, digits, `_` and `-`, and is not `base` or `population`
 
 A run cannot be extended or changed after it is prepared: the population is the set of members started. The long-horizon run of the protocol was `configs/run/long-1.yaml`, kept at the tag `single-attempt-engine-2026-12-21`.
 
-**Building the stream in blocks.** The problems of a long run take hours of CPU, so `prepare --stream-steps N` can build the fixed set and only the first N steps before the base probe, and `worker stream runs/<name>` builds the rest (or up to `--steps N`), also while workers train: a step's file appears whole or not at all. A worker that reaches a step without a file stops with an error that says how far the stream is built; it neither waits nor skips. Every worker logs that figure when it starts. `--builders N` sets how many processes build at a time (default 8; `docs/dev/INFRA_NOTES.md` on what the machine gives).
+**Building the stream in blocks.** The problems of a long run take hours of CPU, so `prepare --stream-steps N` can build the fixed set and only the first N steps before the base probe, and `worker stream <name>` builds the rest (or up to `--steps N`), also while workers train: a step's file appears whole or not at all. A member that reaches a step without a file stops with an error that says how far the stream is built; it neither waits nor skips. Every member's process logs that figure when it starts. `--builders N` sets how many processes build at a time (default 8; `docs/dev/INFRA_NOTES.md` on what the machine gives).
 
 ## Model profiles
 
-The engine supports two models on purpose. The long-horizon run trains the 4B on one card. The 27B in 8-bit storage on two cards, with the overlapped worker, is not used for training by this experiment, in which the 27B is only the judge of the method comparison; it is kept as the engine's second supported model, for a larger-model run of the same protocol, and is not leftover code. Its training path was last verified on cards in pilot G and the acceptance run of 28 and 29 November 2026. Since then it is held by the CPU tests alone (the 8-bit loader, the overlapped worker's equivalence to the sequential one file by file, placement, the failure rule on a two-card worker), so a larger-model run begins with the end-to-end check on two cards. Nothing in it is there for any other purpose: the profile keys `loader`, `cards`, `allocator`, `adapter_prefix` and `packed_rows`, `evotaste/fp8.py`, `worker.step_overlapped` and `--sequential`, its fallback, exist for that model.
+The engine supports two models on purpose. The long-horizon run trained the 4B on one card. The 27B in 8-bit storage is the model of the next run on 80 GB cards; on this machine it is the judge of the method comparison. Every member runs on one card of its own. The 27B's server and trainer do not fit on one card together, so it trains only with the two taking turns on the card. Nothing in the engine is there for the 27B alone but the profile keys `loader`, `allocator`, `adapter_prefix` and `packed_rows` and `evotaste/fp8.py`.
 
 Everything that depends on the base model is one entry of `configs/models.yaml`, selected by the run's `model`; the engine refuses a model without one. The model's name is also the name of its directory in the model store (`EVOTASTE_MODELS`, below) and the name the server gives the base model. Nothing is fetched from a hub: a directory without a model stops the command, and `scripts/env.sh` puts the Hugging Face libraries offline.
 
@@ -88,12 +92,11 @@ Everything that depends on the base model is one entry of `configs/models.yaml`,
 | `adapter_prefix` | the server's name of the decoder layers in adapter keys |
 | `loader` | the trainer's frozen weights: `standard` (bf16) or `fp8` (8-bit storage) |
 | `thinking_switch` | whether the chat template honours `enable_thinking=False` (else it is a model without thinking) |
-| `cards` | 1: sampler and trainer share a card; 2: the server on the first visible card, the trainer on the second |
 | `server_args`, `server` | `vllm serve` flags beyond the engine's own, and the default server settings |
 | `token_budget`, `allocator` | the trainer's default token budget, and its CUDA allocator settings or null |
 | `check` | the limits of the consistency check: `token_mean_abs`, `seq_abs_per_token`, and the parts added per nat of the member's deviation, `token_mean_abs_per_deviation`, `seq_abs_per_token_per_deviation` (default 0) |
 
-There are two profiles. `Qwen/Qwen3-4B-Instruct-2507` is a standard bf16 model on one card whose template has no thinking at all; it is the model of the long-horizon run. `Qwen3.8-27B-FP8` is the official FP8 checkpoint, a hybrid of 48 Gated DeltaNet and 16 full-attention layers: its adapter also wraps the five DeltaNet projections (twelve names, 234M parameters at rank 32), its rows cannot be packed, its trainer keeps the weights in 8-bit storage on a second card with a token budget of 4,096 and expandable allocator segments, and its server runs with `--language-model-only --no-enable-prefix-caching --mamba-ssm-cache-dtype bfloat16`. It is also the judge of the method comparison.
+There are two profiles. `Qwen3-4B-Instruct-2507` is a standard bf16 model whose template has no thinking at all; it is the model of the long-horizon run. `Qwen3.8-27B-FP8` is the official FP8 checkpoint, a hybrid of 48 Gated DeltaNet and 16 full-attention layers: its adapter also wraps the five DeltaNet projections (twelve names, 234M parameters at rank 32), its rows cannot be packed, its trainer keeps the weights in 8-bit storage with a token budget of 4,096 and expandable allocator segments, and its server runs with `--language-model-only --no-enable-prefix-caching --mamba-ssm-cache-dtype bfloat16`. It is also the judge of the method comparison.
 
 **Prompts.** A prompt is one system sentence and the problem, through the model's chat template with thinking disabled (`prompts.prompt_ids`). `Run` refuses a template that does not do what `thinking_switch` says: with a switch, the prompt must end with the empty think block that `enable_thinking=False` writes; without one, it must hold no think tag.
 
@@ -101,11 +104,9 @@ There are two profiles. `Qwen/Qwen3-4B-Instruct-2507` is a standard bf16 model o
 
 **FP8 storage.** With `loader: fp8` (`evotaste/fp8.py`) the trainer builds transformers' causal LM on the meta device and replaces every Linear whose weight the checkpoint stores in block-128 e4m3 by an `FP8Linear`, which keeps the e4m3 weight and its bf16 block scales on the card and expands them to bf16 at every use, in the forward pass and again in the backward pass (the weights are frozen, so only the input gradient is formed). Both factors and their product are exact in bf16, so the expanded weight is the checkpoint's weight rounded once. Loading refuses a checkpoint that is not block-128 e4m3, a checkpoint tensor without a place in the model, a shape or dtype mismatch, a quantised weight without a Linear to hold it, and any model parameter or buffer left unset.
 
-**Two cards.** With `cards: 2` the worker needs exactly two visible GPUs: vLLM is started on the first, and the trainer uses the second; with any other number of visible GPUs it refuses, and so does a one-card profile with other than one. `prepare` and `evaluate` need only one card. A two-card worker overlaps its members' steps: one member's rollouts are generated and scored on the server's card while another member is checked, updated and published on the trainer's card, and the members take turns. A member's step is prepared, with requests against its latest published adapter and its own seeds, only after its previous update is done, so every member's records, probes and adapters are those the sequential worker writes (a test compares them file by file). When a member is due for a probe or has finished, the steps in flight are completed and the worker probes. `worker run --sequential` generates all members' rollouts together and then updates them in turn, as a one-card worker always does.
-
 ## A member's life
 
-**Start.** A member's LoRA tensors are drawn from its seed with B = 0, so it starts as the base model. It is probed at step 0, which writes its first checkpoint.
+**Start.** A member's LoRA tensors are drawn from its seed with B = 0, so it starts as the base model. It is probed at step 0. It has no checkpoint before its first update, since its weights at step 0 follow from its seed.
 
 **A step.** The member's batch is its step of the run's training stream (`docs/dev/OPEN_TASKS_NOTES.md`): the same problems for every member. It attempts each `rollouts` times (its own number, if it has one) through its current adapter; attempt k of problem j at step t is sampled with seed `stable_seed("rollout", member seed, t, j) + k`. Every attempt is scored in the sandbox, and its reward is its program's mean score over the hidden instances, 0 for every failure.
 
@@ -135,24 +136,30 @@ Each limit has an absolute part and a part per nat of the member's |deviation| d
 
 The 4B's rows were measured on open-task attempts on 5 December: on nine kept adapters of members pushed away from the base model by learning rates of 5e-5 to 5e-3, at deviations of 0.002 to 1.34 nats per token, each with its adapter served and with the base model served in its place (where d is the deviation on what the base model sampled, 0.05 to 3.9), and on every update of the check runs. On the 4B the right adapter's gap does not grow with the deviation: a member 1.34 nats per token away gaps by 0.017 and 0.0018, and one destroyed by a single update, whose answers are noise that runs to the token limit, by 0.017 and 0.0017. It depends on the text instead. Long answers have the larger gap per token and short answers the larger summed gap, whose floor is that the sampler's own samples score 0.001 to 0.002 per token higher under the sampler than under the trainer. The summed limit is the one that finds a wrong adapter, from a deviation of about 0.005; the per-token limit finds a gross mismatch, such as another prompt or an adapter that is not applied (0.08 for a random adapter left out on one side, `docs/dev/INFRA_NOTES.md`). Below a deviation of 0.005 neither can tell an adapter from the base model or from its previous version (in November, on single-answer problems, the base model in place of a member 0.0023, 0.0050 and 0.0095 away gapped by 0.0030, 0.0061 and 0.011 summed); stale versions are excluded by the version naming. The 27B's rows are from November, on single-answer problems: with 8-bit weights the right adapter's own gap grows with its deviation, which is why its limits were the first to get a part per deviation. Its absolute parts have not been measured again on open-task attempts.
 
-**Probes and kept adapters.** Every `probes.every` steps and after its last step a member answers the run's probe problems once (seed `stable_seed("probe", member seed, step, problem index)`). The probe problems are the fixed problems, or with `probes.settings` that many of each family's fixed settings: a choice drawn from the fixed seed when the run is prepared and written to `problems/probe.json`, the same for the base model's probe, every member and every probe step, so that the failure rule compares like with like. Evaluation always runs on the whole fixed set. The answers are scored and summarised, and the checkpoint of that step keeps its adapter, weights only, for evaluation. A member's kept adapters are those of its committed probe steps and nothing else. A probe's summary gives the mean score and the share of valid programs, overall, by role and by family, the share cut off at the token limit and the mean length. One sample per problem leaves a sampling error of about 0.03 on a mean over the long run's 72 probe problems (seventeen probes of the base model under different seeds ranged from 0.28 to 0.37 on the training families of all 144); comparisons that need less take `evaluate run` with several samples.
+**Probes and kept adapters.** Every `probes.every` steps and after its last step a member answers the run's probe problems once (seed `stable_seed("probe", member seed, step, problem index)`). The probe problems are the fixed problems, or with `probes.settings` that many of each family's fixed settings: a choice drawn from the fixed seed when the run is prepared and written to `problems/probe.json`, the same for the base model's probe, every member and every probe step, so that the failure rule compares like with like. Evaluation always runs on the whole fixed set. The answers are scored and summarised. The adapters kept for evaluation are those after the updates `training.keep` names, in bf16 under `adapters/step_S/`, written before the step is committed. The server serves an adapter in bf16 whatever its file holds (vLLM casts adapter weights to the model's dtype when it loads them), so a kept adapter serves exactly as the fp32 checkpoint of its step would. No adapter is kept at step 0, which is the base model. A probe's summary gives the mean score and the share of valid programs, overall, by role and by family, the share cut off at the token limit and the mean length. One sample per problem leaves a sampling error of about 0.03 on a mean over the long run's 72 probe problems (seventeen probes of the base model under different seeds ranged from 0.28 to 0.37 on the training families of all 144); comparisons that need less take `evaluate run` with several samples.
 
 **Failure.** Members are never corrected, culled, rescued or replaced. A member's course ends when it has made its steps (`done`) or when it has failed (`failed`), which happens in two ways:
 
 - Its probe score on the training families is below half the base model's (the base probe of `prepare`) at two consecutive probes. The rule is applied when a probe is recorded, so the member fails at the second of the two probe steps, with that step's adapter kept.
 - A step cannot be made twice in a row. A step's faults are a consistency failure and an update that is not finite (a loss or a gradient norm that is NaN or infinite, `trainer.NonFiniteError`); either leaves the member exactly as it was before the step. At the first fault the member's adapter is published afresh, which rules out a serving fault, and the step is made again on newly generated attempts with the same seeds; a step that then succeeds leaves no trace but a warning in the log. A second fault in a row is the member's own, and it has failed at that step.
 
-A failed member stops for good: `state.json` records `status: failed` and `failure: {step, reason}`, the worker goes on with its other members, and neither a restarted worker nor the supervisor starts it again. It stays in the population with its last kept adapter, which is what `population@S` and the harvest take. Anything else that ends a step (an error inside vLLM, a sandbox run that stays undecided, memory taken by a co-tenant) is the machine's and not the member's: the worker ends, and the supervisor starts it again from its checkpoints.
+A failed member stops for good: `state.json` records `status: failed` and `failure: {step, reason}`, its process ends normally, and a process started on it again does nothing. It stays in the population with its last kept adapter, which is what `population@S` and the harvest take. Anything else that ends a step (an error inside vLLM, a sandbox run that stays undecided, running out of memory) is not the member's: its process ends with an error, and starting it again resumes it from its committed step.
 
 ## Resilience
 
-Killing a worker at any point and starting the same command again resumes every member from its last checkpoint: a test kills a worker at every generation of a run and compares what the resumed run leaves, file by file, with an uninterrupted one. Checkpoints are written at every probe and as light checkpoints without a probe every `--checkpoint-every N` steps; N is 1 unless given, so a death costs the step in flight (a larger N saves the 0.8 GB written per member and step, and risks N steps). `state.json` is rewritten only after a checkpoint is complete and is the resume point: on restart, history lines and rollout files of later steps, probe files after it and unfinished checkpoint directories are deleted. Resume restores the fp32 adapter and the optimizer state exactly and stops if a checkpoint after updates lacks its `optimizer.pt`, rather than silently restarting AdamW. A member without a checkpoint starts from scratch. Several workers can share a run directory with disjoint `--members` lists; an exclusive lock per member (`runs/<name>/locks/<id>.lock`) makes a second worker on the same member exit at once.
+Every step is committed, in this order: the step's records and its history line; the checkpoint of the new step (fp32 adapter and optimizer state), written under a name of the process's own, flushed to disk and renamed; the adapter kept for evaluation if `training.keep` names the step, the same way; then `state.json` with the step and the checkpoint's hashes, which is the only commit point; then the older checkpoint is removed. A probe of the committed weights writes its records, then `state.json` with its summary. A checkpoint that cannot be written, as on a full disk, leaves nothing behind and stops the member with an error that says how much space is free.
 
-A CUDA out-of-memory error in the trainer (a co-tenant took memory on the card) is retried from clean state every 100 s, up to 10 attempts. A retry computes exactly the update an uninterrupted run would have: the member's weights and a private copy of its optimizer state are copied into the trainer and back only when an update has completed. An error inside vLLM, a sandbox run that stays undecided and a step of the stream that is not built end the worker at once, and the supervisor starts it again from its checkpoint, three times in a row without progress at most (Launching); a step's own faults are handled inside the worker (Failure, above). After a step that was made again, or a restart from checkpoints of different steps, a one-card worker first brings the members that are behind level with the others, so that its members step and are probed together. A worker limits its torch CPU threads to 4.
+A process that starts on a member takes it by writing a token of its own into `writer`, and checks before every write that the token is still its own. If another process has taken the member since, it stops at once with an error and writes nothing more, so of two processes on one member exactly one goes on (a test takes a member from a process in the middle of its step). The newcomer waits a grace period of 30 s after taking the member before it touches the member's files, so that a process that held it, and checked its token just before a write, has made that write. A process that stalls for longer than that between its check and its write is not covered. No lock is used, since the platform's storage may not honour one.
+
+Then the process restores the member: everything left by a step in flight is discarded and logged (records of the committed step or later, a probe that the state does not hold, every checkpoint but the committed one, adapters kept after the committed step, history lines of the step in flight, files in the making). It refuses an unreadable `state.json`, a state of another seed or course (`course`: the member's training settings and adapter shape as the config gives them), a committed step without its history line, and a checkpoint that is missing or whose adapter or optimizer state does not have the hashes the state names. Tests kill a member's process at every generation, before every write and in the middle of a write, and compare what the resumed member leaves, file by file, with an uninterrupted one.
+
+What is exact on resume is the state, the seeds, the problems and every committed file. A step done again is a fresh draw under the same seeds: vLLM reproduces draws only approximately, and a program near the time limit can be late in one run and not the next. Nothing of an unfinished step is kept, whatever it contained.
+
+Running out of GPU memory stops the member with an error and a report of what holds the card; nothing retries. An error inside vLLM, a sandbox run that stays undecided and a step of the stream that is not built end the process too; a step's own faults are handled inside it (Failure, above). A member's process limits its torch CPU threads to 4.
 
 ## Evaluation
 
-`evaluate run` evaluates adapters named as `base`, a member (its last kept adapter), `<member>@<step>` (the adapter kept at a probe step) or `population@S` (every member's and baseline's last kept adapter at or before step S, so that a member that failed earlier takes part with what it has; a member without any kept adapter stops the command), each on every fixed problem `--samples` times. An attempt's seed is `stable_seed("eval", adapter content hash or "base", problem id)`, the same in every shard and under any label of the same adapter. The base model is the adapter-free member: its evaluation is the reference of every comparison.
+`evaluate run` evaluates adapters named as `base`, a member (its last kept adapter), `<member>@<step>` (the adapter kept at a step `training.keep` names) or `population@S` (every member's and baseline's last kept adapter at or before step S, so that a member that failed earlier takes part with what it has; a member without any kept adapter stops the command), each on every fixed problem `--samples` times. An attempt's seed is `stable_seed("eval", adapter content hash or "base", problem id)`, the same in every shard and under any label of the same adapter. The base model is the adapter-free member: its evaluation is the reference of every comparison.
 
 An evaluation is a stage (`evotaste/stages.py`) under `runs/<name>/eval/<tag>/` (default tag `x<samples>`): its jobs are the (adapter, problem) pairs in order, in chunks of `--chunk` pairs (default 32). Two chunks are in flight, the next one generating while one is scored, and a chunk is written atomically once all its records are scored. A killed evaluation therefore loses at most the chunks in flight, the same command resumes it, and `--shard i/n` takes the chunks whose index is i mod n. The manifest holds the SHA-256 of the problems, the scoring version, every adapter's content hash, the sample count and the token limit: a tag is one such grid, and anything else under the same tag is refused. The process that finds every chunk present writes `summary.json`. The tag `blind` is the blind evaluation's and is refused here.
 
@@ -160,7 +167,7 @@ An evaluation is a stage (`evotaste/stages.py`) under `runs/<name>/eval/<tag>/` 
 
 The harvest follows `docs/design/protocol.md` ("Harvest rule", "Blind protocol") in four commands of `evotaste.harvest`, each a step somebody decides to take.
 
-**Rank.** When every member has completed its course or failed, its last kept adapter and the base model are evaluated on the fixed problems (`evaluate run --adapters base,population@<steps> --samples 8 --tag T`), and so are the adapters kept at the first probe step after the start (`--adapters population@<probes.every> --tag E`). `harvest rank --tag T --early-tag E` ranks the members by their mean score over the problems of the selection families in T (ties by id) and lists the baselines after them without a rank; the same rule on E gives the early harvest. It writes `docs/harvest/<name>.yaml`:
+**Rank.** When every member has completed its course or failed, its last kept adapter and the base model are evaluated on the fixed problems (`evaluate run --adapters base,population@<steps> --samples 8 --tag T`), and so are the adapters kept at the first kept step (`--adapters population@<keep[0]> --tag E`). `harvest rank --tag T --early-tag E` ranks the members by their mean score over the problems of the selection families in T (ties by id) and lists the baselines after them without a rank; the same rule on E gives the early harvest. It writes `docs/harvest/<name>.yaml`:
 
 ```
 run, revision, scoring, problems_sha256
@@ -169,7 +176,7 @@ harvest: {tag, step, samples, harvested, top3, members}
 early:   {tag, step, samples, harvested, top3, members}     null for a run of baselines only
 ```
 
-with one line per member under `members`: `member`, `role`, `lr`, `rollouts`, `status`, `step` (of its adapter), `adapter_sha256`, `training` and `selection` (mean scores by role, six decimals) and `rank` (null for a baseline). The file holds no time, so the same evaluations at the same revision give the same file. `rank` refuses a run with a member that is neither done nor failed, an evaluation that lacks an adapter or the base model, and an adapter on disk that is not the one evaluated. If a run cannot be completed, `--step S` harvests at a probe step that every member that has not failed has reached.
+with one line per member under `members`: `member`, `role`, `lr`, `rollouts`, `status`, `step` (of its adapter), `adapter_sha256`, `training` and `selection` (mean scores by role, six decimals) and `rank` (null for a baseline). The file holds no time, so the same evaluations at the same revision give the same file. `rank` refuses a run with a member that is neither done nor failed, an evaluation that lacks an adapter or the base model, and an adapter on disk that is not the one evaluated. If a run cannot be completed, `--step S` harvests at a kept step that every member that has not failed has reached.
 
 A run of baselines only, such as the replications of a baseline, has nothing to rank and needs only the evaluation T: `harvest rank --tag T` writes the same manifest with `harvested: null`, `top3: []`, the baselines under `members` without a rank, and `early: null`. `rank` refuses `--early-tag` for such a run, and refuses a run with members without it.
 
@@ -194,9 +201,9 @@ Comparisons 1 to 3 and 5 are repeated within each learning-rate stratum, with th
 
 ## What a run records about its code, and what refuses to mix
 
-- **The revision** of the code is recorded wherever something is made: in `prepared.json`, in every worker's and evaluation's log, in every adoption. With uncommitted changes it ends in `-dirty` and the diff is kept as `logs/<name>/uncommitted-<hash>.patch`. It is for reconstruction and is never compared.
+- **The revision** of the code is recorded wherever something is made: in `prepared.json`, in every member's and evaluation's log, in every adoption. In a git checkout it is HEAD, and with uncommitted changes it ends in `-dirty` and the diff is kept as `logs/<name>/uncommitted-<hash>.patch`. A deployed tree without git names its revision in the file `REVISION` at its root, which the deploy writes; with neither, commands that record the revision refuse to run. It is for reconstruction and is never compared.
 - **The scoring version** (`open_tasks.harness.SCORING`, an integer) says what a score means. It is bumped by hand with every change that can alter the score of a program or the problems built from a seed: the harness, the sandbox, the score map and validity helpers, a family's generator, scorer, reference value, or trivial and strong programs, which anchor its scores. A run records it when it is prepared and an evaluation in its manifest. `worker`, `evaluate` and `harvest` refuse a run whose version is not the code's, nothing reads an evaluation of another version, and the blind evaluation refuses a harvest manifest of another. The run report reads a run's probes as they are: after an adoption, the earlier probes were scored under the earlier version, and `prepared.json` says when the run moved.
-- **Adoption.** `worker adopt runs/<name> --reason "..."` is the one way a prepared run moves: it takes over the current scoring version and, from the model's current profile, the consistency limits and the settings of memory and speed (`check`, `server`, `token_budget`, `allocator`; any other difference of profile is refused), and appends what changed, with old and new values, the time, the revision and the reason, to `prepared.json` (`adopted`). The run's problems on disk stay as they were built. Workers keep what they started with until they are restarted (the supervisor's `upgrade-after` restarts them at a checkpoint). The record is written before the profile; an adoption killed between the two is completed by the same command without a second entry.
+- **Adoption.** `worker adopt <name> --reason "..."` is the one way a prepared run moves: it takes over the current scoring version and, from the model's current profile, the consistency limits and the settings of memory and speed (`check`, `server`, `token_budget`, `allocator`; any other difference of profile is refused), and appends what changed, with old and new values, the time, the revision and the reason, to `prepared.json` (`adopted`). The run's problems on disk stay as they were built. A member's process keeps what it started with until it is started again. The record is written before the profile; an adoption killed between the two is completed by the same command without a second entry.
 - **Stages** (an evaluation, the comparison's pairs, phase readings and judge verdicts) hold a manifest of their settings and of the content hashes of what they read. A stage is continued, and read, only under the very same settings.
 
 No file pins a hash of source code: a change that does not alter scores needs no ceremony, and one that does is one bumped integer and, for a run in flight, one recorded command.
@@ -222,13 +229,13 @@ runs/<name>/
   problems/stream/step_TTTTTT.jsonl.gz the problems of step T
   base/probe.jsonl.gz, probe_summary.json   the base model's probe (the summary is written last: the run is prepared)
   members/<id>/
-    state.json, history.jsonl
-    rollouts/step_TTTTTT.jsonl.gz      the attempts of step T (0-based)
-    probes/step_SSSSSS.jsonl.gz        the probe after S updates
-    checkpoints/step_SSSSSS/           adapter_config.json, adapter_model.safetensors (fp32), optimizer.pt
+    state.json, writer, history.jsonl  resume: the commit point, the token of the process that holds the member, one line a step
+    checkpoints/step_SSSSSS/           resume: the one checkpoint, of the committed step S (fp32 adapter, optimizer.pt)
+    rollouts/step_TTTTTT.jsonl.gz      records: the attempts of step T (0-based)
+    probes/step_SSSSSS.jsonl.gz        records: the probe after S updates
+    adapters/step_SSSSSS/              adapters: kept for evaluation after S updates (bf16)
   eval/<tag>/                          manifest.json, chunk-CCCCC.jsonl.gz, timing.jsonl, summary.json
   eval/blind/                          the blind evaluation: the same, and problems.jsonl.gz (the blind problems)
-  locks/<id>.lock
 logs/<name>/                           one log per command, vllm-*.log, stderr-gpu<g>.log, uncommitted-<hash>.patch
 results/<name>/                        reports and the comparison's stages (docs/dev/OPEN_TASKS_NOTES.md); harvest/
                                        with report.txt, figures.json and phases/<tag>/<label>/ (harvest method)
@@ -236,7 +243,13 @@ docs/harvest/<name>.yaml               the harvest manifest (committed)
 docs/blind-ledger.md                   one row per invocation of the blind evaluation (committed)
 ```
 
-The checkpoints of probe steps keep their adapter, a PEFT directory vLLM can load (264 MB for the 4B at rank 32); a light checkpoint is deleted once a newer checkpoint is committed. Only the newest checkpoint keeps `optimizer.pt`. A member that failed at a step it could not make also keeps the checkpoint of that step, the state it stopped in; it is not one of its kept adapters. Until a stopped run is resumed, records past its `state.json` step remain on disk, so anything that reads a live run must filter by it (the run report reads the probes listed in `state.json`). Nothing under `runs/`, `logs/` or `results/` is in git. Gzipped record files carry no timestamp: the same records give the same bytes.
+A member's files are of three classes, which `worker files <name> --member <id>` (`member.member_files`) lists for its committed steps, as paths relative to the run's directory:
+
+- resume: `state.json`, `writer`, `history.jsonl` and the one checkpoint. They resume the member and are never removed. A member keeps exactly one checkpoint, of its committed step, in exact precision (for the 4B at rank 32 an adapter of 264 MB and an optimizer state of twice that; for the 27B 0.93 and 1.87 GB).
+- records: the steps' and the probes' records. No process of the member reads them again once they are committed, so they may be copied away and removed while the member runs.
+- adapters: those kept for evaluation, in bf16, which evaluation and the harvest read where they are.
+
+Until a stopped member is resumed, records past its `state.json` step may remain on disk, so anything that reads a live run must filter by it (the run report reads the probes listed in `state.json`, and `worker files` lists only what is committed). Nothing under `runs/`, `logs/` or `results/` is in git. Gzipped record files carry no timestamp: the same records give the same bytes.
 
 ## Record schemas
 
@@ -248,9 +261,9 @@ An *attempt record* has the problem's `problem` (its id), `family` and `role`; t
 | `probes/step_S.jsonl.gz`, `base/probe.jsonl.gz` | probe answer | `step` (null for the base model) |
 | `eval/<tag>/chunk-*.jsonl.gz` | sample | `adapter` (the label), `adapter_sha256` (null for the base model), `sample` |
 
-`history.jsonl`, one line per update: `step`, `time`, `version` (the adapter version published after the update), `reward` and `return` (means over attempts), `valid` (share), `reward_by_family`, `completion_tokens`, `truncated`, `groups` (problems with a non-zero weight), `problems`, the trainer's statistics (`loss`, `grad_norm` before clipping, `sequences` and `tokens` in the loss, `micro_batches`, `update_s`, and on GPU `peak_alloc_gib`), `check` (`rollouts, tokens` re-scored, `token_mean_abs, seq_mean_abs, seq_abs_per_token`, `deviation`, and `first_attempt` with the failed sample's statistics when the check was repeated on the whole batch) and `timing` (`generate_s`: wall time of the generation shared by `batch_members` members; `score_s, check_s, update_s, publish_s, write_s`: this member's own; `publish`: `save_s, load_s, unload_s, cleanup_s`).
+`history.jsonl`, one line per update: `step`, `time`, `version` (the adapter version that drew the step's attempts), `reward` and `return` (means over attempts), `valid` (share), `reward_by_family`, `completion_tokens`, `truncated`, `groups` (problems with a non-zero weight), `problems`, the trainer's statistics (`loss`, `grad_norm` before clipping, `sequences` and `tokens` in the loss, `micro_batches`, `update_s`, and on GPU `peak_alloc_gib`), `check` (`rollouts, tokens` re-scored, `token_mean_abs, seq_mean_abs, seq_abs_per_token`, `deviation`, and `first_attempt` with the failed sample's statistics when the check was repeated on the whole batch) and `timing` (`generate_s, score_s, check_s, update_s`).
 
-`state.json`: `id`, `seed`, `status` (`new`: no checkpoint; `active`; `done`; `failed`), `step` (updates done at the last checkpoint), `probes` (the probe summaries up to it) and `failure` (null, or a failed member's `{step, reason}`). A probe summary, the base model's `probe_summary.json` and each label's entry of an evaluation's `summary.json` hold `n`, `score`, `valid`, `score_by_role`, `valid_by_role`, `score_by_family`, `truncated` and `completion_tokens` (`member.summarize`), with `step` and `time` for a probe and `adapter_sha256` for an evaluation label. `summary.json` also repeats the manifest's settings (for the blind evaluation with `manifest_sha256`, the harvest manifest it was made under).
+`state.json`: `id`, `seed`, `course` (the member's `training` settings and `lora` shape as the config gave them), `status` (`new`: nothing committed; `active`; `done`; `failed`), `step` (updates committed), `probes` (the committed probes' summaries), `failure` (null, or a failed member's `{step, reason}`) and `checkpoint` (null at step 0, else the `adapter_sha256` and `optimizer_sha256` of the checkpoint of `step`). `writer` holds the token of the process that holds the member. A probe summary, the base model's `probe_summary.json` and each label's entry of an evaluation's `summary.json` hold `n`, `score`, `valid`, `score_by_role`, `valid_by_role`, `score_by_family`, `truncated` and `completion_tokens` (`member.summarize`), with `step` and `time` for a probe and `adapter_sha256` for an evaluation label. `summary.json` also repeats the manifest's settings (for the blind evaluation with `manifest_sha256`, the harvest manifest it was made under).
 
 ## Measured costs
 
@@ -277,36 +290,26 @@ The 27B on two L20s, 24 problems × 4 at 4,096 tokens (28 and 29 November, singl
 
 ## End-to-end check on one card
 
-After any change to the engine, and before a run is trusted, this exercises the whole path on the 4B on one card `<g>`, as a run is operated (`configs/run/smoke.yaml`: two members and a baseline with twice the attempts per problem, four steps of 12 problems, probes at steps 0, 2 and 4). It takes about an hour and three quarters of card time.
+After any change to the engine, and before a run is trusted, this exercises the whole path on the 4B, one member's process per card (`configs/run/smoke.yaml`: two members and a baseline with twice the attempts per problem, four steps of 12 problems, probes at steps 0, 2 and 4, adapters kept at 2 and 4).
 
 ```
 source scripts/env.sh
 CUDA_VISIBLE_DEVICES=<g> python -m evotaste.worker prepare smoke   # problems on CPU (2 minutes), then the base probe
-mkdir -p logs/smoke; echo s1,s2,wide > logs/smoke/lists; echo <g> > logs/smoke/gpus; echo "--checkpoint-every 1" > logs/smoke/worker-args
-scripts/supervise_run.sh runs/smoke &
-# when the worker's log shows "step: s1@2, s2@2, wide@2", kill the worker (not the supervisor) hard:
-kill -KILL <worker pid>
-# the supervisor starts it again within a minute; when the new worker's log ends with "all members finished", stop the supervisor:
-kill -TERM %1
+for m in s1 s2 wide; do CUDA_VISIBLE_DEVICES=<g_m> python -m evotaste.worker run smoke --member $m & done
+# kill one member's process hard in a step (kill -KILL <pid>), then start the same command again: it resumes
 python -m evotaste.method.run_report smoke
-GPUS=<g> scripts/run_eval.sh runs/smoke e4 base,population@4 2 1    # kill its shard hard once: the script starts it again
-GPUS=<g> scripts/run_eval.sh runs/smoke e2 population@2 2 1
+CUDA_VISIBLE_DEVICES=<g> python -m evotaste.evaluate run smoke --adapters base,population@4 --samples 2 --tag e4
+CUDA_VISIBLE_DEVICES=<g> python -m evotaste.evaluate run smoke --adapters population@2 --samples 2 --tag e2
 python -m evotaste.harvest rank smoke --tag e4 --early-tag e2  # writes docs/harvest/smoke.yaml: read it, then delete it
 ```
 
-What to check:
+What to check: the resumed process logs what it discarded and `resumed at step …`, and every process ends with its member done; every history line has a `check` within the profile's limits and a `deviation` that leaves 0; each member printed one `committed step` line a step; `worker files` lists one checkpoint and the kept adapters; the run report lists the base model and the three at steps 0, 2 and 4; the evaluation's summary has four labels; the manifest ranks `s1` and `s2`, lists `wide` after them without a rank, and names the early harvest.
 
-- the second worker logs `resumed from …/step_000001` for every member (the kill fell in the probe at step 2, whose checkpoint was not yet committed) and ends with `all members finished: s1 done, s2 done, wide done`, after which the supervisor starts nothing;
-- every history line has a `check` within the profile's limits and a `deviation` that leaves 0; the members' rollout files hold 48 records a step and the baseline's 96, with programs, per-instance scores and some non-zero weights;
-- the run report lists the base model and the three at steps 0, 2 and 4 by role, no failed member, and the trajectory over the two members, the baseline apart;
-- the evaluation's second shard makes only the chunks that were missing, and `runs/smoke/eval/e4/summary.json` has four labels of 128 records each;
-- the manifest ranks `s1` and `s2`, lists `wide` after them without a rank, and names the early harvest.
-
-The failure rule, the blind evaluation and the harvest report are not part of this check. They are tested on the real engine with a small model and on a stand-in family (`tests/test_failure.py`, `tests/test_harvest.py`), and the blind evaluation runs for real once per run. On 5 December the failure rule was also seen on the 4B: a member destroyed by a learning rate of 5e-3 failed at its second probe below half the base model's score, the other member of its worker went on to the end, and the supervisor left both alone. The judge and the comparison's stages are checked with `configs/comparison/example.yaml` (`docs/dev/OPEN_TASKS_NOTES.md`); the judge needs a card with 42 GB free.
+The failure rule, the blind evaluation and the harvest report are not part of this check. They are tested on the real engine with a small model and on a stand-in family (`tests/test_failure.py`, `tests/test_harvest.py`), and the blind evaluation runs for real once per run. On 5 December the failure rule was also seen on the 4B: a member destroyed by a learning rate of 5e-3 failed at its second probe below half the base model's score. The judge and the comparison's stages are checked with `configs/comparison/example.yaml` (`docs/dev/OPEN_TASKS_NOTES.md`); the judge needs a card with 42 GB free.
 
 ## The long run
 
-`configs/run/long-1.yaml` (at the tag `single-attempt-engine-2026-12-21`) is the protocol's run: sixteen members `m01` to `m16` that differ by seed, the odd-numbered at a learning rate of 5e-5 and the even-numbered at 2.5e-5, and the baseline `wide` at 5e-5 with 16 attempts per problem; 300 steps of 12 problems, one of each training family, with 4 attempts each; probes and kept adapters every 25 steps on 72 of the 144 fixed problems, four of each family's eight settings. `runs/long-1` was prepared on 5 December from the code at `4bdddae`: the fixed set, the whole stream, the probe choice and the base model's probe (0.289 on the training families and 0.268 on the selection families, so a member fails below 0.144 on the training families at two consecutive probes).
+`configs/run/long-1.yaml` is the protocol's run, made by the code at the tag `single-attempt-engine-2026-12-21`, whose commands and scripts this section shows: sixteen members `m01` to `m16` that differ by seed, the odd-numbered at a learning rate of 5e-5 and the even-numbered at 2.5e-5, and the baseline `wide` at 5e-5 with 16 attempts per problem; 300 steps of 12 problems, one of each training family, with 4 attempts each; probes and kept adapters every 25 steps on 72 of the 144 fixed problems, four of each family's eight settings. `runs/long-1` was prepared on 5 December from the code at `4bdddae`: the fixed set, the whole stream, the probe choice and the base model's probe (0.289 on the training families and 0.268 on the selection families, so a member fails below 0.144 on the training families at two consecutive probes).
 
 ```
 source scripts/env.sh
@@ -360,7 +363,7 @@ Nothing in the worker or the server had to change for seventeen members. The one
 
 - The update is the plain on-policy policy gradient, with no importance correction for the remaining sampler–trainer mismatch (about 0.006 nats per token with the bf16 LoRA path).
 - The consistency limits' absolute parts are calibrated on the texts seen so far (for the 4B, open-task attempts of members up to 1.05 nats per token from the base model; for the 27B, single-answer problems only). A member whose text gaps more than any measured, while still close to the base model, would fail without a fault; the history's `check` shows how near a run comes (`first_attempt` marks a sample that failed and was repeated on the whole batch).
-- Only a consistency failure and a non-finite update count as a step's own faults. Anything else that repeats (a sandbox run that stays undecided, an error inside vLLM, a bug) ends the worker each time and stops every member of it; the supervisor gives up after three restarts without progress, and an operator has to look.
+- Only a consistency failure and a non-finite update count as a step's own faults. Anything else that repeats (a sandbox run that stays undecided, an error inside vLLM, a bug) ends the member's process each time, and whatever starts it again has to stop after a few tries without a committed step and leave it to an operator.
 - The second try of a step draws its attempts with the same seeds, which vLLM reproduces only approximately: a consistency failure at the margin of the limits may pass the second time. That is its purpose, and it means the limits, not the retry, decide what a fault is.
 - The blind evaluation's guard checks the manifest against HEAD of the repository it runs in. It cannot know whether that commit is pushed or who made it, and it writes its ledger row for every invocation, also one whose server then fails to start.
 - Two shards of the blind evaluation started together both build the blind problems (the same bytes, twice the CPU); start the others when the first has written them.

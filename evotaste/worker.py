@@ -1,27 +1,26 @@
-"""Worker CLI: prepare a run, build its training stream further, advance some of its members on one or two GPUs
-(resumable), or record a prepared run's move to later code.
+"""Worker CLI: prepare a run, build its training stream further, advance one of its members (resumable), list a
+member's files, describe a run, or record a prepared run's move to later code.
 
   python -m evotaste.worker prepare <name> [--stream-steps N]   # once per run, from configs/run/<name>.yaml
   python -m evotaste.worker stream <name> [--steps N]       # build the stream's missing steps (no GPU)
-  python -m evotaste.worker run <name> --members m00,m01    # one process per GPU (pair); rerun to resume
-  python -m evotaste.worker adopt <name> --reason "..."     # take over the current profile limits and scoring
+  python -m evotaste.worker run <name> --member <id>        # one process per member, on one card; rerun to resume
+  python -m evotaste.worker files <name> --member <id>      # the member's committed files by class, as JSON
   python -m evotaste.worker describe <name>                 # the run as JSON on standard output, for job tooling
+  python -m evotaste.worker adopt <name> --reason "..."     # take over the current profile limits and scoring
 
 A run is named: its directory is <name>/ under the runs root (evotaste.paths).
 
-Run from the repository root with the GPUs pinned by CUDA_VISIBLE_DEVICES: `prepare` needs one (for the base model's
-probe; the run's problems are built on CPU before it is used); `run` needs as many as the model profile's `cards`
-(one shared by server and trainer, or two: the server on the first, the trainer on the second). `prepare` builds the
-fixed problems and the whole training stream, or with --stream-steps its first N steps; `stream` builds the rest, or
-up to step N, and may run while workers train. A worker that reaches a step that is not built stops with an error.
+Run from the repository root with the GPU pinned by CUDA_VISIBLE_DEVICES: `prepare` needs one (for the base model's
+probe; the run's problems are built on CPU before it is used), and so does `run`. `prepare` builds the fixed problems
+and the whole training stream, or with --stream-steps its first N steps; `stream` builds the rest, or up to step N,
+and may run while members train. A member that reaches a step that is not built stops with an error. After each
+committed step `run` prints one line, `member <id> committed step <T> of <N>`, on standard output.
 """
 
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import dataclasses
-import fcntl
 import json
 import logging
 import os
@@ -33,8 +32,8 @@ import yaml
 
 from evotaste import config, paths
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
-from evotaste.member import (FAULTS, Member, Run, attempt_records, load_state, probe_requests, rollout_records,
-                             summarize)
+from evotaste.member import (FAULTS, Member, Run, attempt_records, load_state, member_files, probe_requests,
+                             rollout_records, summarize)
 from evotaste.open_tasks import problems
 from evotaste.open_tasks.harness import SCORING
 from evotaste.records import atomic_write, now, read_json, write_json, write_jsonl_gz
@@ -44,8 +43,8 @@ from evotaste.trainer import Policy, gpu_processes
 log = logging.getLogger("evotaste.worker")
 
 
-def run_server(run: Run, overrides: dict, label: str, gpu: str | None = None) -> Server:
-    """The run's vLLM server with the profile's flags and adapter support, on `gpu` alone (default: the visible GPU).
+def run_server(run: Run, overrides: dict, label: str) -> Server:
+    """The run's vLLM server with the profile's flags and adapter support, on the visible GPU.
     Launch-time `overrides` replace the run's server settings for this process only: they change memory footprint and
     speed, never results."""
     settings = dataclasses.replace(run.cfg.server, **overrides)
@@ -53,18 +52,7 @@ def run_server(run: Run, overrides: dict, label: str, gpu: str | None = None) ->
              f"; set at launch: {sorted(overrides)}" if overrides else "")
     return Server(paths.model(run.cfg.model), run.cfg.model, settings, run.cfg.lora.rank,
                   paths.logs() / run.cfg.name / f"vllm-{label}-{os.getpid()}.log",
-                  extra_args=run.cfg.profile.server_args, gpu=gpu)
-
-
-def placement(profile, model: str) -> tuple[str, str]:
-    """(the server's GPU, the trainer's torch device) of a worker: one visible card for both, or two visible cards
-    with the server on the first and the trainer on the second, as the profile's `cards` says."""
-    gpus = [g for g in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if g]
-    if len(gpus) != profile.cards:
-        layout = "one card for the server and the trainer" if profile.cards == 1 else "two cards, server and trainer"
-        raise SystemExit(f"{model} needs {layout}: pin exactly {profile.cards} GPU(s) with CUDA_VISIBLE_DEVICES "
-                         f"(now {os.environ.get('CUDA_VISIBLE_DEVICES')!r})")
-    return gpus[0], "cuda" if profile.cards == 1 else "cuda:1"
+                  extra_args=run.cfg.profile.server_args)
 
 
 # -- prepare -------------------------------------------------------------------------------------------------------
@@ -186,146 +174,30 @@ def describe(name: str) -> dict:
 
 # -- run -----------------------------------------------------------------------------------------------------------
 
-def generate_for(run: Run, members: list[Member], requests_of) -> tuple[list, float]:
-    """One concurrent generation for several members; returns per-member sample lists and the wall time."""
-    t0 = time.perf_counter()
-    requests, spans = [], []
-    for m in members:
-        reqs = requests_of(m)
-        spans.append((len(requests), len(requests) + len(reqs)))
-        requests += reqs
-    samples = run.sampler.generate(requests)
-    return [samples[a:b] for a, b in spans], time.perf_counter() - t0
-
-
-def probe(run: Run, members: list[Member]) -> None:
-    per_member, seconds = generate_for(run, members, Member.probe_requests)
-    log.info("probe generation for %d member(s): %.0f s", len(members), seconds)
-    for m, samples in zip(members, per_member):
-        m.finish_probe(samples)
-
-
-def update(m: Member, *step) -> bool:
-    """`m.update` on its step; whether the step was made. A fault of the member's own (member.FAULTS) is not the
-    worker's: the member tries the step once more or, at its second fault in a row, has failed, and the worker goes
-    on with the others."""
-    try:
-        m.update(*step)
-    except FAULTS as e:
-        m.step_failed(e)
-        return False
-    return True
-
-
-def step_overlapped(run: Run, members: list[Member], checkpoint_every: int,
-                    sampler_thread: concurrent.futures.ThreadPoolExecutor) -> list[Member]:
-    """Steps of a two-card worker, as a two-stage pipeline with one member in each stage: one member's generation and
-    the scoring of its attempts (the sampler thread, the server's card) overlap another member's check, update and
-    publication (this thread, the trainer's card), and members take turns. Each step is exactly the sequential
-    worker's: it is prepared here (the problems, and requests against the member's latest published adapter, with its
-    own seeds) only after the member's previous update is done, and `Member.update` then learns from it; only the
-    member's own state enters, so the order in which members take their turns does not matter. A light checkpoint
-    follows a step when due. A member whose step could not be made takes its turn again, unless it has failed. Once a
-    member is due for a probe, no further step is started: the steps in flight are completed and the members due for
-    a probe returned."""
-    ready, due, stop = list(members), [], False
-
-    def launch(m: Member):
-        batch = m.step_problems()
-        requests = m.rollout_requests(batch)
-
-        def sample():
-            t0 = time.perf_counter()
-            samples = run.sampler.generate(requests)
-            generate_s = time.perf_counter() - t0
-            return m, batch, samples, rollout_records(batch, samples), generate_s
-        return sampler_thread.submit(sample)
-
-    future = None
-    while True:
-        if future is None:
-            if stop or not ready:
-                break
-            future = launch(ready.pop(0))
-        m, batch, samples, scored, generate_s = future.result()
-        future = launch(ready.pop(0)) if ready and not stop else None
-        t0 = time.perf_counter()
-        if not update(m, batch, samples, scored, generate_s, 1):
-            if not m.finished:
-                ready.append(m)
-            continue
-        log.info("step: %s@%d (rollouts %.0f s, then %.0f s on the trainer%s)", m.id, m.state.step, generate_s,
-                 time.perf_counter() - t0, " while the next member's were generated" if future else "")
+def advance(run: Run, m: Member) -> None:
+    """Advance a restored member to the end of its course: a probe of the committed weights when one is due (a new
+    member's at step 0, as the base model it still is), then steps, each committed. A member that fails
+    (member.Member.fail) stops."""
+    while not m.finished:
+        if m.version is None:
+            m.publish()
         if m.probe_due():
-            due.append(m)
-            stop = True
+            t0 = time.perf_counter()
+            m.finish_probe(run.sampler.generate(m.probe_requests()))
+            log.info("%s probe at step %d: %.0f s", m.id, m.state.step, time.perf_counter() - t0)
             continue
-        if m.checkpoint_due(checkpoint_every):
-            m.light_checkpoint()
-        ready.append(m)
-    return due
-
-
-def advance(run: Run, ids: list[str], checkpoint_every: int = 1, overlap: bool = False) -> None:
-    """Advance the members to the end of their courses: a new member is probed as the base model it still is, then
-    steps follow, all members' rollouts in one generation and their updates one after the other, or with `overlap`
-    (two-card workers) through `step_overlapped`. Every probe writes a checkpoint; a light checkpoint (no probe) is
-    written every `checkpoint_every` steps besides: every step by default, so that a death costs the step in flight.
-    A member that fails (member.Member.fail) stops, and the others go on."""
-    members = [Member(run, member_id) for member_id in ids]
-    for m in members:
-        m.restore()
-    sampler_thread = concurrent.futures.ThreadPoolExecutor(1, thread_name_prefix="sampler") if overlap else None
-    try:
-        while live := [m for m in members if not m.finished]:
-            for m in live:
-                if m.version is None:
-                    m.publish()
-            fresh = [m for m in live if m.state.status == "new"]
-            if fresh:
-                probe(run, fresh)
-            stepping = [m for m in live if not m.finished]
-            if stepping and sampler_thread is not None:
-                due = step_overlapped(run, stepping, checkpoint_every, sampler_thread)
-                if due:
-                    probe(run, due)
-            elif stepping:
-                # in lockstep: members behind the others (a step tried again, an older checkpoint) catch up first
-                stepping = [m for m in stepping if m.state.step == min(x.state.step for x in stepping)]
-                batches = {m.id: m.step_problems() for m in stepping}
-                per_member, seconds = generate_for(run, stepping, lambda m: m.rollout_requests(batches[m.id]))
-                made = [m for m, samples in zip(stepping, per_member)
-                        if update(m, batches[m.id], samples, rollout_records(batches[m.id], samples), seconds,
-                                  len(stepping))]
-                log.info("step: %s (rollouts %.0f s)", ", ".join(f"{m.id}@{m.state.step}" for m in made), seconds)
-                due = [m for m in made if m.probe_due()]
-                if due:
-                    probe(run, due)
-                for m in made:
-                    if m not in due and m.checkpoint_due(checkpoint_every):
-                        m.light_checkpoint()
-            for m in live:
-                if m.finished:
-                    m.retire()
-    finally:
-        if sampler_thread is not None:
-            sampler_thread.shutdown(wait=False, cancel_futures=True)
-
-
-def lock_members(run: Run, ids: list[str]) -> list:
-    """Exclusive per-member locks for the life of this process: two workers can never advance the same member."""
-    handles = []
-    for member_id in ids:
-        run.cfg.member(member_id)  # unknown ids fail here
-        path = run.dir / "locks" / f"{member_id}.lock"
-        path.parent.mkdir(exist_ok=True)
-        f = open(path, "w")
+        batch = m.step_problems()
+        t0 = time.perf_counter()
+        samples = run.sampler.generate(m.rollout_requests(batch))
+        generate_s = time.perf_counter() - t0
         try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit(f"member {member_id} is being advanced by another worker") from None
-        handles.append(f)
-    return handles
+            m.update(batch, samples, rollout_records(batch, samples), generate_s)
+        except FAULTS as e:  # the member's own: it tries the step once more, or has failed
+            m.step_failed(e)
+            continue
+        log.info("%s step %d committed (rollouts %.0f s, all %.0f s)", m.id, m.state.step, generate_s,
+                 time.perf_counter() - t0)
+    m.retire()
 
 
 # CPU threads of a worker's torch: its CPU work is small (dtype conversion of an adapter, copies), and with torch's
@@ -333,37 +205,40 @@ def lock_members(run: Run, ids: list[str]) -> list:
 WORKER_CPU_THREADS = 4
 
 
-def run_worker(run_dir: Path, ids: list[str], checkpoint_every: int, overrides: dict, sequential: bool) -> None:
+def run_member(run_dir: Path, member_id: str, overrides: dict) -> None:
+    """Advance one member to the end of its course on the one visible card, from its last committed step. Exits
+    normally when the member is done or has failed by the run's rules, and with an error for anything else."""
     torch.set_num_threads(WORKER_CPU_THREADS)
     run = Run(run_dir)
     if not (run.dir / "base" / "probe_summary.json").exists():
         raise SystemExit(f"{run.dir}: `worker prepare` has not finished (no base probe)")
-    gpu, device = placement(run.cfg.profile, run.cfg.model)
-    locks = lock_members(run, ids)
-    log.info("worker pid %d, GPU %s (server on %s, trainer on %s), members %s, revision %s, scoring version %d; the "
-             "training stream is built to step %d of %d", os.getpid(), os.environ.get("CUDA_VISIBLE_DEVICES"), gpu,
-             device, ids, revision(run.cfg.name), SCORING, problems.built(run.dir), run.cfg.training.steps)
-    overlap = run.cfg.profile.cards == 2 and not sequential  # one card: server and trainer would contend
-    log.info("steps %s", "overlap one member's generation with another's update" if overlap
-             else "generate all members' rollouts, then update them in turn")
+    run.cfg.member(member_id)  # an unknown member fails here
+    state = load_state(run.dir, member_id)
+    if state is not None and state.status in ("done", "failed"):
+        log.info("%s has %s at step %d: nothing to do", member_id, state.status, state.step)
+        return
+    gpus = [g for g in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if g]
+    if len(gpus) != 1:
+        raise SystemExit(f"a member runs on one card: pin exactly one GPU with CUDA_VISIBLE_DEVICES (now "
+                         f"{os.environ.get('CUDA_VISIBLE_DEVICES')!r})")
+    m = Member(run, member_id)
+    m.take()
+    log.info("member %s, pid %d, GPU %s, token %s, revision %s, scoring version %d; the training stream is built to "
+             "step %d of %d", member_id, os.getpid(), gpus[0], m.token, revision(run.cfg.name), SCORING,
+             problems.built(run.dir), run.cfg.training.steps)
 
     def load_policy():  # while vLLM starts
-        run.policy = Policy(run.cfg.profile, run.cfg.lora, run.cfg.trainer, device, path=paths.model(run.cfg.model))
+        run.policy = Policy(run.cfg.profile, run.cfg.lora, run.cfg.trainer, path=paths.model(run.cfg.model))
 
-    try:
-        with serving(run_server(run, overrides, "worker-" + "-".join(ids), gpu), run.cfg.name, load_policy) as sampler:
-            run.sampler = sampler
-            try:
-                advance(run, ids, checkpoint_every, overlap)
-            except torch.OutOfMemoryError:  # before vLLM stops: co-tenants are the usual cause on this machine
-                log.error("CUDA out of memory in pid %d; GPU memory now (find this pid's GPU):\n%s", os.getpid(),
-                          gpu_processes())
-                raise
-        log.info("all members finished: %s", ", ".join(f"{m} {s.status}" for m in ids
-                                                       if (s := load_state(run.dir, m)) is not None))
-    finally:
-        for f in locks:
-            f.close()
+    with serving(run_server(run, overrides, member_id), run.cfg.name, load_policy) as sampler:
+        run.sampler = sampler
+        m.restore()
+        try:
+            advance(run, m)
+        except torch.OutOfMemoryError:  # before vLLM stops: who holds the card
+            log.error("CUDA out of memory in pid %d; GPU memory now:\n%s", os.getpid(), gpu_processes())
+            raise
+    log.info("%s %s at step %d", member_id, m.state.status, m.state.step)
 
 
 def main(argv=None) -> None:
@@ -386,13 +261,12 @@ def main(argv=None) -> None:
     a.add_argument("--reason", required=True, help="why, for the record")
     d = sub.add_parser("describe", help="print the run's model, horizon and members' progress as JSON")
     d.add_argument("run")
-    r = sub.add_parser("run", help="advance members on the visible GPU(s); resumes from checkpoints")
+    f = sub.add_parser("files", help="print a member's committed files by class as JSON")
+    f.add_argument("run_dir", type=paths.run, metavar="run")
+    f.add_argument("--member", required=True)
+    r = sub.add_parser("run", help="advance one member on the visible GPU to the end of its course; resumes")
     r.add_argument("run_dir", type=paths.run, metavar="run")
-    r.add_argument("--members", required=True, help="comma-separated member ids of this worker")
-    r.add_argument("--checkpoint-every", type=int, default=1, help="write a light checkpoint (no probe) every N steps "
-                   "(default 1: a death costs the step in flight)")
-    r.add_argument("--sequential", action="store_true", help="a two-card worker generates all members' rollouts, "
-                   "then updates them in turn, instead of overlapping one member's generation with another's update")
+    r.add_argument("--member", required=True)
     server_options(r)
     args = ap.parse_args(argv)
     if args.cmd == "prepare":
@@ -403,15 +277,15 @@ def main(argv=None) -> None:
         logged(lambda: build_stream(Run(args.run_dir), args.steps, args.builders))
     elif args.cmd == "describe":
         print(json.dumps(describe(args.run)), flush=True)
+    elif args.cmd == "files":
+        config.load(args.run_dir / "config.yaml").member(args.member)  # an unknown member fails here
+        print(json.dumps(member_files(args.run_dir, args.member)), flush=True)
     elif args.cmd == "adopt":
         setup_logging(args.run_dir.name, "adopt")
         logged(adopt, args.run_dir, args.reason)
     else:
-        ids = [s for s in args.members.split(",") if s]
-        setup_logging(args.run_dir.name, "worker-" + "-".join(ids))
-        if args.checkpoint_every < 1:
-            raise SystemExit("--checkpoint-every must be at least 1")
-        logged(run_worker, args.run_dir, ids, args.checkpoint_every, server_overrides(args), args.sequential)
+        setup_logging(args.run_dir.name, f"member-{args.member}")
+        logged(run_member, args.run_dir, args.member, server_overrides(args))
 
 
 if __name__ == "__main__":

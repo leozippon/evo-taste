@@ -1,91 +1,225 @@
-"""Resume: a member comes back to its last checkpoint exactly, records after it go, and a worker killed at any point
-ends where an uninterrupted one does."""
+"""Resume: a member's process killed at any point, at a generation, before any write or in the middle of one, ends
+as an uninterrupted one does, file by file; of two processes on one member exactly one goes on; a state or a
+checkpoint that is not what was committed is refused."""
 
-import copy
-import dataclasses
-from types import SimpleNamespace
+import errno
+import json
+import time
 
 import pytest
 import torch
+from safetensors.torch import load_file
 
-from evotaste import cli, config, member as member_module
+from evotaste import cli, member as member_module, records, worker
 from evotaste.member import Member
-from evotaste.records import append_jsonl, read_jsonl, write_json, write_jsonl_gz
+from evotaste.records import read_json, write_json
 from evotaste.trainer import Sequence
 from tests import engine_fakes
-from tests.conftest import TINY_PROFILE, make_policy, random_groups
+from tests.conftest import make_policy
+
+MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "role": "baseline", "overrides": {"lr": 5e-4, "rollouts": 6}}]
 
 
-def _fake_run(tmp_path, policy):
-    cfg = config.parse({"name": "t", "model": "tiny", "seed": 0, "fixed_seed": 0, "profile": TINY_PROFILE,
-                        "training": {"steps": 8, "problems": 3, "lr": 1e-3}, "probes": {"every": 5},
-                        "members": [{"id": "p", "seed": 1}]})
-    return SimpleNamespace(dir=tmp_path, cfg=cfg, policy=policy)
+class Killed(BaseException):
+    """The process dies here (nothing catches it, as nothing catches a SIGKILL)."""
 
 
-def _member(run, step, probes=()):
-    """Member p as a worker has it in memory after `step` updates."""
-    member = Member(run, "p")
-    member.state.status, member.state.step, member.state.probes = "active", step, [{"step": s} for s in probes]
-    return member
+@pytest.fixture(autouse=True)
+def stub_scorer(monkeypatch):
+    monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
 
 
-def _assert_same_state(a, b):
-    for name in a.lora:
-        torch.testing.assert_close(a.lora[name], b.lora[name], rtol=0, atol=0)
-    for x, y in zip(a.optimizer["state"].values(), b.optimizer["state"].values()):
-        for key in x:
-            torch.testing.assert_close(torch.as_tensor(x[key]), torch.as_tensor(y[key]), rtol=0, atol=0)
+@pytest.fixture(scope="module")
+def uninterrupted(tmp_path_factory, base_model):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
+        mp.setattr(member_module, "GRACE_S", 0)
+        tmp_path = tmp_path_factory.mktemp("whole")
+        writes = []
+        real_mine = Member.mine
+        mp.setattr(Member, "mine", lambda self: writes.append(self.id) or real_mine(self))
+        run = engine_fakes.advance(engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS), base_model, tmp_path / "shm",
+                                   ["a", "b"])
+        return engine_fakes.outcome(run.dir), run.sampler.calls, writes.count("a")
 
 
-def test_resume_reproduces_training_state(tmp_path, base_model):
-    policy = make_policy(base_model)
-    run = _fake_run(tmp_path, policy)
-    seqs_a, seqs_b = random_groups(seed=1), random_groups(seed=2)
-    member = _member(run, 4)
-    member.weights = policy.new_member(seed=1, b_std=0.05)
-    policy.update(member.weights, seqs_a, lr=1e-3)
-    member.commit()
-    uninterrupted = copy.deepcopy(member.weights)
-    policy.update(uninterrupted, seqs_b, lr=1e-3)
+def _records(gz: bytes) -> list:
+    import gzip
 
-    # Records written after the checkpoint, as by a worker killed during step 5.
-    for t in range(6):
-        append_jsonl(member.dir / "history.jsonl", {"step": t, "sequences": 4})
-        write_jsonl_gz(member.dir / "rollouts" / f"step_{t:06d}.jsonl.gz", [{"step": t}])
-    for s in (0, 4, 5):
-        write_jsonl_gz(member.dir / "probes" / f"step_{s:06d}.jsonl.gz", [{"step": s}])
-    (member.checkpoint_dir(5).with_name("step_000005.tmp")).mkdir()
-    with open(member.dir / "history.jsonl", "a") as f:
-        f.write('{"step": 6, "seq')  # a line cut short by the kill
-
-    resumed = Member(run, "p")
-    resumed.restore()
-    assert resumed.state.step == 4
-    assert [r["step"] for r in read_jsonl(resumed.dir / "history.jsonl")] == [0, 1, 2, 3]
-    assert sorted(p.name for p in (resumed.dir / "rollouts").iterdir()) == [f"step_{t:06d}.jsonl.gz" for t in range(4)]
-    assert sorted(p.name for p in (resumed.dir / "probes").iterdir()) == ["step_000000.jsonl.gz",
-                                                                          "step_000004.jsonl.gz"]
-    assert [p.name for p in (resumed.dir / "checkpoints").iterdir()] == ["step_000004"]
-    policy.update(resumed.weights, seqs_b, lr=1e-3)
-    _assert_same_state(resumed.weights, uninterrupted)
+    return [json.loads(line) for line in gzip.decompress(gz).decode().splitlines()]
 
 
-def test_a_member_without_a_checkpoint_starts_clean_as_the_base_model(tmp_path, base_model):
-    policy = make_policy(base_model)
-    run = _fake_run(tmp_path, policy)
-    d = tmp_path / "members" / "p"
-    append_jsonl(d / "history.jsonl", {"step": 0})
-    (d / "checkpoints" / "step_000000.tmp").mkdir(parents=True)
-    member = Member(run, "p")
-    member.restore()
-    assert not (d / "history.jsonl").exists() and not (d / "checkpoints").exists()
-    seqs = random_groups(seed=3)
-    for mine, base in zip(policy.logprobs(member.weights, seqs), policy.base_logprobs(seqs)):
-        assert torch.equal(mine, base)  # B = 0: the member is the base model
-    write_json(d / "state.json", {**dataclasses.asdict(member.state), "seed": 99})
-    with pytest.raises(RuntimeError, match="started with seed 99"):
-        Member(run, "p")
+def test_a_run_leaves_what_its_config_says(uninterrupted):
+    out, calls, _ = uninterrupted
+    assert calls == 2 * 7  # each member: probes at steps 0, 2 and 4, and four steps
+    for m, rollouts in (("a", 4), ("b", 6)):  # the same three problems a step, each member's own attempts at them
+        state = out[m]["state"]
+        assert state["status"] == "done" and state["step"] == 4 and state["failure"] is None
+        assert [p["step"] for p in state["probes"]] == [0, 2, 4]
+        assert [h["step"] for h in out[m]["history"]] == [0, 1, 2, 3] and all(
+            h["problems"] == 3 for h in out[m]["history"])
+        assert len(_records(out[m]["files"]["rollouts/step_000003.jsonl.gz"])) == 3 * rollouts
+        # one resumable checkpoint, the last; adapters kept where training.keep says, in bf16
+        assert sorted(f for f in out[m]["files"] if f.startswith(("checkpoints/", "adapters/"))) == [
+            *(f"adapters/step_00000{s}/{f}" for s in (2, 4) for f in ("adapter_config.json",
+                                                                    "adapter_model.safetensors")),
+            "checkpoints/step_000004/adapter_config.json", "checkpoints/step_000004/adapter_model.safetensors",
+            "checkpoints/step_000004/optimizer.pt"]
+        assert set(state["checkpoint"]) == {"adapter_sha256", "optimizer_sha256"}
+    assert set(out["a"]["state"]["probes"][0]["score_by_role"]) == {"training", "selection"}
+
+
+def test_kept_adapters_are_bf16_and_serve_as_the_checkpoint_does(tmp_path, base_model):
+    run = engine_fakes.advance(engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS[:1], steps=2), base_model,
+                               tmp_path / "shm", ["a"])
+    d = run.dir / "members" / "a"
+    kept, exact = load_file(d / "adapters/step_000002/adapter_model.safetensors"), load_file(
+        d / "checkpoints/step_000002/adapter_model.safetensors")
+    assert {t.dtype for t in kept.values()} == {torch.bfloat16} and {t.dtype for t in exact.values()} == {torch.float32}
+    assert all(torch.equal(kept[k], exact[k].to(torch.bfloat16)) for k in exact)  # what the server makes of either
+
+
+def test_a_member_killed_at_any_generation_resumes_to_the_same_end(uninterrupted, tmp_path, base_model):
+    for fail_at in range(1, 8):
+        run_dir = engine_fakes.stub_run_dir(tmp_path / str(fail_at), "r", MEMBERS)
+        with pytest.raises(RuntimeError, match="killed"):
+            engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", ["a"], fail_at)
+        engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a"])
+        assert engine_fakes.outcome(run_dir) == {"a": uninterrupted[0]["a"]}, f"killed at generation {fail_at}"
+
+
+def test_a_member_killed_before_any_write_resumes_to_the_same_end(uninterrupted, tmp_path, base_model, monkeypatch):
+    real_mine = Member.mine
+    for kill_at in range(1, uninterrupted[2] + 1):
+        run_dir = engine_fakes.stub_run_dir(tmp_path / str(kill_at), "r", MEMBERS)
+        checks = []
+
+        def mine(self):
+            checks.append(1)
+            if len(checks) == kill_at:
+                raise Killed
+            real_mine(self)
+        monkeypatch.setattr(Member, "mine", mine)
+        with pytest.raises(Killed):
+            engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", ["a"])
+        monkeypatch.setattr(Member, "mine", real_mine)
+        engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a"])
+        assert engine_fakes.outcome(run_dir) == {"a": uninterrupted[0]["a"]}, f"killed before write {kill_at}"
+
+
+@pytest.mark.parametrize("where", ["checkpoint", "record"])
+def test_a_member_killed_in_the_middle_of_a_write_resumes_to_the_same_end(uninterrupted, tmp_path, base_model,
+                                                                          monkeypatch, where):
+    """A checkpoint with its adapter written and its optimizer state not, or a record written and not renamed: what
+    is left is discarded."""
+    target = (member_module.torch, "save") if where == "checkpoint" else (records.os, "replace")
+    real, calls = getattr(*target), []
+
+    def dies(*args, **kw):
+        calls.append(1)
+        if len(calls) == 3:
+            raise Killed
+        return real(*args, **kw)
+    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
+    monkeypatch.setattr(*target, dies)
+    with pytest.raises(Killed):
+        engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", ["a"])
+    monkeypatch.setattr(*target, real)
+    assert any(p.name.startswith(".") for p in (run_dir / "members" / "a").rglob("*"))  # half-written
+    engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a"])
+    assert engine_fakes.outcome(run_dir) == {"a": uninterrupted[0]["a"]}
+    assert not any(p.name.startswith(".") for p in (run_dir / "members" / "a").rglob("*"))
+
+
+def test_of_two_processes_on_one_member_exactly_one_goes_on(uninterrupted, tmp_path, base_model, monkeypatch):
+    """A second process takes the member while the first generates a step: the first stops at its next write,
+    writing nothing more, and the second, after its grace period, resumes from the last commit to the same end."""
+    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
+    first = engine_fakes.advance(run_dir, base_model, tmp_path / "shm0", [])
+    second = engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", [])
+    held = Member(first, "a")
+    held.take()
+    held.restore()
+    newcomer, generate = Member(second, "a"), first.sampler.generate
+
+    def taken_meanwhile(requests):
+        if first.sampler.calls == 2:  # the first process generates step 1, its step 0 committed
+            newcomer.take()
+        return generate(requests)
+    first.sampler.generate = taken_meanwhile
+    with pytest.raises(SystemExit, match="a was taken by another process") as stopped:
+        worker.advance(first, held)
+    assert stopped.value.code not in (None, 0)  # an error: the member is neither done nor ended
+    assert read_json(run_dir / "members" / "a" / "state.json")["step"] == 1  # nothing written after the takeover
+    monkeypatch.setattr(member_module, "GRACE_S", 0.2)
+    newcomer.restore()
+    assert time.monotonic() - newcomer.taken >= 0.2  # it waited for the first process's last write
+    worker.advance(second, newcomer)
+    assert engine_fakes.outcome(run_dir) == {"a": uninterrupted[0]["a"]}
+
+
+@pytest.fixture
+def halfway(tmp_path, base_model):
+    """Member a of a four-step run, stopped by a kill after committing step 2."""
+    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
+    with pytest.raises(RuntimeError, match="killed"):
+        engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a"], fail_at=4)  # at the probe of step 2
+    d = run_dir / "members" / "a"
+    assert read_json(d / "state.json")["step"] == 2
+
+    def restore():
+        run = engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", [])
+        m = Member(run, "a")
+        m.take()
+        m.restore()
+        return m
+    return d, restore
+
+
+def test_a_state_or_checkpoint_other_than_the_committed_one_is_refused(halfway):
+    d, restore = halfway
+    state, ckpt = (d / "state.json").read_text(), d / "checkpoints" / "step_000002"
+    files = {p: p.read_bytes() for p in ckpt.iterdir()}
+
+    def refused(match):
+        with pytest.raises(SystemExit, match=match):
+            restore()
+        (d / "state.json").write_text(state)
+        for p, data in files.items():
+            p.write_bytes(data)
+
+    weights = ckpt / "adapter_model.safetensors"
+    weights.write_bytes(files[weights][:-1] + bytes([files[weights][-1] ^ 1]))  # one bit
+    refused("is not the checkpoint state.json commits")
+    (ckpt / "optimizer.pt").unlink()
+    refused("is not the checkpoint state.json commits")
+    (d / "state.json").write_text(state[:-5])
+    refused("unreadable")
+    write_json(d / "state.json", {**json.loads(state), "seed": 99})
+    refused("started with seed 99")
+    course = json.loads(state)["course"]
+    write_json(d / "state.json", {**json.loads(state), "course": {**course, "training": {**course["training"],
+                                                                                         "lr": 1.0}}})
+    refused("started on the course")
+    history = (d / "history.jsonl").read_text()
+    (d / "history.jsonl").write_text(history.splitlines(keepends=True)[0])
+    refused("step 2 is committed, but the history holds the steps \\[0\\]")
+    (d / "history.jsonl").write_text(history)
+    m = restore()  # the committed step, as it was
+    assert m.state.step == 2 and m.weights.optimizer is not None
+
+
+def test_a_checkpoint_that_cannot_be_written_leaves_nothing_and_stops_the_member(halfway, monkeypatch):
+    d, restore = halfway
+    m = restore()
+
+    def full(*args, **kw):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(member_module.torch, "save", full)
+    with pytest.raises(SystemExit, match="writing .*step_000003 failed .*No space left on device.* nothing of it is "
+                                         "left, and the member stops at step 2"):
+        m.save(m.checkpoint_dir(3), exact=True)
+    assert sorted(p.name for p in (d / "checkpoints").iterdir()) == ["step_000002"]
 
 
 def test_adapter_files_roundtrip(tmp_path, base_model):
@@ -99,183 +233,21 @@ def test_adapter_files_roundtrip(tmp_path, base_model):
     assert torch.equal(policy.logprobs(w, seqs)[0], policy.logprobs(type(w)(loaded), seqs)[0])
 
 
-def test_light_checkpoints_are_pruned_and_resumable(tmp_path, base_model):
-    """Light checkpoints every 3 steps, probe checkpoints at 0 and 5; a kill after step 7 resumes from step 6."""
-    policy = make_policy(base_model)
-    run = _fake_run(tmp_path, policy)
-    member = _member(run, 0, probes=[0])
-    member.weights = policy.new_member(seed=1, b_std=0.05)
-    member.commit()
-    snapshot = None
-    for t in range(8):
-        policy.update(member.weights, random_groups(seed=10 + t), lr=1e-3)
-        append_jsonl(member.dir / "history.jsonl", {"step": t, "sequences": 9})
-        write_jsonl_gz(member.dir / "rollouts" / f"step_{t:06d}.jsonl.gz", [{"step": t}])
-        member.state.step = t + 1
-        if member.state.step == 5:  # a probe step, as finish_probe commits it
-            member.state.probes.append({"step": 5})
-            member.commit()
-            assert sorted(p.name for p in (member.dir / "checkpoints").iterdir()) == ["step_000000", "step_000005"]
-        elif member.checkpoint_due(3):
-            member.light_checkpoint()
-            snapshot = copy.deepcopy(member.weights)
-    # the probe steps keep their adapters, only the newest checkpoint its optimizer state; the light one at 3 is gone
-    assert sorted(p.name for p in (member.dir / "checkpoints").iterdir()) == ["step_000000", "step_000005",
-                                                                              "step_000006"]
-    assert [p.parent.name for p in (member.dir / "checkpoints").glob("*/optimizer.pt")] == ["step_000006"]
-    # a kill between writing the step-8 checkpoint and committing the state
-    policy.save_adapter(member.weights, member.checkpoint_dir(8))
-
-    resumed = Member(run, "p")
-    resumed.restore()
-    assert resumed.state.step == 6 and [p["step"] for p in resumed.state.probes] == [0, 5]
-    assert [r["step"] for r in read_jsonl(resumed.dir / "history.jsonl")] == [0, 1, 2, 3, 4, 5]
-    assert sorted(p.name for p in (resumed.dir / "rollouts").iterdir()) == [f"step_{t:06d}.jsonl.gz" for t in range(6)]
-    assert sorted(p.name for p in (resumed.dir / "checkpoints").iterdir()) == ["step_000000", "step_000005",
-                                                                               "step_000006"]
-    seqs = random_groups(seed=99)
-    policy.update(resumed.weights, seqs, lr=1e-3)
-    policy.update(snapshot, seqs, lr=1e-3)
-    _assert_same_state(resumed.weights, snapshot)
-
-
-def test_resume_refuses_a_lost_optimizer_state(tmp_path, base_model):
-    policy = make_policy(base_model)
-    run = _fake_run(tmp_path, policy)
-    member = _member(run, 5)
-    member.weights = policy.new_member(seed=1, b_std=0.05)
-    policy.update(member.weights, random_groups(seed=1), lr=1e-3)
-    member.commit()
-    append_jsonl(member.dir / "history.jsonl", {"step": 2, "sequences": 9})
-    (member.checkpoint_dir(5) / "optimizer.pt").unlink()
-    with pytest.raises(RuntimeError, match="optimizer.pt is missing"):
-        Member(run, "p").restore()
-    (member.dir / "history.jsonl").write_text('{"step": 2, "sequences": 0}\n')  # no update yet
-    resumed = Member(run, "p")
-    resumed.restore()
-    assert resumed.weights.optimizer is None
-
-
-def test_oom_retry_bound(monkeypatch):
-    monkeypatch.setattr(member_module, "OOM_WAIT_S", 0)
-    monkeypatch.setattr(member_module, "gpu_processes", lambda: "")
-    released = []
-    policy = SimpleNamespace(release_memory=lambda: released.append(1))
-    calls = []
-
-    def flaky(failures):
-        def fn():
-            calls.append(1)
-            if len(calls) <= failures:
-                raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
-            return "done"
-        return fn
-
-    assert member_module.retry_on_oom(policy, "m0 step 3 update", flaky(3)) == "done"
-    assert len(calls) == 4 and len(released) == 3
-    calls.clear()
-    with pytest.raises(torch.OutOfMemoryError):
-        member_module.retry_on_oom(policy, "m0 step 3 update", flaky(100))
-    assert len(calls) == member_module.OOM_ATTEMPTS
-
-
-@pytest.mark.parametrize("where", ["after_backward", "inside_step"])
-def test_update_retried_after_oom_is_the_uninterrupted_update(base_model, monkeypatch, where):
-    """An OOM after the gradients were accumulated, or halfway through the optimizer step, leaves no trace."""
-    monkeypatch.setattr(member_module, "OOM_WAIT_S", 0)
-    monkeypatch.setattr(member_module, "gpu_processes", lambda: "")
-    policy = make_policy(base_model)
-    start = policy.new_member(seed=7, b_std=0.05)
-    policy.update(start, random_groups(seed=1), lr=1e-3)  # with optimizer state
-    seqs = random_groups(seed=2)
-    reference = copy.deepcopy(start)
-    policy.update(reference, seqs, lr=1e-3)
-
-    failed = []
-    if where == "after_backward":
-        real = policy._step
-
-        def fail_then_step(member, opt):
-            if not failed:
-                failed.append(1)
-                raise torch.OutOfMemoryError("CUDA out of memory")
-            return real(member, opt)
-        monkeypatch.setattr(policy, "_step", fail_then_step)
-    else:
-        real_step = torch.optim.AdamW.step
-
-        def step_then_fail(self, *a, **k):
-            out = real_step(self, *a, **k)  # parameters already changed
-            if not failed:
-                failed.append(1)
-                raise torch.OutOfMemoryError("CUDA out of memory")
-            return out
-        monkeypatch.setattr(torch.optim.AdamW, "step", step_then_fail)
-    member_module.retry_on_oom(policy, "m0 update", lambda: policy.update(start, seqs, lr=1e-3))
-    assert failed
-    _assert_same_state(start, reference)
-
-
-# -- a worker killed and started again -----------------------------------------------------------------------------
-
-MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "role": "baseline", "overrides": {"lr": 5e-4, "rollouts": 6}}]
-
-
-@pytest.fixture(scope="module")
-def uninterrupted(tmp_path_factory, base_model):
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
-        tmp_path = tmp_path_factory.mktemp("whole")
-        run = engine_fakes.advance(engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS), base_model, tmp_path / "shm",
-                                   ["a", "b"])
-        return engine_fakes.outcome(run.dir), run.sampler.calls
-
-
-def _records(gz: bytes) -> list:
-    import gzip
-    import json
-
-    return [json.loads(line) for line in gzip.decompress(gz).decode().splitlines()]
-
-
-def test_a_run_leaves_what_its_config_says(uninterrupted):
-    out, calls = uninterrupted
-    assert calls == 7  # probes at steps 0, 2 and 4, four steps
-    for m, rollouts in (("a", 4), ("b", 6)):  # the same three problems a step, each member's own attempts at them
-        assert out[m]["state"]["status"] == "done" and out[m]["state"]["step"] == 4
-        assert out[m]["state"]["failure"] is None
-        assert [p["step"] for p in out[m]["state"]["probes"]] == [0, 2, 4]
-        assert [h["step"] for h in out[m]["history"]] == [0, 1, 2, 3] and all(
-            h["problems"] == 3 for h in out[m]["history"])
-        assert len(_records(out[m]["files"]["rollouts/step_000003.jsonl.gz"])) == 3 * rollouts
-        files = sorted(out[m]["files"])
-        assert [f for f in files if f.endswith("optimizer.pt")] == ["checkpoints/step_000004/optimizer.pt"]
-        assert sorted({f.split("/")[1] for f in files if f.startswith("checkpoints/")}) == [
-            "step_000000", "step_000002", "step_000004"]
-    assert set(out["a"]["state"]["probes"][0]["score_by_role"]) == {"training", "selection"}
-
-
-@pytest.mark.parametrize("fail_at", range(1, 8))
-def test_a_worker_killed_at_any_generation_resumes_to_the_same_end(uninterrupted, tmp_path, base_model, monkeypatch,
-                                                                    fail_at):
-    monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
-    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS)
-    with pytest.raises(RuntimeError, match="killed"):
-        engine_fakes.advance(run_dir, base_model, tmp_path / "shm1", ["a", "b"], fail_at)
-    engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["a", "b"])
-    assert engine_fakes.outcome(run_dir) == uninterrupted[0]
-
-
-def test_revision_keeps_the_diff_of_uncommitted_code(tmp_path, monkeypatch, caplog):
+def test_revision_keeps_the_diff_of_uncommitted_code_and_a_deployed_tree_names_its_own(tmp_path, monkeypatch,
+                                                                                       caplog):
     import subprocess
 
     monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit, match="neither a git checkout nor a tree with a REVISION file"):
+        cli.revision("r")
+    (tmp_path / "REVISION").write_text("abc123\n")  # what the deploy writes into a tree without .git
+    assert cli.revision("r") == "abc123"
     subprocess.run(["git", "init", "-q"], check=True)
     (tmp_path / "a.py").write_text("x = 1\n")
     subprocess.run(["git", "add", "a.py"], check=True)
     subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "a"], check=True)
     head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    assert cli.revision("r") == head and not (tmp_path / "logs").exists()
+    assert cli.revision("r") == head and not (tmp_path / "logs").exists()  # a checkout: git, not the file
     (tmp_path / "a.py").write_text("x = 2\n")
     with caplog.at_level("INFO"):
         assert cli.revision("r") == head + "-dirty"

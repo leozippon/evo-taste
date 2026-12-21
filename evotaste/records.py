@@ -1,4 +1,5 @@
-"""Small file helpers. Whole files are written atomically (temp + rename)."""
+"""Small file helpers. Whole files are written atomically: to a temporary name that carries this process's token
+(unique across machines, unlike a process id), flushed, then renamed."""
 
 from __future__ import annotations
 
@@ -6,7 +7,10 @@ import datetime
 import gzip
 import json
 import os
+import uuid
 from pathlib import Path
+
+TOKEN = uuid.uuid4().hex  # this process's, in the names of the files it is writing
 
 
 def now() -> str:
@@ -15,7 +19,7 @@ def now() -> str:
 
 def atomic_write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(f".{path.name}.{TOKEN}.tmp")
     with open(tmp, "wb") as f:
         f.write(data)
         f.flush()

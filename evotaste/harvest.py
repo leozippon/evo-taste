@@ -9,11 +9,11 @@ opening of the blind families, and the comparisons made on them.
 rank    From a complete evaluation of every member's last kept adapter and the base model on the fixed problems
         (`evaluate run --adapters base,population@<S> --tag T`), members are ranked by their mean score over the
         problems of the selection families; baselines are listed apart and never ranked. The same rule on the tag E
-        of the adapters kept at the first probe step after the start (`population@<probes.every>`) gives the early
-        harvest; E is required for a run with members and refused for a run of baselines only, which has nothing to
-        rank: its manifest lists them with no harvested member and no early harvest. Without --step the harvest is at
-        the horizon and needs every member to have completed its course or failed; with it, at a probe step every
-        member that has not failed has reached. Writes the manifest docs/harvest/<name>.yaml, which is what gets
+        of the adapters kept at the first kept step (`population@<training.keep[0]>`) gives the early harvest; E is
+        required for a run with members and refused for a run of baselines only, which has nothing to rank: its
+        manifest lists them with no harvested member and no early harvest. Without --step the harvest is at the
+        horizon and needs every member to have completed its course or failed; with it, at a kept step every member
+        that has not failed has reached. Writes the manifest docs/harvest/<name>.yaml, which is what gets
         committed: no time in it, the same inputs give the same file.
 blind   The evaluation of exactly the manifest's adapters (every member's and baseline's last, the early harvest's
         if there is one) and the base model on the blind families' fixed problems, with the harvest's sample count.
@@ -108,9 +108,9 @@ def rank(run_dir: Path, tag: str, early_tag: str | None, step: int | None) -> No
     unfinished = sorted(m for m, s in states.items() if s is None or s.status not in ("done", "failed"))
     if step is None and unfinished:
         raise SystemExit(f"{', '.join(unfinished)} have neither completed their course nor failed; a harvest before "
-                         "the horizon names its probe step (--step)")
+                         "the horizon names its kept step (--step)")
     behind = sorted(m for m, s in states.items() if step is not None and (
-        s is None or (s.status != "failed" and step not in [p["step"] for p in s.probes])))
+        s is None or (s.status != "failed" and step not in evaluate.kept_steps(run, m))))
     if behind:
         raise SystemExit(f"--step {step}: {', '.join(behind)} have not failed and have no kept adapter at that step")
     summary, _ = evaluate.read(run.dir, tag)
@@ -121,7 +121,7 @@ def rank(run_dir: Path, tag: str, early_tag: str | None, step: int | None) -> No
                 "problems_sha256": summary["problems_sha256"],
                 "base": {"training": round(base["training"], 6), "selection": round(base["selection"], 6)},
                 "harvest": ranking(run, tag, horizon if step is None else step),
-                "early": ranking(run, early_tag, run.cfg.probes.every) if ranks else None}
+                "early": ranking(run, early_tag, run.cfg.training.keep[0]) if ranks else None}
     path = manifest_path(run.cfg.name)
     atomic_write(path, yaml.safe_dump(manifest, sort_keys=False, default_flow_style=None, width=1000).encode())
     h = manifest["harvest"]
@@ -529,9 +529,9 @@ def main(argv=None) -> None:
     r = sub.add_parser("rank", help="rank the members on the selection families and write the manifest")
     r.add_argument("run_dir", type=paths.run, metavar="run")
     r.add_argument("--tag", required=True, help="the evaluation of base,population@<step> on the fixed problems")
-    r.add_argument("--early-tag", help="the evaluation of population@<probes.every>: required for a run with members "
+    r.add_argument("--early-tag", help="the evaluation of population@<keep[0]>: required for a run with members "
                    "to rank, refused for a run of baselines only, which has no early harvest")
-    r.add_argument("--step", type=int, help="harvest at this probe step (default: the horizon)")
+    r.add_argument("--step", type=int, help="harvest at this kept step (default: the horizon)")
     bl = sub.add_parser("blind", help="evaluate the committed manifest's adapters on the blind families")
     bl.add_argument("run_dir", type=paths.run, metavar="run")
     bl.add_argument("--shard", default="0/1", help="i/n: this process makes the chunks whose index is i mod n")

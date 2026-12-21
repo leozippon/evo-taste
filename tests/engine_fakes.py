@@ -15,7 +15,7 @@ import torch
 import yaml
 
 from evotaste import worker
-from evotaste.member import Run
+from evotaste.member import Member, Run
 from evotaste.open_tasks import family, problems
 from evotaste.open_tasks.core import program_text
 from evotaste.open_tasks.harness import SCORING
@@ -169,7 +169,8 @@ def stub_run_dir(tmp_path: Path, name: str, members: list[dict], steps: int = 4,
     stream = [[stub_problem(f"{f}/train-{t}-{j}", f) for j, f in enumerate(("makespan", "set-cover", "makespan"))]
               for t in range(steps)]
     data = {"name": name, "training": {"steps": steps, "problems": 3, "rollouts": 4, "max_tokens": 12,
-                                       "lr": 1e-3, "length": {"free": 6, "slope": 0.25}},
+                                       "lr": 1e-3, "keep": list(range(every, steps + 1, every)),
+                                       "length": {"free": 6, "slope": 0.25}},
             "probes": {"every": every, "max_tokens": 12}, "trainer": {"check_tokens": 20, "check_rollouts": 4},
             "members": members, **sections}
     return write_run(tmp_path, data, fixed, stream, base_training)
@@ -195,18 +196,30 @@ class KilledSampler(FakeSampler):
         return super().generate(requests)
 
 
-def advance(run_dir: Path, base_model, shm: Path, ids: list[str], fail_at=None, slow=(), **kw) -> FakeRun:
-    """A worker process on the run directory: its state from disk, no adapter served yet."""
+def advance(run_dir: Path, base_model, shm: Path, ids: list[str], fail_at=None, slow=()) -> FakeRun:
+    """The members' processes on the run directory, one after the other, with one sampler between them: each takes
+    its member, restores it from disk and advances it to the end of its course (`fail_at`: the generation, counted
+    over all of them, that dies)."""
     run = FakeRun(run_dir)
     run.policy = make_policy(base_model)
     run.sampler = KilledSampler(make_policy(base_model), shm, fail_at, slow)
-    worker.advance(run, ids, **kw)
+    run_members(run, ids)
     return run
 
 
+def run_members(run: FakeRun, ids: list[str]) -> None:
+    """What `worker run` does for each member in turn, with the run's policy and sampler."""
+    for member_id in ids:
+        m = Member(run, member_id)
+        m.take()
+        m.restore()
+        worker.advance(run, m)
+
+
 def outcome(run_dir: Path) -> dict:
-    """Everything a run's members leave that does not depend on when, in which process or in which order of turns it
-    was made: states, history without times and adapter-version names, and every file's content."""
+    """Everything a run's members leave that does not depend on when or in which process it was made: states,
+    history without times and adapter-version names, and every file's content (but the token of the process that
+    held the member last)."""
     def content(path):
         def plain(x):
             if isinstance(x, torch.Tensor):
@@ -224,11 +237,11 @@ def outcome(run_dir: Path) -> dict:
         state["probes"] = [{k: v for k, v in p.items() if k != "time"} for p in state["probes"]]
         out[d.name] = {"state": state, "history": history,
                        "files": {str(p.relative_to(d)): content(p) for p in sorted(d.rglob("*"))
-                                 if p.is_file() and p.suffix != ".jsonl" and p.name != "state.json"}}
+                                 if p.is_file() and p.suffix != ".jsonl" and p.name not in ("state.json", "writer")}}
     return out
 
 
-def real_run_dir(tmp_path: Path, cards: int = 1) -> Path:
+def real_run_dir(tmp_path: Path) -> Path:
     """A two-member run of one step with real problems, for the real harness: the fixed set is a training family's
     problem and a selection family's, the stream step two problems with planted optima (cheap to build)."""
     fixed = [problems.build_problem((f"{name}/{setting}", name, setting, family(name).settings[setting], "test",
@@ -237,8 +250,8 @@ def real_run_dir(tmp_path: Path, cards: int = 1) -> Path:
     planted = [job for job in problems.stream_jobs(0, 0, 12) if job[1] in ("bin-packing", "makespan")]
     stream = [[problems.build_problem(job) for job in planted]]  # of the step's twelve, one of each family
     return write_run(tmp_path, {
-        "name": "real", "profile": {**TINY_PROFILE, "cards": cards},
-        "training": {"steps": 1, "problems": 2, "rollouts": 4, "max_tokens": 12, "lr": 1e-3,
+        "name": "real",
+        "training": {"steps": 1, "problems": 2, "rollouts": 4, "max_tokens": 12, "lr": 1e-3, "keep": [1],
                      "length": {"free": 6, "slope": 0.25}},
         "probes": {"every": 1, "max_tokens": 12}, "trainer": {"check_tokens": 20, "check_rollouts": 4},
         "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]}, fixed, stream)

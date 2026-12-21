@@ -14,7 +14,7 @@ MEMBERS = [{"id": "a", "seed": 1}, {"id": "b", "seed": 2}]
 
 @pytest.fixture(scope="module")
 def trained(tmp_path_factory, base_model):
-    """A run of two members trained for two steps with the stub scorer, probed (adapters kept) at steps 0 and 2."""
+    """A run of two members trained for two steps with the stub scorer, probed at steps 0 and 2, adapters kept at 2."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
         tmp_path = tmp_path_factory.mktemp("eval")
@@ -102,8 +102,8 @@ def test_a_tag_is_one_grid_and_labels_name_kept_adapters(evaluator, trained, mon
     run_obj = engine_fakes.FakeRun(trained)
     assert evaluate.expand_adapters(run_obj, ["base", "population@2", "a@2"]) == ["base", "a@2", "b@2"]
     assert evaluate.resolve_adapter(run_obj, "base") is None
-    assert evaluate.resolve_adapter(run_obj, "a") == evaluate.resolve_adapter(run_obj, "a@2")  # its last checkpoint
-    with pytest.raises(SystemExit, match="adapters are kept at probe steps"):
+    assert evaluate.resolve_adapter(run_obj, "a") == evaluate.resolve_adapter(run_obj, "a@2")  # its last kept one
+    with pytest.raises(SystemExit, match="adapters are kept at the steps training.keep names"):
         evaluate.resolve_adapter(run_obj, "a@1")
     with pytest.raises(KeyError):
         evaluate.resolve_adapter(run_obj, "nobody@2")
@@ -122,7 +122,7 @@ def test_the_population_at_a_step_is_every_member_s_last_kept_adapter_by_then(tm
     monkeypatch.setattr(member_module, "score_attempts", engine_fakes.stub_scores)
     members = [*MEMBERS, {"id": "w", "seed": 3, "role": "baseline", "overrides": {"rollouts": 6}}]
     run_dir = engine_fakes.stub_run_dir(tmp_path, "r", members)
-    faulty(monkeypatch, "b", 3, times=99)  # b fails at step 3, after its probe at step 2
+    faulty(monkeypatch, "b", 3, times=99)  # b fails at step 3, after its adapter of step 2 is kept
     engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
     run = engine_fakes.FakeRun(run_dir)
     with pytest.raises(SystemExit, match="no kept adapter of w yet"):
@@ -130,7 +130,8 @@ def test_the_population_at_a_step_is_every_member_s_last_kept_adapter_by_then(tm
     engine_fakes.advance(run_dir, base_model, tmp_path / "shm2", ["w"])
     assert evaluate.expand_adapters(run, ["base", "population@4"]) == ["base", "a@4", "b@2", "w@4"]
     assert evaluate.expand_adapters(run, ["population@3", "a@2"]) == ["a@2", "b@2", "w@2"]  # baselines included
-    assert evaluate.expand_adapters(run, ["population@0"]) == ["a@0", "b@0", "w@0"]
+    with pytest.raises(SystemExit, match="no kept adapter of a, b, w yet"):  # none at step 0: it is the base model
+        evaluate.expand_adapters(run, ["population@1"])
     assert evaluate.resolve_adapter(run, "b").name == "step_000002"  # its last kept adapter, not where it stopped
     with pytest.raises(SystemExit, match="no kept adapter"):
         evaluate.resolve_adapter(run, "b@3")

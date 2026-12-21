@@ -9,7 +9,7 @@ from evotaste import config, paths
 from tests.conftest import TINY_PROFILE
 
 BASE = {"name": "t", "model": "tiny", "seed": 0, "fixed_seed": 1, "profile": TINY_PROFILE,
-        "training": {"steps": 300, "problems": 24, "lr": 5e-5}, "probes": {"every": 25},
+        "training": {"steps": 300, "problems": 24, "lr": 5e-5, "keep": [25, 300]}, "probes": {"every": 25},
         "members": [{"id": "m00", "seed": 1}, {"id": "m01", "seed": 2, "overrides": {"lr": 2.5e-5}},
                     {"id": "wide", "seed": 3, "role": "baseline", "overrides": {"rollouts": 16}}]}
 
@@ -39,8 +39,8 @@ def test_defaults_and_the_profile_s_settings():
 def test_a_member_has_a_role_and_may_have_its_own_learning_rate_or_attempts_per_problem():
     cfg = parse()
     plain, slow, wide = (cfg.training_of(m) for m in cfg.members)
-    assert plain == cfg.training and slow == config.Training(300, 24, 2.5e-5)
-    assert wide == config.Training(300, 24, 5e-5, rollouts=16)  # the same steps of the same problems, more attempts
+    assert plain == cfg.training and slow == config.Training(300, 24, 2.5e-5, (25, 300))
+    assert wide == config.Training(300, 24, 5e-5, (25, 300), rollouts=16)  # the same steps and problems, more attempts
     assert [m.role for m in cfg.members] == ["member", "member", "baseline"]
     assert cfg.member("m01").seed == 2
     with pytest.raises(KeyError):
@@ -54,6 +54,9 @@ def test_a_member_has_a_role_and_may_have_its_own_learning_rate_or_attempts_per_
     ({"training": {"rollouts": 1}}, "rollouts must be >= 2"),
     ({"training": {"lr": 0}}, "lr > 0"),
     ({"training": {"length": {"free": 4096}}}, "free < max_tokens"),
+    ({"training": {"keep": [0, 300]}}, "keep lists steps from 1 to steps, increasing"),
+    ({"training": {"keep": [300, 25]}}, "keep lists steps"),
+    ({"training": {"keep": [301]}}, "keep lists steps"),
     ({"probes": {"every": 0}}, "probes"),
     ({"name": "a/b"}, "config.name"),
     ({"members": []}, "present and unique"),
@@ -79,16 +82,17 @@ def test_a_config_needs_every_required_key():
         data = {k: v for k, v in BASE.items() if k != key}
         with pytest.raises(ValueError, match="missing required keys"):
             config.parse(data)
-    with pytest.raises(ValueError, match="missing required keys .*lr"):  # the learning rate has no default
-        config.parse({**BASE, "training": {"steps": 1, "problems": 1}})
+    for key in ("lr", "keep"):  # the learning rate and the adapters to keep have no default
+        with pytest.raises(ValueError, match=f"missing required keys .*{key}"):
+            config.parse({**BASE, "training": {k: v for k, v in BASE["training"].items() if k != key}})
 
 
 def test_model_profiles():
     profiles = yaml.safe_load(config.MODELS_FILE.read_text())
     assert sorted(profiles) == ["Qwen3-4B-Instruct-2507", "Qwen3.8-27B-FP8"]
     small, large = (config.load_profile(name) for name in sorted(profiles))
-    assert (small.cards, small.loader, small.packed_rows, small.thinking_switch) == (1, "standard", True, False)
-    assert (large.cards, large.loader, large.packed_rows, large.thinking_switch) == (2, "fp8", False, True)
+    assert (small.loader, small.packed_rows, small.thinking_switch) == ("standard", True, False)
+    assert (large.loader, large.packed_rows, large.thinking_switch) == ("fp8", False, True)
     assert "in_proj_qkv" in large.lora_targets and large.adapter_prefix == "model.language_model.layers."
     for profile in (small, large):  # a part per nat of deviation, far below a swapped adapter's whole deviation
         assert 0 < profile.check.seq_abs_per_token_per_deviation <= 0.1 >= profile.check.token_mean_abs_per_deviation > 0
@@ -98,7 +102,7 @@ def test_model_profiles():
     with pytest.raises(ValueError, match="cannot pack"):
         parse(profile={**TINY_PROFILE, "packed_rows": False}, trainer={"shared_prefix": True})
     assert parse(profile={**TINY_PROFILE, "packed_rows": False}).trainer.shared_prefix is False
-    for bad, match in (({"loader": "int8"}, "loader"), ({"cards": 3}, "cards"), ({"adapter_prefix": "model.layers"},
+    for bad, match in (({"loader": "int8"}, "loader"), ({"cards": 1}, "unknown keys"), ({"adapter_prefix": "model.layers"},
                                                                                  "adapter_prefix"),
                        ({"server": {**TINY_PROFILE["server"], "kv_cache": None}}, "server must give every setting"),
                        ({"check": {"token_mean_abs": 0, "seq_abs_per_token": 0.1}}, "absolute limits")):

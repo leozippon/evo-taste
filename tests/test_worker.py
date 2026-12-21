@@ -16,7 +16,8 @@ from tests import engine_fakes
 from tests.conftest import TINY_PROFILE, make_policy
 
 CONFIG = {"name": "r", "model": "tiny", "seed": 3, "fixed_seed": 5,
-          "training": {"steps": 2, "problems": 2, "rollouts": 4, "max_tokens": 12, "lr": 1e-3, "length": {"free": 6}},
+          "training": {"steps": 2, "problems": 2, "rollouts": 4, "max_tokens": 12, "lr": 1e-3, "keep": [1, 2],
+                       "length": {"free": 6}},
           "probes": {"every": 1, "max_tokens": 12},
           "members": [{"id": "a", "seed": 1}, {"id": "b", "seed": 2, "role": "baseline", "overrides": {"rollouts": 8}}]}
 
@@ -32,6 +33,8 @@ def workdir(tmp_path, monkeypatch, base_model):
     (tmp_path / "configs" / "models.yaml").write_text(yaml.safe_dump({"tiny": TINY_PROFILE}))
     (tmp_path / "configs" / "run").mkdir()
     (tmp_path / "configs" / "run" / "r.yaml").write_text(yaml.safe_dump(CONFIG, sort_keys=False))
+    (tmp_path / "models" / "tiny").mkdir(parents=True)  # the model store's directory of the model (paths.model)
+    (tmp_path / "models" / "tiny" / "config.json").write_text("{}")
     monkeypatch.setattr(worker, "Run", engine_fakes.FakeRun)
     monkeypatch.setattr(worker, "revision", lambda name: "rev")
     monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2))
@@ -42,9 +45,11 @@ def workdir(tmp_path, monkeypatch, base_model):
     @contextlib.contextmanager
     def serving(server, name, meanwhile=lambda: None):
         served.append(name)
+        meanwhile()
         yield engine_fakes.FakeSampler(make_policy(base_model), tmp_path / "shm")
     monkeypatch.setattr(worker, "serving", serving)
-    monkeypatch.setattr(worker, "run_server", lambda run, overrides, label, gpu=None: None)
+    monkeypatch.setattr(worker, "run_server", lambda run, overrides, label: None)
+    monkeypatch.setattr(worker, "Policy", lambda *args, **kw: make_policy(base_model))
     return tmp_path, served
 
 
@@ -94,7 +99,7 @@ def test_an_interrupted_prepare_continues_and_a_worker_waits_for_it(workdir, mon
     with pytest.raises(KeyboardInterrupt):
         worker.prepare("r", {})
     with pytest.raises(SystemExit, match="has not finished"):
-        worker.run_worker(tmp_path / "runs" / "r", ["a"], 1, {}, False)
+        worker.run_member(tmp_path / "runs" / "r", "a", {})
     monkeypatch.setattr(problems, "write_jsonl_gz", real_write)
     built.clear()
     worker.prepare("r", {})
@@ -152,9 +157,10 @@ def test_the_stream_is_built_in_blocks_and_a_worker_stops_at_a_step_that_is_not_
     worker.prepare("r", {}, stream_steps=1)  # the fixed set, the first step, the base probe
     run_dir = tmp_path / "runs" / "r"
     assert problems.built(run_dir) == 1 and (run_dir / "base" / "probe_summary.json").exists()
-    with pytest.raises(RuntimeError, match="built to step 1 only; build it further with `python -m evotaste.worker "
-                                           "stream`"):
-        engine_fakes.advance(run_dir, base_model, tmp_path / "shm", ["a", "b"])
+    for m in ("a", "b"):
+        with pytest.raises(RuntimeError, match="built to step 1 only; build it further with `python -m evotaste.worker "
+                                               "stream`"):
+            engine_fakes.advance(run_dir, base_model, tmp_path / f"shm-{m}", [m])
     # it stopped at the step it could not make, with the one before committed: nothing skipped, nothing waited for
     assert [read_json(run_dir / "members" / m / "state.json")["step"] for m in ("a", "b")] == [1, 1]
     with pytest.raises(SystemExit, match="the run has 2 steps; 3 asked for"):
@@ -201,15 +207,37 @@ def test_adopt_records_a_move_to_later_limits_or_scoring_and_refuses_any_other_c
     engine_fakes.FakeRun(run_dir)
 
 
-def test_a_worker_checkpoints_every_step_unless_told_otherwise(workdir, monkeypatch):
-    calls = []
-    monkeypatch.setattr(worker, "run_worker", lambda *args: calls.append(args))
-    monkeypatch.setattr(worker, "setup_logging", lambda *args: None)
-    worker.main(["run", "r", "--members", "a,b"])
-    worker.main(["run", "r", "--members", "a,b", "--checkpoint-every", "5"])
-    assert [c[1:3] for c in calls] == [(["a", "b"], 1), (["a", "b"], 5)]
-    with pytest.raises(SystemExit, match="at least 1"):
-        worker.main(["run", "r", "--members", "a", "--checkpoint-every", "0"])
+def test_a_member_runs_in_a_process_of_its_own_and_says_when_a_step_is_committed(workdir, monkeypatch, capsys):
+    import json
+
+    tmp_path, served = workdir
+    worker.prepare("r", {})
+    run_dir = tmp_path / "runs" / "r"
+    for visible in ("", "0,1"):
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+        with pytest.raises(SystemExit, match="one card"):
+            worker.run_member(run_dir, "a", {})
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    with pytest.raises(KeyError):
+        worker.run_member(run_dir, "nobody", {})
+    capsys.readouterr()
+    worker.main(["run", "r", "--member", "a"])
+    assert capsys.readouterr().out == "member a committed step 1 of 2\nmember a committed step 2 of 2\n"
+    assert read_json(run_dir / "members" / "a" / "state.json")["status"] == "done"
+    worker.main(["run", "r", "--member", "a"])  # done: no server, nothing printed
+    assert served == ["r", "r"] and capsys.readouterr().out == ""
+    worker.main(["files", "r", "--member", "a"])
+    files = json.loads(capsys.readouterr().out)
+    assert files == {"resume": ["members/a/state.json", "members/a/writer", "members/a/history.jsonl",
+                                "members/a/checkpoints/step_000002/adapter_config.json",
+                                "members/a/checkpoints/step_000002/adapter_model.safetensors",
+                                "members/a/checkpoints/step_000002/optimizer.pt"],
+                     "records": [f"members/a/{d}/step_{t:06d}.jsonl.gz" for d, ts in (("rollouts", (0, 1)),
+                                                                                    ("probes", (0, 1, 2))) for t in ts],
+                     "adapters": [f"members/a/adapters/step_{t:06d}/{f}" for t in (1, 2)
+                                  for f in ("adapter_config.json", "adapter_model.safetensors")]}
+    with pytest.raises(SystemExit):
+        worker.main(["run", "r", "--members", "a,b"])  # one member per process
 
 
 def test_an_adoption_killed_between_its_two_files_is_completed_not_recorded_twice(workdir, monkeypatch):
@@ -241,34 +269,6 @@ def test_an_adoption_killed_between_its_two_files_is_completed_not_recorded_twic
     assert len(read_json(run_dir / "prepared.json")["adopted"]) == 1
 
 
-def test_a_worker_places_server_and_trainer_as_its_profile_says(monkeypatch):
-    one = worker.config.parse_profile(TINY_PROFILE, "p")
-    two = worker.config.parse_profile({**TINY_PROFILE, "cards": 2}, "p")
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "3")
-    assert worker.placement(one, "m") == ("3", "cuda")
-    with pytest.raises(SystemExit, match="two cards"):
-        worker.placement(two, "m")
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,7")
-    assert worker.placement(two, "m") == ("2", "cuda:1")  # the server on the first, the trainer on the second
-    with pytest.raises(SystemExit, match="one card"):
-        worker.placement(one, "m")
-    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
-    with pytest.raises(SystemExit):
-        worker.placement(one, "m")
-
-
-def test_two_workers_cannot_advance_one_member(tmp_path):
-    run = engine_fakes.FakeRun(engine_fakes.stub_run_dir(tmp_path, "r", [{"id": "a", "seed": 1},
-                                                                         {"id": "b", "seed": 2}]))
-    held = worker.lock_members(run, ["a"])
-    with pytest.raises(SystemExit, match="member a is being advanced by another worker"):
-        worker.lock_members(run, ["b", "a"])
-    for f in held:
-        f.close()
-    with pytest.raises(KeyError):
-        worker.lock_members(run, ["nobody"])
-
-
 # -- end to end, with the real harness -----------------------------------------------------------------------------
 
 
@@ -286,7 +286,7 @@ def trained_run(tmp_path_factory, base_model):
     tmp_path = tmp_path_factory.mktemp("real")
     run = engine_fakes.program_run(engine_fakes.real_run_dir(tmp_path), base_model, tmp_path / "shm")
     base_probe(run)
-    worker.advance(run, ["a", "b"])
+    engine_fakes.run_members(run, ["a", "b"])
     return run.dir
 
 
@@ -335,31 +335,6 @@ def test_the_run_report_reads_phases_once_and_tabulates_every_committed_probe(tr
         n, *counts, flagged = map(int, line.split()[3:])
         assert n == 1 and sum(counts) == n and flagged == 0  # and no reference program shows introspection
     assert "Members that failed: none" in lines
-
-
-def test_a_two_card_worker_resumed_scores_in_its_sampler_thread_and_probes_after(tmp_path, base_model):
-    """The overlapped pipeline with the real harness, as a resumed two-card worker meets it: its first scoring runs
-    in the sampler thread, and the probe after the drain scores in the main thread."""
-    run_dir = engine_fakes.real_run_dir(tmp_path, cards=2)
-    first = engine_fakes.program_run(run_dir, base_model, tmp_path / "shm1")
-    base_probe(first)
-    calls, generate = [], first.sampler.generate
-
-    def killed_at_the_first_rollouts(requests):
-        calls.append(1)
-        if len(calls) == 3:  # after the base probe and the members' step-0 probes
-            raise RuntimeError("killed")
-        return generate(requests)
-    first.sampler.generate = killed_at_the_first_rollouts
-    with pytest.raises(RuntimeError, match="killed"):
-        worker.advance(first, ["a", "b"], overlap=True)
-    resumed = engine_fakes.program_run(run_dir, base_model, tmp_path / "shm2")
-    worker.advance(resumed, ["a", "b"], overlap=True)
-    for m in ("a", "b"):
-        d = run_dir / "members" / m
-        rollouts = read_jsonl_gz(d / "rollouts" / "step_000000.jsonl.gz")
-        assert any(0.3 < r["reward"] < 1 for r in rollouts) and any(r["weight"] != 0 for r in rollouts)
-        assert [p["step"] for p in read_json(d / "state.json")["probes"]] == [0, 1]
 
 
 def test_the_self_test_checks_a_run_s_own_problems(trained_run, capsys, monkeypatch):
@@ -436,8 +411,8 @@ def test_describe_gives_a_job_the_model_the_horizon_and_each_member_s_progress(t
     run_dir = engine_fakes.stub_run_dir(tmp_path, "d", [{"id": "a", "seed": 1}, {"id": "b", "seed": 2},
                                                          {"id": "c", "seed": 3}, {"id": "e", "seed": 4}])
     for member, status, step in (("a", "done", 4), ("b", "failed", 2), ("c", "active", 3)):
-        write_json(run_dir / "members" / member / "state.json", {"id": member, "seed": 0, "status": status,
-                                                                 "step": step, "probes": [], "failure": None})
+        write_json(run_dir / "members" / member / "state.json", {"id": member, "seed": 0, "course": {},
+                                                                 "status": status, "step": step, "probes": []})
     worker.main(["describe", "d"])
     assert json.loads(capsys.readouterr().out) == {
         "run": "d", "model": "tiny", "steps": 4,

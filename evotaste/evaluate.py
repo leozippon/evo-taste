@@ -42,10 +42,10 @@ BLIND_TAG = "blind"  # the tag of a run's blind evaluation, which only evotaste.
 
 
 def kept_steps(run: Run, member_id: str) -> list[int]:
-    """The steps at which the member's adapter is kept: its committed probe steps."""
-    run.cfg.member(member_id)  # an unknown member fails here
+    """The steps at which the member's adapter is kept: those of its course's `keep` that it has committed."""
     state = load_state(run.dir, member_id)
-    return [] if state is None else [p["step"] for p in state.probes]
+    keep = run.cfg.training_of(run.cfg.member(member_id)).keep  # an unknown member fails here
+    return [] if state is None else [s for s in keep if s <= state.step]
 
 
 def resolve_adapter(run: Run, label: str) -> Path | None:
@@ -55,9 +55,9 @@ def resolve_adapter(run: Run, label: str) -> Path | None:
     member_id, _, step = label.partition("@")
     kept = kept_steps(run, member_id)
     if not kept or (step and int(step) not in kept):
-        raise SystemExit(f"{label}: no kept adapter (those of {member_id}: steps {kept}; adapters are kept at probe "
-                         "steps)")
-    return run.dir / "members" / member_id / "checkpoints" / f"step_{int(step) if step else kept[-1]:06d}"
+        raise SystemExit(f"{label}: no kept adapter (those of {member_id}: steps {kept}; adapters are kept at the "
+                         "steps training.keep names)")
+    return run.dir / "members" / member_id / "adapters" / f"step_{int(step) if step else kept[-1]:06d}"
 
 
 def expand_adapters(run: Run, specs: list[str]) -> list[str]:

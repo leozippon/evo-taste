@@ -1,17 +1,23 @@
 """A member's life: it starts as the base model, then learns step by step from its own attempts, is probed at fixed
-steps, and resumes from its last checkpoint after any stop.
+steps, and resumes from its last committed step after any stop. One process advances one member.
 
-A member lives in runs/<run>/members/<id>/; its state.json is rewritten only at checkpoints and is the commit point
-for resume. Every sampling request carries a seed derived from the member's seed and the request's place (step,
-problem), so two members differ by construction and a rerun is as reproducible as the sampler allows.
+A member lives in <run>/members/<id>/ (member_files lists its files by class). Every step is committed: its records,
+then the one resumable checkpoint, then state.json, the only commit point, which names the checkpoint by its hashes.
+A process takes a member by writing its token into `writer` and checks before every write that the token is still
+its own, so of two processes on one member exactly one goes on. Every sampling request carries a seed derived from
+the member's seed and the request's place (step, problem), so two members differ by construction and a step done
+again after a stop is the same draw, as reproducible as the sampler allows.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
+import os
 import shutil
 import time
+import uuid
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -25,16 +31,16 @@ from evotaste.prompts import check_template, prompt_ids
 from evotaste.records import append_jsonl, filter_jsonl, now, read_json, read_jsonl, write_json, write_jsonl_gz
 from evotaste.sampler import Request, Sample
 from evotaste.seeds import stable_seed
-from evotaste.trainer import (MemberWeights, NonFiniteError, Sequence, advantages, gpu_processes, length_returns,
+from evotaste.stages import sha256_file
+from evotaste.trainer import (MemberWeights, NonFiniteError, Sequence, adapter_sha256, advantages, length_returns,
                               load_optimizer)
 
 log = logging.getLogger(__name__)
 
-# The limits of the policy-consistency check are the model profile's (`check`; what they separate:
-# docs/dev/ENGINE_NOTES.md). A CUDA out-of-memory error in the trainer (a co-tenant took memory on the shared card) is
-# retried from clean state: OOM_ATTEMPTS tries, OOM_WAIT_S apart (about 15 minutes in all), then the error propagates.
-OOM_ATTEMPTS = 10
-OOM_WAIT_S = 100
+# A process that takes a member waits this long before it touches the member's files, so that a process that held
+# the member before, and checked its token just before a write, has made that write: no file of the member changes
+# under the newcomer's feet. A process that stalls longer than this between its check and its write is not covered.
+GRACE_S = 30
 
 
 def check_sample(lengths: list[int], rollouts: int, min_tokens: int, min_rollouts: int) -> list[int]:
@@ -55,23 +61,6 @@ def _check_passes(stats: dict, limits: config.Check) -> bool:
     deviation = abs(stats["deviation"])  # negative when the base model was served: its samples are unlikely to the member
     return (stats["token_mean_abs"] <= limits.token_mean_abs + limits.token_mean_abs_per_deviation * deviation
             and stats["seq_abs_per_token"] <= limits.seq_abs_per_token + limits.seq_abs_per_token_per_deviation * deviation)
-
-
-def retry_on_oom(policy, what: str, fn):
-    """fn() with retries after CUDA out-of-memory errors. fn must not change anything before it succeeds (the
-    trainer's scoring and updates copy a member's tensors and optimizer state in, and out only at the very end), so
-    a retry computes exactly what an uninterrupted call would have."""
-    for attempt in range(1, OOM_ATTEMPTS + 1):
-        try:
-            return fn()
-        except torch.OutOfMemoryError as e:
-            if attempt == OOM_ATTEMPTS:
-                raise
-            error = str(e).splitlines()[0]
-        policy.release_memory()  # outside the except block, so that the failed frames' tensors are gone
-        log.warning("%s: CUDA out of memory (attempt %d of %d: %s); retrying in %d s. GPU memory now:\n%s",
-                    what, attempt, OOM_ATTEMPTS, error, OOM_WAIT_S, gpu_processes())
-        time.sleep(OOM_WAIT_S)
 
 
 class ConsistencyError(RuntimeError):
@@ -165,30 +154,84 @@ def probe_requests(model: str, run: Run, *seed_parts) -> list[Request]:
                     stable_seed("probe", *seed_parts, i)) for i, p in enumerate(run.probed)]
 
 
+def course(cfg: config.RunConfig, spec: config.MemberSpec) -> dict:
+    """What a member's course is, as the run's config gives it: its training settings and its adapter's shape. A
+    member's state records it, and a state of another course is refused."""
+    return json.loads(json.dumps({"training": dataclasses.asdict(cfg.training_of(spec)),
+                                  "lora": dataclasses.asdict(cfg.lora)}))
+
+
 @dataclass
 class State:
     id: str
     seed: int
-    status: str = "new"  # new (no checkpoint) | active | done | failed
-    step: int = 0  # updates completed (in state.json: at the last checkpoint)
-    probes: list = field(default_factory=list)  # probe summaries up to the last checkpoint
+    course: dict  # course() when the member started
+    status: str = "new"  # new (nothing committed) | active | done | failed
+    step: int = 0  # updates committed
+    probes: list = field(default_factory=list)  # the committed probes' summaries
     failure: dict | None = None  # a failed member's {step, reason}
+    checkpoint: dict | None = None  # the hashes of the checkpoint of `step` (none at step 0: the member is the base model)
 
 
 def load_state(run_dir: Path, member_id: str) -> State | None:
     path = Path(run_dir) / "members" / member_id / "state.json"
-    return State(**read_json(path)) if path.exists() else None
+    if not path.exists():
+        return None
+    try:
+        return State(**read_json(path))
+    except (ValueError, TypeError) as e:
+        raise SystemExit(f"{path} is unreadable ({type(e).__name__}: {e}): the member cannot be resumed") from None
+
+
+def _step(name: str) -> int | None:
+    """The step of a member's record or checkpoint name (step_TTTTTT...), or None for a name of no step (a file in
+    the making, whose name starts with '.')."""
+    return int(name[5:11]) if name.startswith("step_") else None
+
+
+def member_files(run_dir: Path, member_id: str) -> dict[str, list[str]]:
+    """A member's committed files by class, as paths relative to the run's directory:
+    - resume: what resumes the member (state.json, writer, history.jsonl and the one checkpoint), never to be removed;
+    - records: the steps' and probes' records, which no process of the member reads again once they are committed, so
+      they may be copied away and removed while the member runs;
+    - adapters: the adapters kept for evaluation (training.keep), which evaluation reads where they are."""
+    run_dir = Path(run_dir)
+    d, state = run_dir / "members" / member_id, load_state(run_dir, member_id)
+    if state is None:
+        return {"resume": [], "records": [], "adapters": []}
+
+    def under(sub: str, keep) -> list[Path]:
+        return sorted(p for p in (d / sub).glob("step_*/**/*" if sub in ("checkpoints", "adapters") else "step_*")
+                      if p.is_file() and keep(_step(p.relative_to(d / sub).parts[0])))
+
+    probed = {p["step"] for p in state.probes}
+    kept = {s for s in config.load(run_dir / "config.yaml").training.keep if s <= state.step}
+    resume = [p for p in (d / "state.json", d / "writer", d / "history.jsonl") if p.exists()]
+    resume += under("checkpoints", lambda s: state.checkpoint is not None and s == state.step)
+    records = under("rollouts", lambda s: s < state.step) + under("probes", lambda s: s in probed)
+    return {cls: [str(p.relative_to(run_dir)) for p in files]
+            for cls, files in (("resume", resume), ("records", records), ("adapters", under("adapters", kept.__contains__)))}
+
+
+def _sync(path: Path) -> None:
+    """Flush a file, or a directory with the files in it, to the disk."""
+    for p in [*sorted(path.iterdir()), path] if path.is_dir() else [path]:
+        fd = os.open(p, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 class Member:
-    def __init__(self, run: Run, member_id: str):
+    def __init__(self, run: Run, member_id: str, token: str | None = None):
         self.run = run
         self.spec = run.cfg.member(member_id)
         self.training = run.cfg.training_of(self.spec)
         self.dir = run.dir / "members" / member_id
-        self.state = load_state(run.dir, member_id) or State(member_id, self.spec.seed)
-        if self.state.seed != self.spec.seed:
-            raise RuntimeError(f"{self.dir}: started with seed {self.state.seed}, the config says {self.spec.seed}")
+        self.token = token or uuid.uuid4().hex  # this process's hold on the member
+        self.taken: float | None = None  # when it took the member (time.monotonic)
+        self.state = State(member_id, self.spec.seed, course(run.cfg, self.spec))
         self.weights: MemberWeights | None = None
         self.version: str | None = None  # adapter version currently served for this member
         self.fault: str | None = None  # why the current step could not be made at its first try, if so
@@ -208,37 +251,86 @@ class Member:
     def checkpoint_dir(self, step: int) -> Path:
         return self.dir / "checkpoints" / f"step_{step:06d}"
 
+    def adapter_dir(self, step: int) -> Path:
+        return self.dir / "adapters" / f"step_{step:06d}"
+
+    # -- holding the member --------------------------------------------------------------------------------------
+    def take(self) -> None:
+        """Take the member for this process: its token in `writer`. A process that held it before stops at its next
+        write (mine)."""
+        self.dir.mkdir(parents=True, exist_ok=True)
+        write_json(self.dir / "writer", self.token)
+        self.taken = time.monotonic()
+
+    def mine(self) -> None:
+        """Before every write: the member is still this process's. If another process has taken it since, this one
+        stops at once, writing nothing more."""
+        path = self.dir / "writer"
+        holder = read_json(path) if path.exists() else None
+        if holder != self.token:
+            raise SystemExit(f"{self.id} was taken by another process (writer {holder}, this process {self.token}): "
+                             "this one stops without writing")
+
     # -- start and resume ----------------------------------------------------------------------------------------
     def restore(self) -> None:
-        """A member without a checkpoint starts from scratch: fresh LoRA tensors from its seed (B = 0, so it is the
-        base model). Any other is brought back to its last checkpoint: records of later steps are discarded and the
-        weights and optimizer state loaded from it."""
+        """Bring the member back to its last committed step, after the grace period that lets a process that held it
+        before finish the write it was in. Whatever a step in flight left (records, a checkpoint, a kept adapter, a
+        probe, files in the making) is discarded, and the checkpoint is loaded only if it has the hashes the state
+        names. Refused: an unreadable state, a state of another seed or course, a committed step without its history
+        line, a checkpoint that is missing or differs."""
+        wait = GRACE_S - (time.monotonic() - self.taken)
+        if wait > 0:
+            log.info("%s taken; waiting %.0f s before touching its files", self.id, wait)
+            time.sleep(wait)
+        self.mine()
+        state = load_state(self.run.dir, self.id)
+        if state is not None:
+            if state.seed != self.spec.seed:
+                raise SystemExit(f"{self.dir}: started with seed {state.seed}, the config says {self.spec.seed}")
+            if state.course != self.state.course:
+                raise SystemExit(f"{self.dir}: started on the course {state.course}, the config now gives "
+                                 f"{self.state.course}")
+            self.state = state
         if self.finished:
             return
+        self.discard_leftovers()
         s = self.state.step
-        if self.state.status == "new":
-            for sub in ("rollouts", "probes", "checkpoints"):
-                shutil.rmtree(self.dir / sub, ignore_errors=True)
-            (self.dir / "history.jsonl").unlink(missing_ok=True)
-            self.weights = self.run.policy.new_member(self.state.seed)
+        committed = [r["step"] for r in read_jsonl(self.dir / "history.jsonl")]
+        if committed != list(range(s)):
+            raise SystemExit(f"{self.dir}: step {s} is committed, but the history holds the steps {committed}")
+        if self.state.checkpoint is None:
+            if s != 0:
+                raise SystemExit(f"{self.dir}: step {s} is committed without a checkpoint")
+            self.weights = self.run.policy.new_member(self.state.seed)  # B = 0: the base model
             return
+        ckpt, expected = self.checkpoint_dir(s), self.state.checkpoint
+        optimizer = ckpt / "optimizer.pt"
+        found = {"adapter_sha256": adapter_sha256(ckpt) if (ckpt / "adapter_model.safetensors").exists() else None,
+                 "optimizer_sha256": sha256_file(optimizer) if optimizer.exists() else None}
+        if found != expected:
+            raise SystemExit(f"{ckpt} is not the checkpoint state.json commits: it has {found}, the state names "
+                             f"{expected}")
+        self.weights = MemberWeights(self.run.policy.load_adapter(ckpt), load_optimizer(optimizer))
+        log.info("%s resumed at step %d from %s", self.id, s, ckpt)
+
+    def discard_leftovers(self) -> None:
+        """Remove what is not committed: the records of the committed step and later (a probe's only if the state
+        does not hold its summary), every checkpoint but the committed one, adapters kept after it, the history lines
+        of the step in flight, and files in the making."""
+        s, probed = self.state.step, {p["step"] for p in self.state.probes}
+        kept = set(self.training.keep)
+        committed = {"rollouts": lambda t: t is not None and t < s, "probes": lambda t: t in probed,
+                     "checkpoints": lambda t: self.state.checkpoint is not None and t == s,
+                     "adapters": lambda t: t is not None and t <= s and t in kept}
+        for sub, keep in committed.items():
+            for path in sorted((self.dir / sub).glob("*")) if (self.dir / sub).is_dir() else []:
+                if not keep(_step(path.name)):
+                    shutil.rmtree(path) if path.is_dir() else path.unlink()
+                    log.info("%s: discarded %s, left by a step in flight", self.id, path.relative_to(self.dir))
+        for path in self.dir.glob(".*"):  # a state, writer or history in the making
+            path.unlink()
+        self.mine()
         filter_jsonl(self.dir / "history.jsonl", lambda r: r["step"] < s)
-        for path in (self.dir / "rollouts").glob("step_*"):
-            if int(path.name[5:11]) >= s:
-                path.unlink()
-        for path in (self.dir / "probes").glob("step_*"):
-            if int(path.name[5:11]) > s:
-                path.unlink()
-        for path in (self.dir / "checkpoints").iterdir():
-            if path.name.endswith(".tmp") or int(path.name[5:11]) > s:
-                shutil.rmtree(path)
-        ckpt = self.checkpoint_dir(s)
-        optimizer = load_optimizer(ckpt / "optimizer.pt")
-        updated = any(r["sequences"] > 0 for r in read_jsonl(self.dir / "history.jsonl"))
-        if optimizer is None and updated:  # a lost file must not silently restart AdamW
-            raise RuntimeError(f"{ckpt}: optimizer.pt is missing, but {self.id} has made updates before step {s}")
-        self.weights = MemberWeights(self.run.policy.load_adapter(ckpt), optimizer)
-        log.info("%s resumed from %s", self.id, ckpt)
 
     def publish(self) -> dict:
         """Hand the current weights to the sampler as a new adapter version (bf16, as vLLM serves them); returns the
@@ -261,10 +353,10 @@ class Member:
                         stable_seed("rollout", self.state.seed, self.state.step, j)) for j, p in enumerate(batch)]
 
     def update(self, batch: list[dict], samples: list[list[Sample]], scored: tuple[list[dict], float],
-               generate_s: float, batch_members: int) -> None:
+               generate_s: float) -> None:
         """One update on this step's rollouts, with their records as `rollout_records` scored them: each attempt is
         weighted by its return (the reward less the length deduction) relative to the member's other attempts at the
-        same problem. Then publish the new weights, record the step and advance the step counter."""
+        same problem. Then commit the step and publish the new weights."""
         t, policy, tr = self.state.step, self.run.policy, self.training
         flat, score_s = scored
         seqs, sampler_lps, records, groups = [], [], [], 0
@@ -280,24 +372,19 @@ class Member:
                 sampler_lps.append(s.token_logprobs)
                 records.append({"step": t, "position": j, "attempt": k, **r, "return": g, "weight": w})
         t0 = time.perf_counter()
-        check = retry_on_oom(policy, f"{self.id} step {t} check",
-                             lambda: self.consistency_check(seqs, sampler_lps, tr.rollouts))
+        check = self.consistency_check(seqs, sampler_lps, tr.rollouts)
         check_s = time.perf_counter() - t0
-        stats = retry_on_oom(policy, f"{self.id} step {t} update", lambda: policy.update(self.weights, seqs, tr.lr))
-        publish = self.publish()
-        t0 = time.perf_counter()
-        write_jsonl_gz(self.dir / "rollouts" / f"step_{t:06d}.jsonl.gz", records)
+        stats = policy.update(self.weights, seqs, tr.lr)
         summary = summarize(records)
-        append_jsonl(self.dir / "history.jsonl", {
+        self.commit(records, {
             "step": t, "time": now(), "version": self.version, "reward": summary["score"],
             "return": _mean(r["return"] for r in records), "valid": summary["valid"],
             "reward_by_family": summary["score_by_family"], "completion_tokens": summary["completion_tokens"],
             "truncated": summary["truncated"], "groups": groups, "problems": len(batch), **stats, "check": check,
-            "timing": {"generate_s": round(generate_s, 3), "batch_members": batch_members,
-                       "score_s": round(score_s, 3), "check_s": round(check_s, 3), "update_s": stats["update_s"],
-                       "publish_s": round(sum(publish.values()), 3), "publish": publish,
-                       "write_s": round(time.perf_counter() - t0, 3)}})
-        self.state.step, self.fault = t + 1, None
+            "timing": {"generate_s": round(generate_s, 3), "score_s": round(score_s, 3), "check_s": round(check_s, 3),
+                       "update_s": stats["update_s"]}})
+        self.fault = None
+        self.publish()
 
     def step_failed(self, error: Exception) -> None:
         """The step's update could not be made (one of FAULTS; the member is as it was before it). The first time, the
@@ -312,11 +399,12 @@ class Member:
             self.fail(f"step {self.state.step} could not be made twice: {type(error).__name__}: {error}")
 
     def fail(self, reason: str) -> None:
-        """The member has failed: it stops for good, recorded with the step and the reason, with the weights it has.
-        It is neither rescued nor replaced, and it stays in the population with its last kept adapter."""
+        """The member has failed: it stops for good, recorded with the step and the reason, with the weights of its
+        committed step. It is neither rescued nor replaced, and it stays in the population with its last kept
+        adapter."""
         self.state.status, self.state.failure = "failed", {"step": self.state.step, "reason": reason}
         log.warning("%s failed at step %d: %s", self.id, self.state.step, reason)
-        self.commit()
+        self.write_state()
 
     def consistency_check(self, seqs: list[Sequence], sampler_lps: list[list[float]], rollouts: int) -> dict:
         """Re-score part of the batch with the trainer; fail loudly unless it matches the sampler within the model
@@ -355,22 +443,23 @@ class Member:
                 "seq_mean_abs": round(sum(seq_abs) / len(seq_abs), 4),
                 "seq_abs_per_token": round(sum(seq_abs) / tokens, 5), "deviation": round(deviation / tokens, 5)}
 
-    # -- probes and checkpoints ----------------------------------------------------------------------------------
+    # -- probes and commits --------------------------------------------------------------------------------------
     def probe_due(self) -> bool:
-        return self.state.step % self.run.cfg.probes.every == 0 or self.state.step >= self.training.steps
-
-    def checkpoint_due(self, every: int) -> bool:
-        return self.state.step % every == 0
+        """A probe of the committed weights every `probes.every` steps and after the last step, once."""
+        s = self.state.step
+        return ((s % self.run.cfg.probes.every == 0 or s >= self.training.steps)
+                and s not in [p["step"] for p in self.state.probes])
 
     def probe_requests(self) -> list[Request]:
         return probe_requests(self.version, self.run, self.state.seed, self.state.step)
 
     def finish_probe(self, samples: list[list[Sample]]) -> None:
-        """Record the probe at the current step, apply the failure rule, write the checkpoint (which keeps this
-        step's adapter) and commit the state. A member whose probe score on the training families is below half the
-        base model's at two consecutive probes has failed."""
+        """Record the probe of the committed step (its records, then the state with its summary) and apply the
+        failure rule: a member whose probe score on the training families is below half the base model's at two
+        consecutive probes has failed. After the probe of the last step the member is done."""
         s = self.state.step
         records = [{"step": s, **r} for r in attempt_records([(p, g[0]) for p, g in zip(self.run.probed, samples)])]
+        self.mine()
         write_jsonl_gz(self.dir / "probes" / f"step_{s:06d}.jsonl.gz", records)
         summary = {"step": s, "time": now(), **summarize(records)}
         floor = 0.5 * self.run.base_probe["score_by_role"]["training"]
@@ -383,39 +472,56 @@ class Member:
             log.warning("%s failed at step %d: %s", self.id, s, self.state.failure["reason"])
         else:
             self.state.status = "done" if s >= self.training.steps else "active"
-        self.commit()
+        self.write_state()
         log.info("%s probe at step %d: score %s, valid %s", self.id, s,
                  {k: round(v, 3) for k, v in summary["score_by_role"].items()},
                  {k: round(v, 3) for k, v in summary["valid_by_role"].items()})
 
-    def light_checkpoint(self) -> None:
-        """What resume needs (adapter, optimizer, state) at the current step, without a probe."""
-        self.commit()
-        log.info("%s light checkpoint at step %d", self.id, self.state.step)
-
-    def commit(self) -> None:
-        """Write the checkpoint of the current step (fp32 adapter and optimizer state: exact resume), then state.json,
-        the commit point; then keep only what is still needed: the adapters of the probe steps (evaluation may name
-        them) and the current checkpoint, which alone keeps its optimizer state. A step is committed once, with one
-        exception: a member that fails at a step it could not make, which has the weights and optimizer state of
-        that step's checkpoint if there is one. That checkpoint is kept as it is and only the state is written, so
-        that no kill can leave the committed step without its checkpoint."""
-        final = self.checkpoint_dir(self.state.step)
-        if not final.exists():
-            tmp = final.with_name(final.name + ".tmp")
-            shutil.rmtree(tmp, ignore_errors=True)
-            self.run.policy.save_adapter(self.weights, tmp)
-            if self.weights.optimizer is not None:
-                torch.save(self.weights.optimizer, tmp / "optimizer.pt")
-            tmp.rename(final)
-        elif self.state.status != "failed":
-            raise RuntimeError(f"{final} exists: step {self.state.step} of {self.id} is committed already")
+    def write_state(self) -> None:
+        self.mine()
         write_json(self.dir / "state.json", dataclasses.asdict(self.state))
-        probe_steps = {p["step"] for p in self.state.probes}
-        for path in (self.dir / "checkpoints").glob("step_*"):
-            if path == final or path.name.endswith(".tmp"):
-                continue
-            if int(path.name[5:11]) in probe_steps:
-                (path / "optimizer.pt").unlink(missing_ok=True)
-            else:
+
+    def commit(self, records: list[dict], history: dict) -> None:
+        """Commit the step just made, in this order: its records and history line; the checkpoint of the new step
+        (fp32 adapter and optimizer state: exact resume), written under a name of its own, flushed and renamed; the
+        adapter kept for evaluation if `keep` names the step; state.json, the commit point, with the checkpoint's
+        hashes; then the older checkpoint goes. One line on standard output says the step is committed."""
+        t = self.state.step
+        self.mine()
+        write_jsonl_gz(self.dir / "rollouts" / f"step_{t:06d}.jsonl.gz", records)
+        self.mine()
+        append_jsonl(self.dir / "history.jsonl", history)
+        checkpoint = self.save(self.checkpoint_dir(t + 1), exact=True)
+        if t + 1 in self.training.keep:
+            self.save(self.adapter_dir(t + 1), exact=False)
+        self.state.step, self.state.checkpoint, self.state.status = t + 1, checkpoint, "active"
+        self.write_state()
+        self.mine()
+        for path in (self.dir / "checkpoints").iterdir():
+            if path != self.checkpoint_dir(t + 1):
                 shutil.rmtree(path)
+        print(f"member {self.id} committed step {t + 1} of {self.training.steps}", flush=True)
+
+    def save(self, final: Path, exact: bool) -> dict:
+        """Write the weights to the directory `final` (exact: fp32 with the optimizer state; else bf16, as the
+        server serves an adapter) under a name of this process, flushed, then renamed: `final` is whole or absent.
+        A write that fails (a full disk) leaves nothing and stops the member. Returns the hashes of what it wrote."""
+        tmp = final.with_name(f".{final.name}.{self.token}")
+        try:
+            self.run.policy.save_adapter(self.weights, tmp, torch.float32 if exact else torch.bfloat16)
+            if exact and self.weights.optimizer is not None:
+                torch.save(self.weights.optimizer, tmp / "optimizer.pt")
+            _sync(tmp)
+        except Exception as e:
+            shutil.rmtree(tmp, ignore_errors=True)
+            free = shutil.disk_usage(final.parent).free
+            raise SystemExit(f"{self.id}: writing {final} failed ({type(e).__name__}: {e}) with {free / 2**30:.1f} "
+                             f"GiB free there; nothing of it is left, and the member stops at step "
+                             f"{self.state.step}") from e
+        optimizer = tmp / "optimizer.pt"
+        hashes = {"adapter_sha256": adapter_sha256(tmp),
+                  "optimizer_sha256": sha256_file(optimizer) if optimizer.exists() else None}
+        self.mine()
+        tmp.rename(final)
+        _sync(final.parent)
+        return hashes

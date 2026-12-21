@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from evotaste import paths
 
@@ -60,9 +61,22 @@ def _git(*args) -> subprocess.CompletedProcess:
 
 
 def revision(name: str) -> str:
-    """The commit of the code that runs, with `-dirty` when tracked files differ from it; then the diff is kept as
-    logs/<name>/uncommitted-<hash>.patch and logged, so that what ran can be reconstructed."""
-    head = _git("rev-parse", "HEAD").stdout.decode().strip()
+    """The commit of the code that runs. In a git checkout: HEAD, with `-dirty` when tracked files differ from it;
+    then the diff is kept as <logs>/<name>/uncommitted-<hash>.patch and logged, so that what ran can be reconstructed.
+    Elsewhere (a deployed tree): the hash the deploy wrote to the file REVISION at the tree's root. Neither is an
+    error."""
+    try:
+        head = _git("rev-parse", "HEAD")
+    except FileNotFoundError:  # no git on this machine
+        head = None
+    if head is None or head.returncode != 0:
+        path = Path("REVISION")
+        value = path.read_text().strip() if path.is_file() else ""
+        if not value:
+            raise SystemExit("the code's revision is unknown: this is neither a git checkout nor a tree with a "
+                             "REVISION file at its root")
+        return value
+    head = head.stdout.decode().strip()
     files = _git("status", "--porcelain", "--untracked-files=no").stdout.decode().splitlines()
     if not files:
         return head

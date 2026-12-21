@@ -165,8 +165,6 @@ class Policy:
         if self.device.type == "cuda":
             if profile.allocator:  # this process only (torch reads PYTORCH_CUDA_ALLOC_CONF at import; no public setter)
                 torch._C._accelerator_setAllocatorSettings(profile.allocator)
-            if self.device.index is not None:  # the trainer's card of a two-card worker: no context on the other
-                torch.cuda.set_device(self.device)
         if base_model is not None:
             base = base_model
         elif profile.loader == "fp8":

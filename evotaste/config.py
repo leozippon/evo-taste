@@ -61,7 +61,6 @@ class Profile:
     adapter_prefix: str  # the server's name of the decoder layers in adapter keys (PEFT's is "model.layers.")
     loader: str  # the trainer's frozen weights: standard (bf16) | fp8 (8-bit storage, expanded per layer)
     thinking_switch: bool  # the chat template honours enable_thinking=False (else it has no thinking at all)
-    cards: int  # 1: sampler and trainer share a card; 2: the server on the first visible card, the trainer on the second
     server_args: tuple[str, ...]  # `vllm serve` flags beyond the engine's own
     server: Server  # every key given
     token_budget: int  # the trainer's default token budget
@@ -110,10 +109,12 @@ class Length:
 @dataclass(frozen=True)
 class Training:
     """A member's course: `steps` updates, each on `rollouts` attempts at each of the step's `problems` problems of
-    the training stream. Every member takes the same steps of the same problems."""
+    the training stream. Every member takes the same steps of the same problems. The adapters after the updates
+    `keep` names are kept for evaluation (in bf16, as the server serves them)."""
     steps: int
     problems: int
     lr: float
+    keep: tuple[int, ...]
     rollouts: int = 4
     max_tokens: int = 4096
     length: Length = field(default_factory=Length)
@@ -121,7 +122,7 @@ class Training:
 
 @dataclass(frozen=True)
 class Probes:
-    every: int  # probe, and keep the adapter, every `every` steps and after the last step
+    every: int  # probe every `every` steps and after the last step
     max_tokens: int = 4096  # also the limit of evaluation answers
     # fixed settings of each family that a probe uses (default: all of them; evaluation always uses all): a seeded
     # choice made when the run is prepared, the same for the base model, every member and every probe step
@@ -213,11 +214,14 @@ def _check_training(where: str, t: Training) -> None:
         raise ValueError(f"{where}: rollouts must be >= 2")
     if not 0 <= t.length.free < t.max_tokens or t.length.slope < 0:
         raise ValueError(f"{where}: length needs 0 <= free < max_tokens and slope >= 0")
+    if list(t.keep) != sorted(set(t.keep)) or not all(1 <= s <= t.steps for s in t.keep):
+        raise ValueError(f"{where}: keep lists steps from 1 to steps, increasing (no adapter is kept at step 0: it is "
+                         "the base model)")
 
 
 def check_profile(where: str, p: Profile) -> None:
-    if p.loader not in LOADERS or p.cards not in (1, 2):
-        raise ValueError(f"{where}: loader must be one of {LOADERS} and cards 1 or 2")
+    if p.loader not in LOADERS:
+        raise ValueError(f"{where}: loader must be one of {LOADERS}")
     if not p.lora_targets or not p.adapter_prefix.endswith("."):
         raise ValueError(f"{where}: lora_targets must be given and adapter_prefix end with '.'")
     unset = [k for k, v in dataclasses.asdict(p.server).items() if v is None]

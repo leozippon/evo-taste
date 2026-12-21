@@ -45,20 +45,19 @@ def _die_with_parent():  # runs in the child before exec: SIGTERM it when the wo
 
 class Server:
     """A vLLM OpenAI-compatible server of the model directory `model`, served under the name `name` (a run's model
-    name, so that requests do not depend on where the model is stored), on the visible GPU(s), or on `gpu` alone (the
-    first card of a two-card worker), owned by this process. `max_lora_rank` None serves the base model without
+    name, so that requests do not depend on where the model is stored), on the visible GPU, owned by this process. `max_lora_rank` None serves the base model without
     adapter support; `extra_args` are further `vllm serve` flags (the profile's), passed as given."""
 
     def __init__(self, model: Path, name: str, server_cfg, max_lora_rank: int | None, log_path: Path, *,
-                 max_model_len: int = 8192, extra_args: tuple[str, ...] = (), gpu: str | None = None):
+                 max_model_len: int = 8192, extra_args: tuple[str, ...] = ()):
         self.model, self.name, self.cfg, self.rank, self.log_path = model, name, server_cfg, max_lora_rank, log_path
-        self.max_model_len, self.extra_args, self.gpu = max_model_len, tuple(extra_args), gpu
+        self.max_model_len, self.extra_args = max_model_len, tuple(extra_args)
         self.proc: subprocess.Popen | None = None
         self.url = ""
         self.log_start = 0  # where this server's lines begin in its log file
 
     def start(self) -> None:
-        if not (self.gpu or os.environ.get("CUDA_VISIBLE_DEVICES")):
+        if not os.environ.get("CUDA_VISIBLE_DEVICES"):
             raise RuntimeError("pin exactly one GPU with CUDA_VISIBLE_DEVICES before starting a server")
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -75,15 +74,14 @@ class Server:
                     "--max-cpu-loras", str(max(64, 2 * self.cfg.max_loras))]
         cmd += ["--max-num-seqs", str(self.cfg.max_num_seqs),
                 "--max-num-batched-tokens", str(self.cfg.max_num_batched_tokens), *self.extra_args]
-        env = {**os.environ, "VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True",
-               **({"CUDA_VISIBLE_DEVICES": self.gpu} if self.gpu else {})}
+        env = {**os.environ, "VLLM_ALLOW_RUNTIME_LORA_UPDATING": "True"}
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self.log_start = self.log_path.stat().st_size if self.log_path.exists() else 0
         with open(self.log_path, "ab") as out:
             self.proc = subprocess.Popen(cmd, env=env, stdout=out, stderr=subprocess.STDOUT,
                                          start_new_session=True, preexec_fn=_die_with_parent)
-        log.info("vLLM pid %d starting on %s%s (log %s)", self.proc.pid, self.url,
-                 f", GPU {self.gpu}" if self.gpu else "", self.log_path)
+        log.info("vLLM pid %d starting on %s, GPU %s (log %s)", self.proc.pid, self.url,
+                 os.environ["CUDA_VISIBLE_DEVICES"], self.log_path)
 
     def startup_error(self) -> str:
         """The distinct error messages this server wrote to its log, in order and without the log-line prefix (vLLM

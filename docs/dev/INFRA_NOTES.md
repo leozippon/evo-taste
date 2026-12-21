@@ -66,6 +66,8 @@ Greedy text equality is not a test of which weights are served: in bf16, near-ti
 
 ## The 27B on two cards
 
+Measured in November with the two-card worker, server on one card and trainer on the other. That worker is gone with the move to one member per card (at the tag `single-attempt-engine-2026-12-21`); the measurements stand.
+
 The FP8 weights take 27.9 GiB on an L20 with `--language-model-only` (the vision tower is not loaded). The cache is shared by attention tokens and the DeltaNet states: a running sequence holds 3 state blocks (48 DeltaNet layers, 16 per block) plus one attention block per page of tokens, and the recurrent state, not the attention cache, bounds concurrency; `max_num_seqs` must not exceed the number of state blocks (vLLM refuses at start). With prefix caching on, vLLM also keeps a state checkpoint per page; prompts here share little, so the 27B runs with `--no-enable-prefix-caching`. The DeltaNet state is kept in bfloat16 (`--mamba-ssm-cache-dtype bfloat16`), which leaves sampler–trainer agreement unchanged.
 
 With a fixed cache budget vLLM skips its memory profiling, so the cache decides the room left for activations: at 9 GiB the server ran out of memory during a probe beside another user's 2.7 GB process, so the profile gives 8 GiB (41.9 GB on the card with 40 to 55 sequences running); `--kv-cache 9G` suits a card without a co-tenant. On answers of thousands of tokens 8 GiB holds about 109,000 tokens, some 36 full-length sequences, far below `max_num_seqs` 128.

@@ -44,7 +44,7 @@ def check(planted_fn, tmp_path):
 
 def _config(profile):
     return config.parse({"name": "t", "model": "m", "seed": 0, "fixed_seed": 0, "profile": profile,
-                         "training": {"steps": 1, "problems": PROMPTS, "rollouts": K, "lr": 1e-4},
+                         "training": {"steps": 1, "problems": PROMPTS, "rollouts": K, "lr": 1e-4, "keep": [1]},
                          "probes": {"every": 1}, "members": [{"id": "m0", "seed": 1}]})
 
 

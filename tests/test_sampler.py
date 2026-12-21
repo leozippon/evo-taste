@@ -85,12 +85,12 @@ def test_a_server_runs_on_its_card_with_the_profile_flags_and_reports_why_it_fai
         def poll(self):
             return 1
     monkeypatch.setattr(sampler.subprocess, "Popen", Popen)
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,7")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
     cfg = type("S", (), {"kv_cache": "9G", "gpu_memory_utilization": 0.8, "max_num_seqs": 512,
                          "max_num_batched_tokens": 8192, "max_loras": 2})()
     log = tmp_path / "vllm.log"
     log.write_text("ValueError: an error of an earlier server in this file\n")
-    server = sampler.Server(tmp_path / "m", "name", cfg, 32, log, extra_args=("--language-model-only",), gpu="2")
+    server = sampler.Server(tmp_path / "m", "name", cfg, 32, log, extra_args=("--language-model-only",))
     server.start()
     assert started["env"]["CUDA_VISIBLE_DEVICES"] == "2" and started["cmd"][-1] == "--language-model-only"
     # the model's directory, served under the run's name of the model, so that no request names a machine's path
