@@ -51,7 +51,15 @@ The first engine developer read the code and proposed a design, which I approved
 
 ## Families
 
-The first twelve new families are committed with the two corrected statements: orienteering, project scheduling, common supersequence, layered crossing, circle packing, fixed-charge transport, Boolean factorisation, feedback vertex set, Euclidean matching, congested routing, Latin square completion and range assignment. On the development seeds the greedy programs score 0.60 to 0.80 and the strong ones 0.91 to 1.00. They hold no role until the gate and the draw. An independent audit of their checks is running, and the second twelve are being written.
+The first twelve new families are committed with the two corrected statements: orienteering, project scheduling, common supersequence, layered crossing, circle packing, fixed-charge transport, Boolean factorisation, feedback vertex set, Euclidean matching, congested routing, Latin square completion and range assignment. On the development seeds the greedy programs score 0.60 to 0.80 and the strong ones 0.91 to 1.00. They hold no role until the gate and the draw. The second twelve are being written.
+
+An independent audit attacked the twelve with programs of its own.
+
+- **The checks held.** No answer that breaks a stated condition scored above 0 in about 20,000 fuzzed cases per scorer against brute-force checkers, and every generator is a pure function of its seed.
+- **Three families cannot tell good programs apart and are being repaired or removed.** Latin square completion told the model that its grids are permuted cyclic squares, and a 45-line algebraic solver scored 1.000 on all 32 instances. Euclidean matching is solved exactly within the time limit by a 25-line integer program, and its reference was up to 16% above the optimum. Boolean factorisation's reference is the planted value, which its strong program reaches on every instance.
+- **Programs can use an exact solver.** SciPy's integer-programming solver is importable in the sandbox. Every family is now also attacked with the obvious exact formulation, and sizes are chosen so that it does not reach the top within the limit.
+- **One reference value depended on the processor.** Circle packing's reference changed with the BLAS kernel, twice by about 0.3%. The kernel is now pinned where problems are built, and the platform check compares reference values between the two machines.
+- **Shared methods.** Layered crossing and feedback vertex set share their method with linear ordering, a selection family. A rule added to the proposal keeps such families out of the blind draw.
 
 ## Work under way
 
