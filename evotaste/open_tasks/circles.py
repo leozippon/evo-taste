@@ -53,8 +53,8 @@ def reference(instance: dict, seed: int) -> float:
 
 SETTINGS = {  # with fewer circles the search stays far from its best; with radii spread widely, close to the greedy
     "n25-r10-100": {"n": 25, "radii": [10, 100]},
-    "n30-r10-50": {"n": 30, "radii": [10, 50]},
-    "n35-r30-60": {"n": 35, "radii": [30, 60]},
+    "n40-r25-50": {"n": 40, "radii": [25, 50]},
+    "n40-r30-60": {"n": 40, "radii": [30, 60]},
     "n45-r20-50": {"n": 45, "radii": [20, 50]},
     "n50-r30-60": {"n": 50, "radii": [30, 60]},
     "n55-r25-50": {"n": 55, "radii": [25, 50]},
