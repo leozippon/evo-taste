@@ -166,10 +166,22 @@ def _main():
     return fn(*scope["args"], _spec["seed"])
 
 
+def _line(e):
+    """The line of solution.py the error arose at: a syntax error's own, else the program's innermost frame."""
+    if isinstance(e, SyntaxError):
+        return e.lineno if str(e.filename).endswith("solution.py") else None
+    line, tb = None, e.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code.co_filename.endswith("solution.py"):
+            line = tb.tb_lineno
+        tb = tb.tb_next
+    return line
+
+
 try:
     _text = json.dumps({"ok": True, "answer": _main()}, default=_plain)
 except BaseException as _e:
-    _text = json.dumps({"ok": False, "error": (type(_e).__name__ + ": " + str(_e))[:300]})
+    _text = json.dumps({"ok": False, "error": (type(_e).__name__ + ": " + str(_e))[:300], "line": _line(_e)})
 _out.write(_text)
 _out.flush()
 os._exit(0)
@@ -219,6 +231,7 @@ class Run:
     value: float | None  # the objective value when ok
     cpu_s: float
     error: str | None
+    line: int | None = None  # of a crash, the line of the program it arose at, if the harness could tell
 
 
 def _short(text: str) -> str:
@@ -243,7 +256,9 @@ def run_once(fam: Family, program: str, instance: dict, seed: int, limit_s: floa
     try:  # the output is untrusted: the program may have ended the process or written over the harness's output
         out = json.loads(r.stdout)
         if not out["ok"]:
-            return Run("crash", None, None, r.cpu_s, str(out.get("error"))[:ERROR_CHARS])
+            line = out.get("line")
+            return Run("crash", None, None, r.cpu_s, str(out.get("error"))[:ERROR_CHARS],
+                       line if type(line) is int else None)
         answer = out["answer"]
         canonical = json.dumps(answer, sort_keys=True)
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -369,7 +384,8 @@ def score_attempts(jobs: list[tuple[dict, str, str]]) -> list[dict]:
 
 
 def assemble(fam: Family, problem: dict, runs: list[Run | None], repeat: Run | None) -> dict:
-    """The record of one attempt's scoring: per instance its status, value, score, CPU time and error; whether the
+    """The record of one attempt's scoring: per instance its status, value, score, CPU time, error and a crash's line
+    of the program; whether the
     program was reproducible; the attempt's reward (the mean instance score) and whether every instance was valid."""
     k = len(problem["instances"])
     if runs[0] is None:
@@ -381,7 +397,7 @@ def assemble(fam: Family, problem: dict, runs: list[Run | None], repeat: Run | N
     for run, (t, r) in zip(runs, problem["anchors"]):
         s = score(fam, run.value, t, r) if run.status == "ok" and reproducible else 0.0
         out.append({"status": run.status, "value": run.value, "score": s, "cpu_s": round(run.cpu_s, 3),
-                    "error": run.error})
+                    "error": run.error, "line": run.line})
     statuses = [x["status"] for x in out]
     status = ("nondeterministic" if not reproducible else
               "ok" if all(s == "ok" for s in statuses) else next(s for s in statuses if s != "ok"))

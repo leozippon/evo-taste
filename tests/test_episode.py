@@ -1,11 +1,15 @@
-"""Episodes: the practice instances, the program that counts, the feedback for every outcome (real sandbox runs), and
-whole episodes with a stand-in model that answers by a script and the real sandbox."""
+"""Episodes: the practice instances, the program that counts, the feedback for every outcome (real sandbox runs) and
+its longest form inside the context, and whole episodes with a stand-in model that answers by a script and the real
+sandbox."""
+
+import os
+from pathlib import Path
 
 import pytest
 
 from evotaste import config, episode
 from evotaste.episode import TEXTS
-from evotaste.open_tasks import family, harness, problems
+from evotaste.open_tasks import family, harness, problems, roles
 from evotaste.open_tasks.core import program_text
 from evotaste.prompts import THINK_OFF
 from evotaste.sampler import Sample
@@ -88,7 +92,7 @@ def test_the_feedback_says_what_came_of_each_practice_instance(run_dir):
                           f"{TEXTS['this counts'].format(score=scored['ok']['reward'])} {TEXTS['rule']}",
                           TEXTS["ask"]]
     # a syntax error names its line, which is the program's line as the model wrote it
-    assert all(x["error"].startswith("SyntaxError") and "(solution.py, line 2)" in x["error"]
+    assert all(x["error"].startswith("SyntaxError") and "(solution.py, line 2)" in x["error"] and x["line"] == 2
                for x in scored["crash"]["instances"])
     assert told["crash"] == [opening, *each("crash", lambda x, t, r: f"crashed: {x['error']}, at line 2 of your "
                                                                      "program: `return [0] *`"), given, TEXTS["ask"]]
@@ -111,14 +115,53 @@ def test_the_feedback_says_what_came_of_each_practice_instance(run_dir):
         TEXTS["ask"]]
 
 
-def test_a_quoted_line_of_the_program_is_cut_to_a_fixed_length(run_dir):
+# A crash in a function the program calls, whose message and line run past their cuts in four-byte characters
+LONGEST_CRASH = ("def fail():\n    raise ValueError('\U0001D11E' * 1000)  # " + "\U00010348" * 100 + "\n\n"
+                 "def pack(sizes, capacity, seed):\n    return fail()\n")
+
+
+def test_a_crash_names_the_line_it_arose_at_and_both_are_cut_to_fixed_lengths_in_bytes(run_dir):
     p = problems.probe(run_dir)[0]
-    fam = family(p["family"])
-    program = f"def pack(sizes, capacity, seed):\n    return [0] * {'1 + ' * 400}\n"
-    scored = harness.evaluate([(fam, episode.practice(p), program)])[0]
-    told = episode.feedback(scored, program, p, [0.3, 0.0], 4096)
-    quoted = program.split("\n")[1].strip()[:episode.LINE_CHARS]
-    assert f"at line 2 of your program: `{quoted}`" in told and len(quoted) == episode.LINE_CHARS
+    scored = harness.evaluate([(family(p["family"]), episode.practice(p), LONGEST_CRASH)])[0]
+    assert scored["status"] == "crash" and [x["line"] for x in scored["instances"]] == [2, 2]  # where it was raised
+    told = episode.feedback(scored, LONGEST_CRASH, p, [0.3, 0.0], 4096).split("\n")
+    error = "ValueError: " + "\U0001D11E" * 72  # 300 bytes: the harness kept 300 characters
+    quoted = LONGEST_CRASH.split("\n")[1].strip().encode()[:episode.LINE_BYTES].decode(errors="ignore")
+    assert told[1:3] == [f"- practice instance {i}: crashed: {error}, at line 2 of your program: `{quoted}`"
+                         for i in (1, 2)]
+    assert len(error.encode()) == episode.ERROR_BYTES and episode.LINE_BYTES - 4 < len(quoted.encode()) <= 160
+
+
+# The 27B's tokenizer in this machine's model store, read when the tests are collected, before their roots replace it
+TOKENIZER = Path(os.environ.get("EVOTASTE_MODELS", "/nonexistent")) / "Qwen3.8-27B-FP8"
+
+
+@pytest.mark.skipif(not (TOKENIZER / "tokenizer.json").exists(), reason="the 27B's tokenizer is not on this machine")
+def test_four_turns_at_the_limit_fit_the_context_after_the_longest_feedback(run_dir):
+    """The prompt of turn 4 of the longest first message of every training and selection family's setting, after three
+    answers at the limit of 6,144 tokens each followed by the longest feedback there is (both practice instances
+    crashed past both cuts, and not reproducible), leaves the fourth answer's 6,144 tokens in the context of 32,768."""
+    from transformers import AutoTokenizer
+
+    tok = AutoTokenizer.from_pretrained(TOKENIZER)
+    p = problems.probe(run_dir)[0]
+    crashed = {**harness.evaluate([(family(p["family"]), episode.practice(p), LONGEST_CRASH)])[0],
+               "reproducible": False}
+    longest = episode.feedback(crashed, LONGEST_CRASH, p, [0.3, 0.5, 0.0, 0.0], 6144)
+    given = {"status": "ok", "reproducible": True, "instances": [
+        {"status": "ok", "value": -1.234567e-05, "score": 0.3, "cpu_s": 1.99, "error": None, "line": None}] * 2}
+    turn4 = []
+    for name in sorted(n for n, role in roles().items() if role in ("training", "selection")):
+        for setting, params in family(name).settings.items():
+            q = {"family": name, "question": problems.question(family(name), params), "time_limit_s": 2,
+                 "practice": {"anchors": [[-1.234567e-05, -9.876543e-05]] * 2}}
+            first = f"{q['question']}\n\n{episode.given(q)}\n\n{episode.feedback(given, None, q, [0.3], 6144)}"
+            messages = [{"role": "system", "content": "Reason step by step, then give your final answer in exactly the "
+                                                       "form the problem asks for."},
+                        {"role": "user", "content": first}]
+            messages += [{"role": "assistant", "content": ""}, {"role": "user", "content": longest}] * 3
+            turn4.append((len(episode.conversation(tok, messages)) + 4 * 6144, f"{name}/{setting}"))
+    assert max(turn4) <= (32768, ""), max(turn4)
 
 
 # ---------------------------------------------------------------------------------------------------------------

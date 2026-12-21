@@ -5,15 +5,16 @@ trivial program (`given`, valid by construction and scoring TRIVIAL_SCORE) and t
 has `turns` turns, each answered with a complete program, and each answer is followed by its feedback, so a turn's
 prompt is the whole conversation before it. An answer of up to `max_tokens` tokens that reaches the limit is cut off:
 its program is not run and its turn is lost. A prompt that leaves the answer less than its limit in the server's
-`context` stops the episode's caller: by construction (the feedback's every part is bounded) four turns at the
-limit fit the context of 32,768 tokens.
+`context` stops the episode's caller. A feedback's every part has a fixed bound in bytes, and a token is at least a
+byte, so four turns at the limit of 6,144 fit the context of 32,768 tokens by construction (as a test measures with
+the 27B's tokenizer on every family's longest statement).
 
 Feedback comes from the problem's practice instances (open_tasks.problems.build_problem: PRACTICE instances of the
 problem's setting, from seeds of its id alone, so every episode of the problem sees the same ones and none of them is
 hidden): the score's scale, then per instance the score of a valid answer with its objective value beside the
-instance's trivial and reference values and the CPU time against the limit, or what went wrong (the line of the
-program a crash names, cut to LINE_CHARS), then which program counts so far, and the request for an improved complete
-program (`feedback`, worded by TEXTS). Every program is also scored on the hidden instances, which is never shown.
+instance's trivial and reference values and the CPU time against the limit, or what went wrong (the error cut to
+ERROR_BYTES, and the line of the program a crash arose at cut to LINE_BYTES), then which program counts so far, and the
+request for an improved complete program (`feedback`, worded by TEXTS). Every program is also scored on the hidden instances, which is never shown.
 
 Which program counts (`counts`): the given program, until a later turn's program has a strictly higher mean practice
 score; on ties the earliest. The episode's reward is the hidden score of the program that counts after its last turn
@@ -30,7 +31,6 @@ where the episode was played (a member's step and the problem's position, or the
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
 from evotaste.open_tasks import family, roles
@@ -38,7 +38,10 @@ from evotaste.open_tasks.core import program_text
 from evotaste.open_tasks.harness import score_attempts
 from evotaste.sampler import Request, Sample
 
-LINE_CHARS = 160  # a line of the model's program quoted in the feedback is cut to this many characters
+# The parts of a feedback that the program decides are cut to fixed lengths in UTF-8 bytes, so that a feedback has at
+# most a fixed number of tokens whatever the program: an error's message, and a line of the program quoted
+ERROR_BYTES = 300
+LINE_BYTES = 160
 # The words of every episode: what introduces the given program, and the user message after a program, by part. The
 # scale is core.score's: TRIVIAL_SCORE at the anchor t, 1 at the anchor r or better, logarithmic in the gap to r between
 # them (linear below the family's resolution), FLOOR for the least valid answer. A run freezes them into its config.
@@ -69,7 +72,6 @@ TEXTS = {
             "end.",
     "ask": "Give a complete improved program in the same form as before.",
 }
-_LINE = re.compile(r"\(solution\.py, line (\d+)\)")  # where a syntax error is, in the harness's error text
 PRACTICE_KEYS = ("status", "valid", "reproducible", "reward", "instances", "repeat")
 
 
@@ -95,15 +97,20 @@ def _number(v: float) -> str:
     return f"{v:.0f}" if abs(v) >= 1e5 else f"{v:.6g}"
 
 
+def _cut(text: str, n: int) -> str:
+    """`text` cut to at most n bytes of UTF-8, at a character's boundary."""
+    return text.encode()[:n].decode(errors="ignore")
+
+
 def _outcome(x: dict, anchors: list[float], limit: float, code: list[str]) -> str:
     """One practice instance's line: the score of a valid answer with its objective value, the anchors and the CPU
-    time; or what went wrong in the harness's words (the last line of a crash's error, with the program's line that a
-    syntax error names)."""
-    error = (x["error"] or "").strip().rpartition("\n")[2]
+    time; or what went wrong in the harness's words (the last line of a crash's error, with the program's line it
+    arose at when the harness could tell)."""
+    error = _cut((x["error"] or "").strip().rpartition("\n")[2], ERROR_BYTES)
     kind = "blocked" if x["status"] == "late" and not error.startswith("used") else x["status"]
-    n = int(m[1]) if x["status"] == "crash" and (m := _LINE.search(error)) else 0
+    n = x["line"] or 0
     if 0 < n <= len(code) and code[n - 1].strip():
-        error = TEXTS["where"].format(error=error, n=n, code=code[n - 1].strip()[:LINE_CHARS])
+        error = TEXTS["where"].format(error=error, n=n, code=_cut(code[n - 1].strip(), LINE_BYTES))
     values = {} if x["value"] is None else {"value": _number(x["value"]), "trivial": _number(anchors[0]),
                                             "reference": _number(anchors[1])}
     return TEXTS[kind].format(score=x["score"], cpu=x["cpu_s"], limit=limit, error=error, **values)
