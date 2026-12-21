@@ -89,8 +89,8 @@ FAMILY = Family(
          "its orientation (w across, h up) and gets the position [x, y] of its lower left corner, so that it covers "
          "x to x + w across and y to y + h up. Rectangles may touch but not overlap. The smaller the height used, "
          "the largest y + h over all rectangles, the better.",
-    answer="a list `corner` with one entry per rectangle: `corner[i]` is the position [x, y] of rectangle i, two "
-           "integers.",
+    answer="a list `corner` with one entry per rectangle, in the order of `rectangles`, also when your function "
+           "places them in another order: `corner[i]` is the position [x, y] of rectangle i, two integers.",
     validity=("`corner` has len(rectangles) entries, each a list of two integers [x, y];",
               "every rectangle lies in the strip: 0 <= x and x + w <= width, and 0 <= y <= 1000000000;",
               "no two rectangles overlap: they share no area (touching edges or corners is allowed)."),

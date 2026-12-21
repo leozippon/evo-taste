@@ -67,8 +67,9 @@ def describe(p: dict) -> str:
     m = p["agents"]
     return (f"Each has {m} agents and {p['jobs']} jobs; every resource need r is an integer drawn uniformly from 1 "
             f"to 100, and its cost is 111 - r plus an integer drawn uniformly from -10 to 10. Each agent's capacity is "
-            f"0.8 times the total resource all jobs would need on it, divided by {m} and rounded down. Every instance "
-            f"has a valid answer.")
+            f"0.8 times the total resource all jobs would need on it, divided by {m} and rounded down. Capacities are "
+            f"tight: giving every job the agent where it costs least breaks them, and an answer that breaks a "
+            f"capacity scores 0.")
 
 
 def reference(instance: dict, seed: int) -> float:
