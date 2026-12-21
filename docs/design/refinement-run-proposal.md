@@ -1,6 +1,6 @@
 # Proposal: a refinement run
 
-This is a proposal for the run after the long-horizon run. Nothing in it is registered. It says what the long run left open, what has been measured since without training, and what the next run should be. It ends with the decisions that are the user's to make. If it is accepted it becomes a protocol that replaces [protocol.md](protocol.md), and a short training pilot runs before any long run.
+This is the proposal for the run after the long-horizon run. Nothing in it is registered. It says what the long run left open, what has been measured since without training, and what the next run should be. On 21 December the user approved the build, the new families and the training pilot, and moved the phase to the Zenith platform, which changes the platform, the size and the family count as described below. The last section says what is decided and what is checked in again after the pilot. Before the long run the proposal becomes a protocol that replaces [protocol.md](protocol.md).
 
 ## What the long run left open
 
@@ -72,36 +72,47 @@ The recommendation is the 27B.
 | A revision of a working program, when it runs | The same score in 41 to 67% of cases | Better in 45 to 57%, worse in 17 to 23% |
 | What feedback adds over fresh attempts, untrained | −0.02 | 0.00 to −0.04 |
 | Cost of one member for one step of 12 problems, 2 episodes, 4 turns | about 6 card-minutes | about 40 card-minutes |
-| Members a ten-day budget on four cards affords | 16 or more | 8 |
+| Training sixteen members for 150 steps | about 240 card-hours | about 1,600 card-hours |
 | Trained on open tasks before | Yes, the long run | No |
 
-Neither model gains from feedback untrained, so this is a judgment and not a measured advantage. The case for the 27B is that it has what refinement would be made of: programs worth improving, and revisions that go the right way more often than not. The 4B mostly writes the same program again. The price is a population of half the size at seven times the cost per member.
+Neither model gains from feedback untrained, so this is a judgment and not a measured advantage. The case for the 27B is that it has what refinement would be made of: programs worth improving, and revisions that go the right way more often than not. The 4B mostly writes the same program again. The price is seven times the cost per member.
 
 Two things about the 27B are not yet known and are what the training pilot is for. It has only been trained on single-answer problems, and an episode with reasoning is a row of about 10,000 tokens where its trainer has so far handled 4,096.
 
+Zenith has room for a larger model, and its shared disk already holds one of the same family, a mixture-of-experts model of 122 billion parameters with 10 billion active per token. Whether it is worth its cost is measured before it is considered: one census of the untrained model on the same problems, about 15 card-hours. If its episodes score at least 0.05 above the 27B's, it gets a training pilot of its own before the long run's model is fixed. Otherwise the 27B stays. It needs two cards to serve and more to train, so it would cost several times the 27B per member.
+
+## Platform
+
+The run moves from four local cards to Zenith, on cards with 80 GB.
+
+- **Jobs.** Every member trains in a low-priority job of its own. Low-priority jobs cost no card-hours on this account and are the only class it may submit. They can be stopped at any moment, so a member resumes at its last finished step and reproduces what an uninterrupted run would have done. Ranking, harvest and reports are separate commands that read the members' state from disk.
+- **Cards.** Generation and training alternate within a step, so the server and the trainer take turns on one card per member where the local layout held two cards and left each idle half the time. The setup measures whether the restarts cost little enough.
+- **Storage.** Everything is kept in the user's personal storage, which has a hard quota of 100 GiB shared with other projects. The shared dataset disk is read-only for this account and publishing to it is an administrator's act, and the platform's public area is not for personal data. Models that the shared disk already holds are read from there.
+- **Sandbox.** Zenith's containers forbid the kernel namespaces the local sandbox is built on. Programs there run in a second sandbox that confines them by an unprivileged user, a changed root directory and a filter on system calls, with the same limits and the same scoring. It is selected by configuration and tested to give the same scores as the local one.
+- **Scores across platforms.** A program's time limit is processor time, so scores measured on Zenith are compared with baselines measured on Zenith. The untrained model is run again there.
+
 ## Population, horizon and baselines
 
-- **Members.** Eight copies of the 27B, all started from the bare model, differing only in their seed, at one learning rate chosen by the pilot. No member is rescued or replaced. The failure rule of the long run is kept.
+- **Members.** Sixteen copies of the 27B, as many as in the long run, all started from the bare model, differing only in their seed, at one learning rate chosen by the pilot. No member is rescued or replaced. The failure rule of the long run is kept. The idea is about a population and its outliers, and the population is where the platform's room is spent first.
 - **A step.** Twelve generated problems, one of each training family, two episodes each, one update.
 - **Horizon.** 150 steps, 3,600 episodes and 14,400 programs per member, as many programs as a member of the long run wrote. Adapters are kept and members probed every 25 steps.
 - **Baselines.** The untrained model under the same episodes. For the untrained model and for every member, the best of as many fresh attempts of its own, which shows what its turns add. The median member and the member chosen by its training score. The harvest made by the same rule at step 25.
 
 A wide member is left out. Four seeds of it averaged the untrained model's score in the long run, and for a 27B one wide member costs as much as four members.
 
-| Size | Training | Probes, harvest and blind evaluation | Total on four cards |
+| Size | Training | Probes, harvest and blind evaluation | Elapsed, members in parallel |
 |---|---|---|---|
-| 8 members, 150 steps (recommended) | 8 days | 2 days | 10 days |
-| 6 members, 120 steps | 5 days | 1.5 days | 6.5 days |
-| 4B instead: 16 members, 150 steps | 2.5 days | 0.5 day | 3 days |
+| 16 members, 150 steps (planned) | about 1,600 card-hours | about 500 card-hours | 5 to 7 days |
+| 8 members, 150 steps | about 800 card-hours | about 250 card-hours | 5 to 7 days |
 
-These are estimates from the censuses and from the 27B's earlier training. The pilot measures the real cost, and the horizon is fixed after it. One of the four cards has a window of two and a half hours on five days a week reserved for another project. The worker on that card pauses between steps for it, which is in the estimate.
+These are estimates from the censuses and from the 27B's earlier training on the local cards, at 40 card-minutes per member and step. The pilot measures the real cost on Zenith, and the size and the horizon are fixed after it. The elapsed time depends on how often low-priority jobs wait or are stopped.
 
 ## Selection and harvest
 
 The long run ranked members by their mean score on six families, at two learning rates. Three changes make the ranking steadier.
 
 - **One learning rate.** In the long run the rate decided more than the member did: the lower-rate members took seven of the first nine places.
-- **More families that can tell members apart.** Four of the twelve unseen families could not: every valid program scored about the same, or nearly none was valid. From the long run's evaluations, the ranking by six unseen families agrees with the ranking by six others at 0.55. Fourteen usable families would bring that to about 0.74.
+- **More families that can tell members apart.** Four of the twelve unseen families could not: every valid program scored about the same, or nearly none was valid. From the long run's evaluations, the ranking by six unseen families agrees with the ranking by six others at 0.55. Fourteen usable families would bring that to about 0.74, and eighteen to about 0.79.
 - **Ranking by mean rank.** Each selection family ranks the members, and a member's place is its mean rank over the families. One family on which a member is far ahead then counts as one first place and no more. Applied after the fact to the five selection families of the long run that could tell members apart, this rule picks the member that came second of sixteen on the blind families, and agrees with the blind ranking at 0.62 against 0.55 for the registered rule. The report also gives the pick with each family left out in turn.
 
 Members are evaluated the way they train: by full episodes on fixed problems the training stream never draws.
@@ -110,9 +121,9 @@ Members are evaluated the way they train: by full episodes on fixed problems the
 
 The six blind families are spent. The twelve unseen families of the long run become selection families, and the twelve training families stay. New blind families have to be written, and this time a family has to pass a usability gate before it can take a role.
 
-1. **Write** sixteen new families of kinds not yet present, each with its generator, its strict check, its four reference programs and its self-test. The scorers are audited with programs written to cheat them, as before.
+1. **Write** twenty-four new families of kinds not yet present, in two batches of twelve, each with its generator, its strict check, its four reference programs and its self-test. The scorers are audited with programs written to cheat them, as before. The count rose from sixteen with the move to Zenith: a single family says little about a member, so more families sharpen both the selection and the blind test.
 2. **Gate.** The untrained model is run through episodes on every new family and on the twelve old unseen ones. A family passes if its reference programs land where they should, if the episodes' scores spread (not nearly all at the given program's score, and not nearly all the same), and if a reading of its invalid programs finds no sentence in the statement that invites them. A statement may be corrected and the family gated again. The criteria are fixed before the gate is run.
-3. **Draw.** A seeded draw, recorded before it is made, assigns the new families that passed: twelve blind, the rest selection.
+3. **Draw.** A seeded draw, recorded before it is made, assigns the new families that passed: two in three blind, sixteen if all pass, the rest selection.
 4. **Seal.** From the draw on, no model is run on a blind family and nothing about the environment changes, until the harvest ranking is committed.
 
 The gate runs the untrained model on families that will become blind. That is the price of not finding out at the opening that a blind family cannot tell members apart. It is safe because it happens before the draw, on all new families alike, with no member in existence and the environment already fixed.
@@ -132,7 +143,7 @@ The five hypotheses of the long run are kept, read in the new environment, and o
 
 H4's second half is the one the long run refuted, and the environment is built to give it a fair test: with zeros out of the score, what is left to differ is how a member improves a program. H6 separates a member that has learned to refine from one that has only learned to write a better first program.
 
-With eight members the rank correlation in H3 has little power. The comparisons of the harvested member with the untrained model and the median member, which rest on problems and not on members, carry H3.
+With sixteen members the rank correlation in H3 has the modest power it had in the long run. The comparisons of the harvested member with the untrained model and the median member, which rest on problems and not on members, carry H3.
 
 How a member refines is read mechanically from its episodes: how much of the previous program a revision keeps, whether it builds on the best program or on the last, what it does after a crash, whether it spends the time that is left, and the improvement phase of its programs as in the long run. The judge and its readers are kept for pairs of returned programs.
 
@@ -146,7 +157,7 @@ How a member refines is read mechanically from its episodes: how much of the pre
 
 No long run starts before a pilot has shown that training in this environment works at all.
 
-Four members of the 27B, two at each of two learning rates, train for 30 steps, with probes at steps 0, 15 and 30. It takes about a day on four cards. It answers four questions, and the long run goes ahead only if the first three are answered yes at one of the rates.
+Four members of the 27B, two at each of two learning rates, train for 30 steps on Zenith as low-priority jobs, with probes at steps 0, 15 and 30. It takes about 100 card-hours and about a day. It answers four questions, and the long run goes ahead only if the first three are answered yes at one of the rates.
 
 1. **Does it fit and what does it cost?** A step trains without running out of memory, at no more than 60 card-minutes per member.
 2. **Is there a learning signal?** The members' episode scores on the training families rise over the pilot, beyond the noise between probes.
@@ -161,11 +172,12 @@ The pilot's members are not carried into the long run.
 
 | Stage | What | Time |
 |---|---|---|
-| Build | Episodes as the one path for training, probes, evaluation and the census. Credit by turn. Long rows on the 27B trainer. Crash line in the feedback, the two statements, settings recorded. Ranking by mean rank. Readings of how a member refines. | 3 days |
-| Families | Sixteen new families, their audit, the gate, the draw. Runs beside the build. | 3 days |
-| Pilot | Four members, 30 steps. | 1 day |
-| Check-in | The pilot's result and the protocol, before the long run. | |
-| Long run | Training, evaluation, harvest, blind opening, report. | 10 to 11 days |
+| Platform | Environment, weights and code on Zenith. The second sandbox. Submitting, resuming and reading jobs. One job that proves the path. | 1 to 2 days, beside the build |
+| Build | Episodes as the one path for training, probes, evaluation and the census. Credit by turn. Long rows on the 27B trainer. Members as resumable jobs on one card. Crash line in the feedback, the two statements, settings recorded. Ranking by mean rank. Readings of how a member refines. | 3 to 4 days |
+| Families | Twenty-four new families in two batches, their audit, the gate, the draw. Runs beside the build. | 4 days |
+| Pilot | Four members, 30 steps, and the census of the larger model. | 1 to 2 days |
+| Check-in | The pilot's result, the model, the size and the protocol, before the long run. | |
+| Long run | Training, evaluation, harvest, blind opening, report. | 7 to 9 days |
 
 The single-attempt path is removed when episodes replace it. An episode of one turn without a given program is a single attempt, so nothing is lost and one path remains.
 
@@ -177,8 +189,15 @@ The single-attempt path is removed when episodes replace it. An episode of one t
 
 ## Decisions
 
-1. **Environment.** Episodes of four turns with feedback, starting from a given program. Untrained, a turn is worth no more than a fresh attempt, so what the run can newly show is whether training changes that. The cheaper alternative is the same environment with episodes of one turn, which takes zeros out of the score and leaves refinement out.
-2. **Model.** The 27B with eight members, or the 4B with sixteen at a third of the time.
-3. **Size.** Ten days of four cards for the recommended run, or six and a half for the smaller one.
-4. **Families.** Sixteen new families, gated before a seeded draw into twelve blind and four selection.
-5. **Go-ahead** for the build, the families and the training pilot, about four days, after which the long run is checked in again.
+Taken on 21 December, with the user's go-ahead for the phase and its move to Zenith:
+
+1. **Environment.** Episodes of four turns with feedback, starting from a given program. Untrained, a turn is worth no more than a fresh attempt, so what the run can newly show is whether training changes that.
+2. **Platform.** Zenith, low-priority jobs, one card per member, personal storage.
+3. **Families.** Twenty-four new families, gated before a seeded draw into two thirds blind and one third selection.
+4. **Pilot.** Four members of the 27B for 30 steps, and one census of the larger model.
+
+Checked in again after the pilot, before any long run:
+
+1. **Model.** The 27B, unless the larger model's census earns it a pilot of its own.
+2. **Size.** Sixteen members for 150 steps, or fewer if the measured cost says so.
+3. **The protocol** that replaces [protocol.md](protocol.md).
