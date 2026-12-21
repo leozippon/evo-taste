@@ -26,7 +26,7 @@ import torch
 
 from evotaste import paths
 from evotaste.config import Lora, Trainer, load_profile
-from evotaste.prompts import prompt_ids
+from evotaste.episode import conversation
 from evotaste.sampler import Request, Sampler, Server
 from evotaste.trainer import Policy, Sequence
 
@@ -63,7 +63,8 @@ def serve(model: str, model_dir: Path, profile, kv_cache: str, log: Path) -> tup
 
 def generate(server: Server, conversations: int, max_tokens: int) -> dict:
     from transformers import AutoTokenizer
-    prompt = prompt_ids(AutoTokenizer.from_pretrained(server.model, local_files_only=True), PROMPT)
+    tokenizer = AutoTokenizer.from_pretrained(server.model, local_files_only=True)
+    prompt = conversation(tokenizer, [{"role": "user", "content": PROMPT}])
     sampler = Sampler(server.url, server.name, "gpu-check")
     try:
         t0 = time.time()
