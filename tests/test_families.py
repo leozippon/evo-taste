@@ -954,7 +954,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "range-assignment": "n150-uniform", "three-index-assignment": "n60-h1000",
     "communication-tree": "n100-uniform-w100", "sequence-alignment": "k12-l120-c03-i02",
     "lattice-folding": "n80-h40", "graph-drawing": "n50-m130", "maximum-parsimony": "n80-l200-c45",
-    "target-set-selection": "n160-attach-d6-c100", "pairwise-coverage": "k20-l2-4-s12",
+    "target-set-selection": "n250-uniform-d8-c100", "pairwise-coverage": "k20-l2-4-s12",
     "low-autocorrelation": "n48-w10",
 }
 

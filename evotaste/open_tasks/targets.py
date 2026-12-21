@@ -103,16 +103,16 @@ def reference(instance: dict, seed: int) -> float:
     return value(instance, host_call(FAMILY, "strong", instance, seed, REFERENCE_EFFORT))
 
 
-SETTINGS = {  # on larger graphs the strong program's search falls far behind its longer run; with thresholds drawn per
-    # vertex, or equal costs, the standard program comes close to it
-    "n100-uniform-d8-c100": {"n": 100, "graph": "uniform", "degree": 8, "cost": 100},
-    "n120-uniform-d6-c10": {"n": 120, "graph": "uniform", "degree": 6, "cost": 10},
-    "n150-uniform-d8-c100": {"n": 150, "graph": "uniform", "degree": 8, "cost": 100},
-    "n150-attach-d4-c10": {"n": 150, "graph": "attach", "degree": 4, "cost": 10},
-    "n160-attach-d6-c100": {"n": 160, "graph": "attach", "degree": 6, "cost": 100},
-    "n180-attach-d6-c10": {"n": 180, "graph": "attach", "degree": 6, "cost": 10},
-    "n200-uniform-d6-c100": {"n": 200, "graph": "uniform", "degree": 6, "cost": 100},
-    "n200-attach-d8-c100": {"n": 200, "graph": "attach", "degree": 8, "cost": 100},
+SETTINGS = {  # on graphs of 200 vertices or fewer the strong program reaches its longer run on most instances; with
+    # thresholds drawn per vertex, or equal costs, the standard program comes close to it
+    "n250-uniform-d8-c100": {"n": 250, "graph": "uniform", "degree": 8, "cost": 100},
+    "n300-uniform-d6-c100": {"n": 300, "graph": "uniform", "degree": 6, "cost": 100},
+    "n300-attach-d6-c10": {"n": 300, "graph": "attach", "degree": 6, "cost": 10},
+    "n400-attach-d4-c10": {"n": 400, "graph": "attach", "degree": 4, "cost": 10},
+    "n400-uniform-d6-c10": {"n": 400, "graph": "uniform", "degree": 6, "cost": 10},
+    "n500-uniform-d8-c100": {"n": 500, "graph": "uniform", "degree": 8, "cost": 100},
+    "n500-attach-d6-c100": {"n": 500, "graph": "attach", "degree": 6, "cost": 100},
+    "n600-attach-d4-c100": {"n": 600, "graph": "attach", "degree": 4, "cost": 100},
 }
 
 FAMILY = Family(

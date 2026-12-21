@@ -1,24 +1,28 @@
-# Strong: the standard program's elimination, then simulated annealing over orders of the vertices. In an order, the
-# vertices that start are those with fewer neighbours before them than their threshold, and that set works; only the
-# order of neighbours matters, so a vertex's place is a real number and a move puts it between two of its neighbours,
-# usually just after as many of them as its threshold. A move changes the vertex and the neighbours it passes, which
-# are counted at once. Each round anneals from the best order so far, at temperatures from a third of the mean cost
-# down to a fiftieth; the first round is the whole search at EFFORT 1. The cheapest set seen is returned. The amount
-# of search is counted in moves tried, each weighing 6 + the number of neighbours of the vertex moved.
+# Strong: rounds of restarts and repairs. A restart runs the standard program's elimination with each removal score
+# drawn up to NOISE above its value (the very first without), then prunes the starting set: each starting vertex,
+# dearest first, is dropped if the rest still activates every vertex. The rest of a round repairs the best set: up to
+# DROP of its starting vertices are dropped, the vertices the others still activate leave the graph and count for
+# their neighbours, the elimination picks the further vertices to start, and the whole set is pruned; the new set is
+# kept unless it costs more. The first round is the whole search at EFFORT 1, and each further one starts from the
+# best set so far. The amount of search is counted in edge visits: an activation check weighs n + 2m, an
+# elimination ELIMINATION checks.
 import heapq
-import math
 import random
 
 EFFORT = 1.0  # scales the amount of search
-WORK = 3000000  # moves tried at EFFORT 1, each weighing 6 + its vertex's number of neighbours; one round
-HOT, COLD = 1 / 3, 1 / 50  # the temperatures at the start and end of a round, in mean costs
+WORK = 16000000  # edge visits in a round
+SHARE = 0.3  # the share of a round spent on restarts
+NOISE = 0.6  # how far above its value a removal score is drawn
+DROP = 3  # the most starting vertices dropped in a repair
+ELIMINATION = 11  # an elimination's weight in activation checks
 
 
-def eliminate(n, nb, thresholds, costs):
-    nb = [set(x) for x in nb]
-    need = list(thresholds)
+def eliminate(n, nb, thresholds, costs, rng, noise, active):
+    """The vertices to start besides the active ones, which leave the graph and count for their neighbours."""
+    need = [0 if active[v] else max(0, thresholds[v] - sum(active[u] for u in nb[v])) for v in range(n)]
+    nb = [set() if active[v] else {u for u in x if not active[u]} for v, x in enumerate(nb)]
     left = [len(x) for x in nb]
-    gone = [False] * n
+    gone = list(active)
     chosen = []
     ready, short, heap = [], [], []
     version = [0] * n
@@ -30,10 +34,12 @@ def eliminate(n, nb, thresholds, costs):
             short.append(v)
         else:
             version[v] += 1
-            heapq.heappush(heap, (-costs[v] * need[v] / (left[v] * (left[v] + 1)), v, version[v]))
+            score = costs[v] * need[v] / (left[v] * (left[v] + 1)) * (1 + noise * rng.random())
+            heapq.heappush(heap, (-score, v, version[v]))
 
     for v in range(n):
-        file(v)
+        if not gone[v]:
+            file(v)
     while True:
         v = None
         while ready and v is None:
@@ -67,66 +73,54 @@ def start(n, edges, thresholds, costs, seed):
     for u, v in edges:
         nb[u].append(v)
         nb[v].append(u)
-    chosen = eliminate(n, nb, thresholds, costs)
-    # the order in which the chosen set makes the vertices active
-    order, active, count = list(chosen), [False] * n, [0] * n
-    for v in chosen:
-        active[v] = True
-    for u in order:
-        for v in nb[u]:
-            count[v] += 1
-            if not active[v] and count[v] >= thresholds[v]:
-                active[v] = True
-                order.append(v)
-    place = [0.0] * n
-    for i, v in enumerate(order):
-        place[v] = float(i)
-    before = [sum(place[u] < place[v] for u in nb[v]) for v in range(n)]
-    cost = sum(costs[v] for v in range(n) if before[v] < thresholds[v])
-    best, best_set = cost, list(chosen)
-    best_place = list(place)
-    mean = sum(costs) / n
-    hot, cold = mean * HOT, mean * COLD
+    check = n + 2 * len(edges)  # the weight of an activation check
+
+    def closure(chosen):  # the vertices a set makes active, as a mark per vertex, and how many
+        active, count, queue = [False] * n, [0] * n, list(chosen)
+        for v in chosen:
+            active[v] = True
+        for u in queue:
+            for v in nb[u]:
+                count[v] += 1
+                if not active[v] and count[v] >= thresholds[v]:
+                    active[v] = True
+                    queue.append(v)
+        return active, len(queue)
+
+    def prune(chosen):  # each starting vertex, dearest first, dropped if the rest still works; the checks made
+        chosen, checks = list(chosen), len(chosen)
+        for v in sorted(chosen, key=lambda v: -costs[v]):
+            rest = [u for u in chosen if u != v]
+            if closure(rest)[1] == n:
+                chosen = rest
+        return chosen, checks
+
+    def repair(keep):  # the kept vertices, the others found by elimination, all pruned; the work done
+        active = closure(keep)[0]
+        chosen, checks = prune(keep + eliminate(n, nb, thresholds, costs, rng, NOISE if keep or best else 0.0,
+                                                active))
+        return chosen, check * (ELIMINATION + 1 + checks)
+
+    def price(chosen):
+        return sum(costs[v] for v in chosen)
+
+    best = None
     work, total = 0, EFFORT * WORK
     while work < total:
-        place = list(best_place)
-        before = [sum(place[u] < place[v] for u in nb[v]) for v in range(n)]
-        cost = best
-        done, moves = 0, 0  # the work of this round, and its moves
-        while done < WORK and work + done < total:
-            if moves % n == 0:  # places renumbered in their order, so that they stay apart
-                for i, v in enumerate(sorted(range(n), key=place.__getitem__)):
-                    place[v] = float(i)
-            moves += 1
-            temperature = hot * (cold / hot) ** (done / WORK)
-            v = rng.randrange(n)
-            done += 6 + len(nb[v])
-            near = sorted(place[u] for u in nb[v])
-            k = thresholds[v] if rng.random() < 0.7 else rng.randint(0, len(near))
-            low = near[k - 1] if k > 0 else near[0] - 1.0
-            high = near[k] if k < len(near) else near[-1] + 1.0
-            new = low + (high - low) * (0.25 + 0.5 * rng.random())
-            if not low < new < high:
-                continue
-            old = place[v]
-            change = costs[v] * ((k < thresholds[v]) - (before[v] < thresholds[v]))
-            for u in nb[v]:
-                if new < place[u] < old:  # v now before u
-                    change -= costs[u] * (before[u] + 1 >= thresholds[u] > before[u])
-                elif old < place[u] < new:  # v now after u
-                    change += costs[u] * (before[u] - 1 < thresholds[u] <= before[u])
-            if change > 0 and rng.random() >= math.exp(-change / temperature):
-                continue
-            for u in nb[v]:
-                if new < place[u] < old:
-                    before[u] += 1
-                elif old < place[u] < new:
-                    before[u] -= 1
-            before[v] = k
-            place[v] = new
-            cost += change
-            if cost < best:
-                best, best_place = cost, list(place)
-                best_set = [u for u in range(n) if before[u] < thresholds[u]]
+        done = 0
+        while done < SHARE * WORK and work + done < total:  # restarts
+            chosen, spent = repair([])
+            done += spent
+            if best is None or price(chosen) < price(best):
+                best = chosen
+        current = best
+        while done < WORK and work + done < total:  # repairs of the current set
+            drop = set(rng.sample(current, min(len(current), rng.randint(1, DROP))))
+            chosen, spent = repair([v for v in current if v not in drop])
+            done += spent
+            if price(chosen) <= price(current):
+                current = chosen
+                if price(chosen) < price(best):
+                    best = chosen
         work += done
-    return best_set
+    return best
