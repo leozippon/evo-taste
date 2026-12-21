@@ -60,7 +60,7 @@ UNASSIGNED = {"orienteering": "orienteering", "project-scheduling": "project",
               "common-supersequence": "supersequence", "layered-crossing": "crossing",
               "circle-packing": "circles", "fixed-charge-transport": "transport",
               "boolean-factorisation": "factorisation", "feedback-vertex-set": "feedback",
-              "euclidean-matching": "matching"}
+              "euclidean-matching": "matching", "congested-routing": "routing"}
 
 
 class Blind(Exception):

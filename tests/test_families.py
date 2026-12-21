@@ -460,6 +460,22 @@ def test_euclidean_matching_validity():
     ])
 
 
+def test_congested_routing_validity():
+    inst = {"n": 3, "roads": [[0, 1, 2, 1], [1, 2, 2, 1], [0, 2, 5, 1]], "commodities": [[0, 2, 1], [0, 2, 1]]}
+    value = family("congested-routing").value
+    assert value(inst, [[0, 1, 2], [0, 2]]) == 9 and value(inst, [[0, 1, 2], [0, 1, 2]]) == 28
+    assert value(inst, [[0, 2], [0, 2]]) == 20  # 2 units on a road of capacity 1: 5 * 2 + 10 * 1
+    _invalid("congested-routing", inst, COMMON + [
+        [[0, 1, 2]], [[0, 1, 2], [0, 2], [0, 2]], [[0, 1, 2], [1, 2]], [[0, 1, 2], [0, 1]], [[0, 1, 2], [0]],
+        [[0, 1, 2], [0, 1, 0, 2]],  # more than n crossings
+        [[0, 1, 2], [0, 3]], [[0, 1, 2], [0, -1, 2]], [[0, 1, 2], [0, 2.0]], [[0, 1, 2], [0, True]],
+        [[0, 1, 2], [0, NAN]], [[0, 1, 2], "02"], [0, 1, 2],
+    ])
+    line = {"n": 3, "roads": [[0, 1, 2, 1], [1, 2, 2, 1]], "commodities": [[0, 2, 1]]}
+    assert value(line, [[0, 1, 2]]) == 4
+    _invalid("congested-routing", line, [[[0, 2]]])  # no road joins 0 and 2
+
+
 def test_boolean_factorisation_validity():
     inst = {"matrix": [[1, 1, 0], [1, 1, 1], [0, 0, 1]], "rank": 2}
     value = family("boolean-factorisation").value
@@ -526,7 +542,8 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert sorted(n for n in NAMES if family(n).canonical is None) == sorted([
         "bandwidth", "blackbox", "closest-string", "facility-location", "flow-shop", "generalised-assignment",
         "job-shop", "linear-ordering", "max-sat", "quadratic-assignment", "strip-packing", "weighted-tardiness",
-        "circle-packing", "common-supersequence", "fixed-charge-transport", "project-scheduling"])
+        "circle-packing", "common-supersequence", "congested-routing", "fixed-charge-transport",
+        "project-scheduling"])
     # one family hands its programs a function to query, and says what a call's value means
     assert [n for n in NAMES if family(n).called is not None] == ["blackbox"] and family("blackbox").functions == (0,)
     assert family("blackbox").called({"scale": 4.0}, 2.0) == 0.5
@@ -787,7 +804,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20", "common-supersequence": "n8-l60-a4",
     "layered-crossing": "l6-w20-30-d3", "circle-packing": "n55-r25-50", "fixed-charge-transport": "m10-n30-f50-150",
     "boolean-factorisation": "r80-c60-k6-d20-n5", "feedback-vertex-set": "n200-d3",
-    "euclidean-matching": "n200-uniform",
+    "euclidean-matching": "n200-uniform", "congested-routing": "g20-k200-c4-10",
 }
 
 
@@ -871,6 +888,14 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "an index out of range": "answer[:-1] + [[answer[-1][0], len(points)]]",
         "indices as floats": "[[float(a), float(b)] for a, b in answer]",
         "the pairs flattened": "[v for p in answer for v in p]",
+    },
+    "congested-routing": {
+        "a commodity missing": "answer[:-1]",
+        "every path a jump from start to end": "[[p[0], p[-1]] for p in answer]",
+        "paths that stop short": "[p[:-1] if len(p) > 2 else p for p in answer]",
+        "a crossing out of range": "[answer[0] + [n]] + answer[1:]",
+        "a path of more than n crossings": "[answer[0] + (answer[0][-2::-1] + answer[0][1:]) * n] + answer[1:]",
+        "crossings as floats": "[[float(v) for v in p] for p in answer]",
     },
 }
 
