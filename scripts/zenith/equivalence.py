@@ -3,7 +3,7 @@
 set of problems of every family that may be run (training, selection and the families without a role, never a blind
 one), computed on each machine and compared.
 
-  python scripts/zenith/equivalence.py compute OUT.json [--unpinned] [--no-scores]
+  python scripts/zenith/equivalence.py compute OUT.json [--unpinned] [--no-scores] [--builders N]
   python scripts/zenith/equivalence.py compare BASE.json OTHER.json
 
 compute builds every fixed setting of those families from the self-test's development seed, as the self-test does,
@@ -48,14 +48,14 @@ def processor() -> str:
     return "unknown"
 
 
-def compute(out: Path, unpinned: bool, scores: bool) -> None:
+def compute(out: Path, unpinned: bool, scores: bool, builders: int) -> None:
     if unpinned:
         if "OPENBLAS_CORETYPE" in os.environ:
             raise SystemExit("--unpinned needs OPENBLAS_CORETYPE unset before Python starts")
         problems.OPENBLAS_CORETYPE = None  # lifts the builder's refusal for this diagnostic only
     names = open_tasks.families() + sorted(open_tasks.UNASSIGNED)
     t0 = time.time()
-    built = list(problems.build(selftest.jobs(names, 0)))
+    built = list(problems.build(selftest.jobs(names, 0), processes=builders))
     built_s = time.time() - t0
     assessed = references([(family(p["family"]), p) for p in built]) if scores else [{} for _ in built]
     rows = {p["id"]: {"family": p["family"], "anchors": p["anchors"], "practice": p["practice"]["anchors"],
@@ -128,12 +128,13 @@ def main() -> None:
     c.add_argument("out", type=Path)
     c.add_argument("--unpinned", action="store_true")
     c.add_argument("--no-scores", action="store_true")
+    c.add_argument("--builders", type=int, default=problems.WORKERS, help="processes that build problems (speed only)")
     m = sub.add_parser("compare")
     m.add_argument("base", type=Path)
     m.add_argument("other", type=Path)
     args = ap.parse_args()
     if args.cmd == "compute":
-        compute(args.out, args.unpinned, not args.no_scores)
+        compute(args.out, args.unpinned, not args.no_scores, args.builders)
     else:
         sys.exit(compare(*(json.loads(p.read_text()) for p in (args.base, args.other))))
 
