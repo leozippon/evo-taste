@@ -58,7 +58,7 @@ def reference(instance: dict, seed: int) -> float:
 
 
 SETTINGS = {  # denser factors or larger noisy matrices leave the greedy further off, sparse ones of high rank nearer
-    "r60-c60-k4-d25-n3": {"rows": 60, "columns": 60, "rank": 4, "density": 0.25, "noise": 0.03},
+    "r60-c80-k4-d25-n3": {"rows": 60, "columns": 80, "rank": 4, "density": 0.25, "noise": 0.03},
     "r80-c60-k6-d20-n5": {"rows": 80, "columns": 60, "rank": 6, "density": 0.2, "noise": 0.05},
     "r100-c80-k8-d15-n3": {"rows": 100, "columns": 80, "rank": 8, "density": 0.15, "noise": 0.03},
     "r100-c100-k6-d20-n4": {"rows": 100, "columns": 100, "rank": 6, "density": 0.2, "noise": 0.04},
