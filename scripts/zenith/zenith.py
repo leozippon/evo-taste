@@ -98,23 +98,29 @@ def wait(job: str) -> None:
     os.execvp("compute", ["compute", "wait", "zenith", "--id", job])
 
 
-def main() -> None:
+def arguments(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
+    """The tool's own arguments and, for submit, the job's command: everything after the first `--`, so that no
+    option of the tool can end up in the job's command or the other way round."""
+    cut = argv.index("--") if "--" in argv else len(argv)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("deploy").add_argument("commit", nargs="?", default="HEAD")
     s = sub.add_parser("submit")
     s.add_argument("name")
     s.add_argument("--gpus", type=int, default=1)
-    s.add_argument("command", nargs=argparse.REMAINDER)
     for cmd in ("show", "logs", "wait", "cancel"):
         sub.add_parser(cmd).add_argument("id")
-    args = ap.parse_args()
+    args, command = ap.parse_args(argv[:cut]), argv[cut + 1:]
+    if (args.cmd == "submit") != bool(command):
+        ap.error("submit needs a command after --, and no other command takes one")
+    return args, command
+
+
+def main() -> None:
+    args, command = arguments(sys.argv[1:])
     if args.cmd == "deploy":
         deploy(args.commit)
     elif args.cmd == "submit":
-        command = args.command[1:] if args.command[:1] == ["--"] else args.command
-        if not command:
-            sys.exit("submit needs a command after --")
         submit(args.name, args.gpus, command)
     elif args.cmd == "show":
         state = operation(args.id)
