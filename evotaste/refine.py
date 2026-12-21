@@ -1,8 +1,8 @@
 """The refinement census: can a model improve its program from what the sandbox says about it? No training.
 
-  python -m evotaste.refine run runs/<name> --turns 4 --episodes 8 --tag T [--adapter base] [--system S]
+  python -m evotaste.refine run <name> --turns 4 --episodes 8 --tag T [--adapter base] [--system S]
       [--max-tokens N]
-  python -m evotaste.refine report runs/<name> --tag T
+  python -m evotaste.refine report <name> --tag T
 
 A census plays `episodes` episodes (evotaste.episode) of `turns` turns of one adapter at every probe problem of the
 run, each from its family's trivial program, under the system sentence S (prompts.SYSTEM_PROMPT unless given) with
@@ -35,7 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
-from evotaste import config, episode, stages
+from evotaste import config, episode, paths, stages
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
 from evotaste.evaluate import resolve_adapter
 from evotaste.member import Run
@@ -87,7 +87,7 @@ def census(run: Run, out: Path, label: str, turns: int, episodes: int, overrides
     server = run_server(run, overrides, f"refine-{out.name}")
     server.max_model_len = CONTEXT
     with serving(server, run.cfg.name) as sampler:
-        model = run.cfg.profile.path if path is None else sampler.load_existing(label, path)
+        model = run.cfg.model if path is None else sampler.load_existing(label, path)
 
         def make(c: int) -> list[dict]:  # the whole chunk, in run_chunks' generating threads: two chunks in flight
             played = episode.play(run.tokenizer, sampler, model, [jobs[i] for i in stages.jobs_of(out, c)], settings_,
@@ -281,7 +281,7 @@ def report(settings: dict, fg: dict) -> str:
 def write_report(run_dir: Path, tag: str) -> str:
     settings, records = read(run_dir, tag)
     fg = figures(settings, records, BOOT)
-    out = Path("results") / settings["run"] / "refine" / tag
+    out = paths.results() / settings["run"] / "refine" / tag
     out.mkdir(parents=True, exist_ok=True)
     (out / "figures.json").write_text(json.dumps({"settings": settings, **fg}, indent=1))
     text = report(settings, fg)
@@ -293,7 +293,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
-    r.add_argument("run_dir", type=Path)
+    r.add_argument("run_dir", type=paths.run, metavar="run")
     r.add_argument("--turns", type=int, required=True)
     r.add_argument("--episodes", type=int, required=True)
     r.add_argument("--tag", required=True, help="output subdirectory of runs/<name>/refine/")
@@ -302,7 +302,7 @@ def main(argv=None) -> None:
     r.add_argument("--max-tokens", type=int, help="the token limit of an answer, in place of the run's probe limit")
     server_options(r)
     p = sub.add_parser("report")
-    p.add_argument("run_dir", type=Path)
+    p.add_argument("run_dir", type=paths.run, metavar="run")
     p.add_argument("--tag", required=True)
     args = ap.parse_args(argv)
     if args.cmd == "run":

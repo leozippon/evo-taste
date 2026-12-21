@@ -3,7 +3,7 @@
 # that makes twice the attempts at every problem and is never ranked. Schema: evotaste/config.py; every key not written
 # here has the default given there.
 name: smoke
-model: Qwen/Qwen3-4B-Instruct-2507
+model: Qwen3-4B-Instruct-2507
 seed: 2027              # the training stream
 fixed_seed: 20261129    # the fixed problems of probes and evaluation (the census's and pilot H's)
 training:

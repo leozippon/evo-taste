@@ -1,10 +1,11 @@
 # The method comparison of the long run's members (evotaste/method/comparison.py; docs/dev/OPEN_TASKS_NOTES.md,
 # "Method comparison"): every member and the wide baseline at the first probe step after the start and at the horizon,
 # against the base model, against themselves and against each other. Written on 9 December at step 256, before either
-# evaluation existed. The evaluations it reads are the harvest's (scripts/finish_run.sh):
+# evaluation existed. The evaluations it reads are the harvest's, made by scripts/finish_run.sh (at the tag
+# single-attempt-engine-2026-12-21):
 #   scripts/run_eval.sh runs/long-1 final base,population@300 8 <shards>
 #   scripts/run_eval.sh runs/long-1 early population@25 8 <shards>
-run: runs/long-1
+run: long-1
 tags:
   final: [base, m01@300, m02@300, m03@300, m04@300, m05@300, m06@300, m07@300, m08@300, m09@300, m10@300, m11@300,
           m12@300, m13@300, m14@300, m15@300, m16@300, wide@300]
@@ -19,4 +20,4 @@ caps:
   base-base: 144                # every fixed problem the base model solved twice: the floor of all other figures
 lineage_pairs: 30
 judge: configs/judge.yaml
-out: results/long-1/comparison
+out: long-1/comparison

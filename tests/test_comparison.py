@@ -21,7 +21,7 @@ CAPS = {"member-base": 6, "member-member": 4, "lineage": 5, "base-base": 6}
 
 
 def _cfg(tmp_path, **change):
-    cfg = {"run": "runs/x", "tags": {"t2": ["base", *[m for m in LABELS if m.endswith("@2")]],
+    cfg = {"run": "x", "tags": {"t2": ["base", *[m for m in LABELS if m.endswith("@2")]],
                                      "t1": [m for m in LABELS if m.endswith("@1")]},
            "base": "base", "seed": 1, "caps": CAPS, "lineage_pairs": 3, "judge": "configs/judge.yaml",
            "out": "results/x"} | change
@@ -316,7 +316,7 @@ def evaluated(tmp_path, monkeypatch):
     stages.open_stage(out, settings, len(records), len(records))
     write_jsonl_gz(stages.chunk_path(out, 0), records)
     write_json(out / "summary.json", {**settings, "adapters": {label: {} for label in labels}})
-    cfg = cmp.load_config(_cfg(tmp_path, run=str(run_dir), tags={"e4": labels}, out=str(tmp_path / "out")))
+    cfg = cmp.load_config(_cfg(tmp_path, run=run_dir.name, tags={"e4": labels}, out=str(tmp_path / "out")))
     return cfg, run_dir
 
 
@@ -400,7 +400,7 @@ def test_the_judge_stage_asks_once_more_and_the_report_reads_every_stage(evaluat
     def serving(server, name):
         yield JudgeSampler()
     monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda *a, **k: WordTokenizer())
-    monkeypatch.setattr(cmp.config, "model_dir", lambda profile: profile.path)
+    monkeypatch.setattr(cmp.paths, "model", lambda name: name)
     monkeypatch.setattr(cmp, "serving", serving)
     monkeypatch.setattr(judge, "server", lambda j, log_dir, overrides: None)
     monkeypatch.setattr(cmp, "revision", lambda name: "rev")

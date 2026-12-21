@@ -5,7 +5,7 @@ import copy
 import pytest
 import yaml
 
-from evotaste import config
+from evotaste import config, paths
 from tests.conftest import TINY_PROFILE
 
 BASE = {"name": "t", "model": "tiny", "seed": 0, "fixed_seed": 1, "profile": TINY_PROFILE,
@@ -85,7 +85,7 @@ def test_a_config_needs_every_required_key():
 
 def test_model_profiles():
     profiles = yaml.safe_load(config.MODELS_FILE.read_text())
-    assert sorted(profiles) == ["Qwen/Qwen3-4B-Instruct-2507", "Qwen3.8-27B-FP8"]
+    assert sorted(profiles) == ["Qwen3-4B-Instruct-2507", "Qwen3.8-27B-FP8"]
     small, large = (config.load_profile(name) for name in sorted(profiles))
     assert (small.cards, small.loader, small.packed_rows, small.thinking_switch) == (1, "standard", True, False)
     assert (large.cards, large.loader, large.packed_rows, large.thinking_switch) == (2, "fp8", False, True)
@@ -106,14 +106,24 @@ def test_model_profiles():
             config.parse_profile({**TINY_PROFILE, **bad}, "p")
 
 
-def test_weights_are_a_local_directory_and_nothing_is_fetched(tmp_path):
-    profile = config.parse_profile(TINY_PROFILE, "p")
-    # a hub id, no directory, a directory without a model
-    for path in ("Qwen/Qwen3-4B-Instruct-2507", str(tmp_path / "missing"), str(tmp_path)):
-        with pytest.raises(SystemExit, match="nothing is downloaded"):
-            config.model_dir(config.dataclasses.replace(profile, path=path))
-    (tmp_path / "config.json").write_text("{}")
-    assert config.model_dir(config.dataclasses.replace(profile, path=str(tmp_path))) == str(tmp_path)
+def test_weights_are_a_directory_of_the_model_store_and_nothing_is_fetched(tmp_path, monkeypatch):
+    store = tmp_path / "models"
+    (store / "empty").mkdir(parents=True)
+    for name in ("Qwen/Qwen3-4B-Instruct-2507", "missing", "empty"):  # a hub id, no directory, no model in it
+        with pytest.raises(SystemExit, match="holds no config.json"):
+            paths.model(name)
+    (store / "m").mkdir()
+    (store / "m" / "config.json").write_text("{}")
+    assert paths.model("m") == store / "m"
+    assert paths.run("r") == tmp_path / "runs" / "r"
+    for name in ("runs/r", "/abs/r", "..", ""):  # a run is named, never located: it cannot land outside the runs root
+        with pytest.raises(SystemExit, match="is not a run's name"):
+            paths.run(name)
+    for variable in ("EVOTASTE_MODELS", "EVOTASTE_RUNS", "EVOTASTE_RESULTS", "EVOTASTE_LOGS", "EVOTASTE_HANDOFF"):
+        monkeypatch.delenv(variable)  # a root that is needed and not set is an error, never a default
+    for root in (lambda: paths.model("m"), paths.runs, paths.results, paths.logs, paths.handoff):
+        with pytest.raises(SystemExit, match="is not set"):
+            root()
 
 
 def test_the_committed_run_configs_parse():

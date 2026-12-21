@@ -25,14 +25,14 @@ All commands run from the repository root after `source scripts/env.sh`.
 
 | Step | Command |
 |---|---|
-| Self-test of a prepared run's problems (no GPU) | `python -m evotaste.open_tasks.selftest --run runs/<name> [--steps K]` |
+| Self-test of a prepared run's problems (no GPU) | `python -m evotaste.open_tasks.selftest --run <name> [--steps K]` |
 | Self-test on development problems (no GPU) | `python -m evotaste.open_tasks.selftest [--families F,G] [--draws N] [--seed S] [--blind] [--builders N]` |
-| A run at a glance (no GPU) | `python -m evotaste.method.run_report runs/<name> [--out DIR]` |
+| A run at a glance (no GPU) | `python -m evotaste.method.run_report <name> [--out DIR]` |
 | Method comparison: pairs, phase readings (no GPU) | `python -m evotaste.method.comparison pairs\|phases configs/comparison/<name>.yaml` |
 | Method comparison: the judge (one card with 42 GB free) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.method.comparison judge configs/comparison/<name>.yaml [--shard i/n]` |
 | Its report (no GPU) | `python -m evotaste.method.report configs/comparison/<name>.yaml [--labels FILE ...] [--boot 1000]` |
-| Refinement census (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.refine run runs/<name> --turns 4 --episodes 8 --tag T [--adapter base] [--system S] [--max-tokens N]` |
-| Its report (no GPU) | `python -m evotaste.refine report runs/<name> --tag T` |
+| Refinement census (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.refine run <name> --turns 4 --episodes 8 --tag T [--adapter base] [--system S] [--max-tokens N]` |
+| Its report (no GPU) | `python -m evotaste.refine report <name> --tag T` |
 
 ## Families and roles
 
@@ -155,7 +155,7 @@ A step's file is written when all its problems are built, so an interrupted buil
 
 ## Self-test
 
-`python -m evotaste.open_tasks.selftest --run runs/<name>` runs the four reference programs of every family on every hidden instance of the run's fixed problems (and, with `--steps K`, of its first K stream steps), as attempts are scored, and checks on each problem that the trivial, standard and strong programs are valid and reproducible and score within their bands (about 0.3, 0.6 to 0.8, at least 0.9), in that order, and that the invalid program is invalid on every instance. It exits with status 1 when a check fails. This is the check to run on a prepared run before it trains.
+`python -m evotaste.open_tasks.selftest --run <name>` runs the four reference programs of every family on every hidden instance of the run's fixed problems (and, with `--steps K`, of its first K stream steps), as attempts are scored, and checks on each problem that the trivial, standard and strong programs are valid and reproducible and score within their bands (about 0.3, 0.6 to 0.8, at least 0.9), in that order, and that the invalid program is invalid on every instance. It exits with status 1 when a check fails. This is the check to run on a prepared run before it trains.
 
 Without `--run` it builds problems from a development seed (`--seed`, a word, where a run's seeds are numbers): every fixed setting of every training and selection family and `--draws` settings drawn from each family's ranges. A setting's score moves by 0.01 to 0.07 with its instances, so this mode shows how much room a setting has; it is not a gate. With `--blind` the blind families are included, under the self-test's own seal (The blind line): their problems are built from the development seed and their own reference programs run on them; no model has any part in it and nothing is kept.
 
@@ -209,7 +209,7 @@ A reading's effect is working (improved the answer on some instance), changed (c
 
 ## A run at a glance
 
-`python -m evotaste.method.run_report runs/<name>` prints, per member and committed probe step and for the base model's probe, the mean score, the mean score of valid programs and the share of valid programs by role, the answer length and the share cut off, the deviation of the probed adapter from the base model, and, from the instrument applied to the probe's valid programs, the share with an improvement phase and the share of those that work, by role; then the members that failed, with the step and the reason; the probe attempts of every member, step and role by outcome, with the number whose program shows a sign of introspection; and every member's deviation per update. The instrument's readings are kept per probe under `results/<name>/run-report/readings-<version>/`, so a later call measures only new probes.
+`python -m evotaste.method.run_report <name>` prints, per member and committed probe step and for the base model's probe, the mean score, the mean score of valid programs and the share of valid programs by role, the answer length and the share cut off, the deviation of the probed adapter from the base model, and, from the instrument applied to the probe's valid programs, the share with an improvement phase and the share of those that work, by role; then the members that failed, with the step and the reason; the probe attempts of every member, step and role by outcome, with the number whose program shows a sign of introspection; and every member's deviation per update. The instrument's readings are kept per probe under `results/<name>/run-report/readings-<version>/`, so a later call measures only new probes.
 
 Its last part is the trajectory of the protocol's first hypothesis: at every probe step, for each mechanical feature of method (has a phase, has a working phase, each kind of improvement) that varies there, how much of its variation lies between lineages. The figure is the intraclass correlation of the members on values centred by problem, with its p against member labels shuffled within problems (`stats.between_lineages`, the computation of the comparison report's lineage signature), by role, over the members of the population (baselines apart) and within each learning-rate stratum. A probe is one attempt per member and problem, so at one step the figure is coarse; its course over the probe steps is what the hypothesis is about. A feature that does not vary among the attempts read is left out, and one that varies only between problems has no variation left within them: its row shows `nan`.
 

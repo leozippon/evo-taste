@@ -1,6 +1,6 @@
 """Self-test of the open-task families: their own reference programs on problems, scored as attempts are.
 
-  python -m evotaste.open_tasks.selftest --run runs/<name> [--steps K]     a prepared run's own problems
+  python -m evotaste.open_tasks.selftest --run <name> [--steps K]        a prepared run's own problems
   python -m evotaste.open_tasks.selftest [--families F,G] [--draws N] [--seed S] [--blind] [--builders N]
                                                                             problems from development seeds
 
@@ -30,7 +30,7 @@ import random
 import sys
 from pathlib import Path
 
-from evotaste import open_tasks
+from evotaste import open_tasks, paths
 from evotaste.open_tasks import families, family, problems
 from evotaste.open_tasks.core import BANDS, KINDS
 from evotaste.open_tasks.harness import references
@@ -99,7 +99,8 @@ def run(built: list[dict]) -> int:
 
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", type=Path, help="a prepared run: its fixed problems and its first --steps stream steps")
+    ap.add_argument("--run", type=paths.run, help="a prepared run's name: its fixed problems and its first --steps "
+                                                 "stream steps")
     ap.add_argument("--steps", type=int, default=0, help="with --run: stream steps to include")
     ap.add_argument("--families", help="comma-separated families (default: every registered training and selection "
                                        "family)")

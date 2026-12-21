@@ -1,5 +1,5 @@
-"""What every command shares: its log file under logs/<name>/, the revision of the code it runs, and the launch-time
-server options."""
+"""What every command shares: its log file under the logs root's <name>/, the revision of the code it runs, and the
+launch-time server options."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
+
+from evotaste import paths
 
 log = logging.getLogger("evotaste")
 _STOP_SIGNAL: str | None = None
@@ -24,7 +25,7 @@ def _stop(signum, _frame) -> None:
 
 
 def setup_logging(name: str, label: str) -> Path:
-    path = Path("logs") / name / f"{label}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.log"
+    path = paths.logs() / name / f"{label}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}.log"
     path.parent.mkdir(parents=True, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     handlers = [logging.FileHandler(path), logging.StreamHandler()]
@@ -67,7 +68,7 @@ def revision(name: str) -> str:
         return head
     diff = _git("diff", "HEAD").stdout
     digest = hashlib.sha256(diff).hexdigest()
-    path = Path("logs") / name / f"uncommitted-{digest[:12]}.patch"
+    path = paths.logs() / name / f"uncommitted-{digest[:12]}.patch"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(diff)
     log.warning("working tree dirty: %s; git diff HEAD sha256 %s (saved to %s)", [f.strip() for f in files], digest,

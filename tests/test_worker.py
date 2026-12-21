@@ -11,7 +11,7 @@ from evotaste import member as member_module, worker
 from evotaste.method import run_report
 from evotaste.open_tasks import problems
 from evotaste.open_tasks.harness import SCORING
-from evotaste.records import read_json, read_jsonl, read_jsonl_gz
+from evotaste.records import read_json, read_jsonl, read_jsonl_gz, write_json
 from tests import engine_fakes
 from tests.conftest import TINY_PROFILE, make_policy
 
@@ -30,7 +30,8 @@ def workdir(tmp_path, monkeypatch, base_model):
         cached.cache_clear()
     (tmp_path / "configs").mkdir()
     (tmp_path / "configs" / "models.yaml").write_text(yaml.safe_dump({"tiny": TINY_PROFILE}))
-    (tmp_path / "r.yaml").write_text(yaml.safe_dump(CONFIG, sort_keys=False))
+    (tmp_path / "configs" / "run").mkdir()
+    (tmp_path / "configs" / "run" / "r.yaml").write_text(yaml.safe_dump(CONFIG, sort_keys=False))
     monkeypatch.setattr(worker, "Run", engine_fakes.FakeRun)
     monkeypatch.setattr(worker, "revision", lambda name: "rev")
     monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2))
@@ -49,7 +50,7 @@ def workdir(tmp_path, monkeypatch, base_model):
 
 def test_prepare_freezes_the_config_builds_the_problems_and_probes_the_base_model(workdir, monkeypatch):
     tmp_path, served = workdir
-    worker.prepare(tmp_path / "r.yaml", {})
+    worker.prepare("r", {})
     run_dir = tmp_path / "runs" / "r"
     frozen = yaml.safe_load((run_dir / "config.yaml").read_text())
     assert frozen == {**CONFIG, "profile": TINY_PROFILE}  # the config with its model's profile written into it
@@ -66,14 +67,14 @@ def test_prepare_freezes_the_config_builds_the_problems_and_probes_the_base_mode
     # again: nothing is built or generated twice, and what the run was prepared with stays
     files = {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()}
     monkeypatch.setattr(problems, "build", lambda jobs, **how: pytest.fail("built again"))
-    worker.prepare(tmp_path / "r.yaml", {})
+    worker.prepare("r", {})
     assert served == ["r"] and files == {p: p.read_bytes() for p in run_dir.rglob("*") if p.is_file()}
-    (tmp_path / "r.yaml").write_text(yaml.safe_dump({**CONFIG, "seed": 4}))
+    (tmp_path / "configs" / "run" / "r.yaml").write_text(yaml.safe_dump({**CONFIG, "seed": 4}))
     with pytest.raises(SystemExit, match="exists with a different config"):
-        worker.prepare(tmp_path / "r.yaml", {})
-    (tmp_path / "r.yaml").write_text(yaml.safe_dump({**CONFIG, "name": "other", "profile": TINY_PROFILE}))
+        worker.prepare("r", {})
+    (tmp_path / "configs" / "run" / "r.yaml").write_text(yaml.safe_dump({**CONFIG, "name": "other", "profile": TINY_PROFILE}))
     with pytest.raises(SystemExit, match="the profile comes from"):
-        worker.prepare(tmp_path / "r.yaml", {})
+        worker.prepare("r", {})
     assert not (tmp_path / "runs" / "other").exists()
 
 
@@ -91,12 +92,12 @@ def test_an_interrupted_prepare_continues_and_a_worker_waits_for_it(workdir, mon
             raise KeyboardInterrupt
     monkeypatch.setattr(problems, "write_jsonl_gz", killed_after_the_first_step)
     with pytest.raises(KeyboardInterrupt):
-        worker.prepare(tmp_path / "r.yaml", {})
+        worker.prepare("r", {})
     with pytest.raises(SystemExit, match="has not finished"):
         worker.run_worker(tmp_path / "runs" / "r", ["a"], 1, {}, False)
     monkeypatch.setattr(problems, "write_jsonl_gz", real_write)
     built.clear()
-    worker.prepare(tmp_path / "r.yaml", {})
+    worker.prepare("r", {})
     assert [b.split("/")[1] for b in built] == ["train-1-0", "train-1-1"]  # only what was missing
     assert (tmp_path / "runs" / "r" / "base" / "probe_summary.json").exists()
 
@@ -108,8 +109,8 @@ def test_probes_use_a_recorded_choice_of_fixed_settings_and_evaluation_uses_them
     monkeypatch.setattr(problems, "fixed_jobs", lambda seed: [(f"{f}/s{i}", f, f"s{i}", {}, "t", ()) for f in families
                                                               for i in range(4)])
     config = {**CONFIG, "probes": {**CONFIG["probes"], "settings": 2}}
-    (tmp_path / "r.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
-    worker.prepare(tmp_path / "r.yaml", {})
+    (tmp_path / "configs" / "run" / "r.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+    worker.prepare("r", {})
     run_dir = tmp_path / "runs" / "r"
     record = read_json(problems.probe_path(run_dir))
     chosen = record["problems"]
@@ -148,7 +149,7 @@ def test_probes_use_a_recorded_choice_of_fixed_settings_and_evaluation_uses_them
 
 def test_the_stream_is_built_in_blocks_and_a_worker_stops_at_a_step_that_is_not_built(workdir, base_model):
     tmp_path, _ = workdir
-    worker.prepare(tmp_path / "r.yaml", {}, stream_steps=1)  # the fixed set, the first step, the base probe
+    worker.prepare("r", {}, stream_steps=1)  # the fixed set, the first step, the base probe
     run_dir = tmp_path / "runs" / "r"
     assert problems.built(run_dir) == 1 and (run_dir / "base" / "probe_summary.json").exists()
     with pytest.raises(RuntimeError, match="built to step 1 only; build it further with `python -m evotaste.worker "
@@ -166,7 +167,7 @@ def test_the_stream_is_built_in_blocks_and_a_worker_stops_at_a_step_that_is_not_
 
 def test_adopt_records_a_move_to_later_limits_or_scoring_and_refuses_any_other_change(workdir, monkeypatch):
     tmp_path, _ = workdir
-    worker.prepare(tmp_path / "r.yaml", {})
+    worker.prepare("r", {})
     run_dir, models = tmp_path / "runs" / "r", tmp_path / "configs" / "models.yaml"
     worker.adopt(run_dir, "nothing changed")
     assert "adopted" not in read_json(run_dir / "prepared.json")
@@ -174,7 +175,7 @@ def test_adopt_records_a_move_to_later_limits_or_scoring_and_refuses_any_other_c
     check = {**TINY_PROFILE["check"], "seq_abs_per_token_per_deviation": 0.025}
     models.write_text(yaml.safe_dump({"tiny": {**TINY_PROFILE, "check": check, "token_budget": 4096}}))
     with pytest.raises(SystemExit, match="exists with a different config, or another profile"):
-        worker.prepare(tmp_path / "r.yaml", {})  # a prepared run keeps its profile until it adopts another
+        worker.prepare("r", {})  # a prepared run keeps its profile until it adopts another
     worker.adopt(run_dir, "limits that grow with the deviation")
     (record,) = read_json(run_dir / "prepared.json")["adopted"]
     assert record["reason"] == "limits that grow with the deviation" and record["revision"] == "rev"
@@ -204,16 +205,16 @@ def test_a_worker_checkpoints_every_step_unless_told_otherwise(workdir, monkeypa
     calls = []
     monkeypatch.setattr(worker, "run_worker", lambda *args: calls.append(args))
     monkeypatch.setattr(worker, "setup_logging", lambda *args: None)
-    worker.main(["run", "runs/r", "--members", "a,b"])
-    worker.main(["run", "runs/r", "--members", "a,b", "--checkpoint-every", "5"])
+    worker.main(["run", "r", "--members", "a,b"])
+    worker.main(["run", "r", "--members", "a,b", "--checkpoint-every", "5"])
     assert [c[1:3] for c in calls] == [(["a", "b"], 1), (["a", "b"], 5)]
     with pytest.raises(SystemExit, match="at least 1"):
-        worker.main(["run", "runs/r", "--members", "a", "--checkpoint-every", "0"])
+        worker.main(["run", "r", "--members", "a", "--checkpoint-every", "0"])
 
 
 def test_an_adoption_killed_between_its_two_files_is_completed_not_recorded_twice(workdir, monkeypatch):
     tmp_path, _ = workdir
-    worker.prepare(tmp_path / "r.yaml", {})
+    worker.prepare("r", {})
     run_dir, models = tmp_path / "runs" / "r", tmp_path / "configs" / "models.yaml"
     check = {**TINY_PROFILE["check"], "seq_abs_per_token_per_deviation": 0.025}
     models.write_text(yaml.safe_dump({"tiny": {**TINY_PROFILE, "check": check}}))
@@ -361,11 +362,12 @@ def test_a_two_card_worker_resumed_scores_in_its_sampler_thread_and_probes_after
         assert [p["step"] for p in read_json(d / "state.json")["probes"]] == [0, 1]
 
 
-def test_the_self_test_checks_a_run_s_own_problems(trained_run, capsys):
+def test_the_self_test_checks_a_run_s_own_problems(trained_run, capsys, monkeypatch):
     from evotaste.open_tasks import selftest
 
+    monkeypatch.setenv("EVOTASTE_RUNS", str(trained_run.parent))
     with pytest.raises(SystemExit) as e:
-        selftest.main(["--run", str(trained_run), "--steps", "1"])
+        selftest.main(["--run", trained_run.name, "--steps", "1"])
     out = capsys.readouterr().out
     lines = out.splitlines()
     assert [line.split()[0] for line in lines[1:5]] == ["bin-packing/n90-100to700", "blackbox/ellipsoid-d5-b2000",
@@ -426,3 +428,18 @@ def test_the_trajectory_gives_the_lineages_share_of_each_feature_by_step_role_an
     assert ("2", "training", "lr 0.0005", "has a phase") not in rows  # c and d both have one: nothing varies
     assert row("2", "training", "lr 0.0005", "has a working phase")[:3] == (24, 0.5, 1.0)
     assert ("2", "training", "all members", "kind: local search") in rows
+
+
+def test_describe_gives_a_job_the_model_the_horizon_and_each_member_s_progress(tmp_path, capsys):
+    import json
+
+    run_dir = engine_fakes.stub_run_dir(tmp_path, "d", [{"id": "a", "seed": 1}, {"id": "b", "seed": 2},
+                                                         {"id": "c", "seed": 3}, {"id": "e", "seed": 4}])
+    for member, status, step in (("a", "done", 4), ("b", "failed", 2), ("c", "active", 3)):
+        write_json(run_dir / "members" / member / "state.json", {"id": member, "seed": 0, "status": status,
+                                                                 "step": step, "probes": [], "failure": None})
+    worker.main(["describe", "d"])
+    assert json.loads(capsys.readouterr().out) == {
+        "run": "d", "model": "tiny", "steps": 4,
+        "members": [{"id": "a", "status": "done", "step": 4}, {"id": "b", "status": "ended", "step": 2},
+                    {"id": "c", "status": "to run", "step": 3}, {"id": "e", "status": "to run", "step": 0}]}

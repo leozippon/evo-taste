@@ -1,6 +1,6 @@
 """Evaluation of adapters, or of the base model, on a run's fixed problems.
 
-  python -m evotaste.evaluate run runs/<name> --adapters base,m00@300,population@300 --samples 8 [--shard i/n]
+  python -m evotaste.evaluate run <name> --adapters base,m00@300,population@300 --samples 8 [--shard i/n]
       [--tag T] [--chunk 32] [server overrides]
 
 Adapters: `base` (the adapter-free model), `<member>@<step>` (the adapter kept at a probe step), a member alone (its
@@ -25,7 +25,7 @@ import argparse
 import logging
 from pathlib import Path
 
-from evotaste import stages
+from evotaste import paths, stages
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
 from evotaste.member import Run, attempt_records, load_state, summarize
 from evotaste.open_tasks import problems
@@ -99,7 +99,7 @@ def evaluate(run: Run, out: Path, tasks: list[dict], tasks_sha256: str, labels: 
     if todo:
         with serving(run_server(run, overrides, f"eval-{out.name}"), run.cfg.name) as sampler:
             needed = dict.fromkeys(jobs[i][0] for c in todo for i in stages.jobs_of(out, c))
-            names = {label: run.cfg.profile.path if paths[label] is None else sampler.load_existing(label, paths[label])
+            names = {label: run.cfg.model if paths[label] is None else sampler.load_existing(label, paths[label])
                      for label in needed}
 
             def generate(c: int):
@@ -151,7 +151,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     e = sub.add_parser("run")
-    e.add_argument("run_dir", type=Path)
+    e.add_argument("run_dir", type=paths.run, metavar="run")
     e.add_argument("--adapters", required=True, help="comma-separated: base, <member>, <member>@<step>, and "
                                                      "population@<step> for every member's last kept adapter by then")
     e.add_argument("--samples", type=int, default=1, help="attempts per adapter and problem")

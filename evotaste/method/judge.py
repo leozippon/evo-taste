@@ -23,7 +23,7 @@ from pathlib import Path
 
 import yaml
 
-from evotaste import config
+from evotaste import config, paths
 from evotaste.prompts import THINK_OFF
 from evotaste.sampler import Request, Server
 from evotaste.seeds import stable_seed
@@ -54,15 +54,16 @@ def load_config(path: str | Path) -> dict:
 
 
 def identity(j: dict) -> dict:
-    """What the judge's verdicts depend on: its whole config, and the weights and server flags of its model."""
+    """What the judge's verdicts depend on: its whole config, and the weights (by the model's name in the model store)
+    and server flags of its model."""
     profile = config.load_profile(j["model"])
-    return {"judge": j, "weights": profile.path, "args": list(profile.server_args)}
+    return {"judge": j, "weights": j["model"], "args": list(profile.server_args)}
 
 
 def server(j: dict, log_dir: Path, overrides: dict) -> Server:
     """The judge's vLLM server on the visible GPU: its profile's flags and settings, no adapter support."""
     profile = config.load_profile(j["model"])
-    return Server(config.model_dir(profile), dataclasses.replace(profile.server, **overrides), None,
+    return Server(paths.model(j["model"]), j["model"], dataclasses.replace(profile.server, **overrides), None,
                   log_dir / f"vllm-judge-{os.getpid()}.log", max_model_len=MAX_MODEL_LEN,
                   extra_args=profile.server_args)
 

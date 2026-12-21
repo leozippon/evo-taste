@@ -157,8 +157,9 @@ def _to_cpu(obj):
 
 
 class Policy:
-    def __init__(self, profile, lora, trainer, device: str = "cuda", base_model=None):
-        """The base model of `profile` (config.Profile) on `device`; `base_model` (tests) replaces loading it."""
+    def __init__(self, profile, lora, trainer, device: str = "cuda", base_model=None, path: Path | None = None):
+        """The base model of `profile` (config.Profile) from the directory `path` on `device`; `base_model` (tests)
+        replaces loading it."""
         self.cfg = trainer
         self.device = torch.device(device)
         if self.device.type == "cuda":
@@ -169,9 +170,9 @@ class Policy:
         if base_model is not None:
             base = base_model
         elif profile.loader == "fp8":
-            base = fp8.load_causal_lm(profile.path, self.device)
+            base = fp8.load_causal_lm(str(path), self.device)
         else:
-            base = AutoModelForCausalLM.from_pretrained(profile.path, dtype=torch.bfloat16, local_files_only=True)
+            base = AutoModelForCausalLM.from_pretrained(path, dtype=torch.bfloat16, local_files_only=True)
         base.to(self.device)
         if trainer.grad_checkpointing:
             base.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})

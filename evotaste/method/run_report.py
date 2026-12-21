@@ -1,6 +1,6 @@
 """A run at a glance, over its probe steps.
 
-    python -m evotaste.method.run_report runs/<name> [--out DIR]
+    python -m evotaste.method.run_report <name> [--out DIR]
 
 Per member and committed probe step, and for the base model's probe: the mean score, the mean score of valid
 programs and the share of valid programs, by role; the mean answer length and the share cut off; the deviation from
@@ -27,7 +27,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from evotaste import config
+from evotaste import config, paths
 from evotaste.method import phases
 from evotaste.method.stats import between_lineages
 from evotaste.open_tasks import family, problems
@@ -152,10 +152,10 @@ def trajectory(run_dir: Path, found: dict) -> str:
 
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("run_dir", type=Path)
+    ap.add_argument("run_dir", type=paths.run, metavar="run")
     ap.add_argument("--out", type=Path, help="output directory (default results/<name>/run-report)")
     args = ap.parse_args(argv)
-    out = args.out or Path("results") / args.run_dir.name / "run-report"
+    out = args.out or paths.results() / args.run_dir.name / "run-report"
     found = readings(args.run_dir, out)
     text = table(args.run_dir, found) + "\n" + trajectory(args.run_dir, found)
     out.mkdir(parents=True, exist_ok=True)

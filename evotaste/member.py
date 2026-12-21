@@ -18,7 +18,7 @@ from pathlib import Path
 
 import torch
 
-from evotaste import config
+from evotaste import config, paths
 from evotaste.open_tasks import problems, roles
 from evotaste.open_tasks.harness import SCORING, score_attempts
 from evotaste.prompts import check_template, prompt_ids
@@ -105,7 +105,7 @@ class Run:
     def load_tokenizer(self):
         from transformers import AutoTokenizer
 
-        return AutoTokenizer.from_pretrained(config.model_dir(self.cfg.profile), local_files_only=True)
+        return AutoTokenizer.from_pretrained(paths.model(self.cfg.model), local_files_only=True)
 
     @property
     def fixed(self) -> tuple[dict, ...]:

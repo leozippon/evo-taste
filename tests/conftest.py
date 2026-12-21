@@ -13,7 +13,7 @@ from evotaste.trainer import Policy, Sequence
 torch.set_num_threads(4)
 VOCAB = 97
 # The model profile of the tiny model, as an entry of configs/models.yaml would give it (runs embed it in their config)
-TINY_PROFILE = {"path": "tiny", "lora_targets": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj",
+TINY_PROFILE = {"lora_targets": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj",
                                                  "down_proj"],
                 "packed_rows": True, "adapter_prefix": "model.layers.", "loader": "standard", "thinking_switch": True,
                 "cards": 1, "server_args": [],
@@ -21,6 +21,28 @@ TINY_PROFILE = {"path": "tiny", "lora_targets": ["q_proj", "k_proj", "v_proj", "
                            "max_num_batched_tokens": 8192, "max_loras": 8},
                 "token_budget": 8192, "allocator": None, "check": {"token_mean_abs": 0.04, "seq_abs_per_token": 0.015}}
 TINY = parse_profile(TINY_PROFILE, "tiny")
+ROOTS = {"EVOTASTE_RUNS": "runs", "EVOTASTE_RESULTS": "results", "EVOTASTE_LOGS": "logs", "EVOTASTE_MODELS": "models",
+         "EVOTASTE_HANDOFF": "handoff"}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def session_roots(tmp_path_factory):
+    """Every root of evotaste.paths in a temporary directory, for fixtures shared by several tests."""
+    root, mp = tmp_path_factory.mktemp("roots"), pytest.MonkeyPatch()
+    for variable, name in ROOTS.items():
+        mp.setenv(variable, str(root / name))
+    yield
+    mp.undo()
+
+
+@pytest.fixture(autouse=True)
+def roots(tmp_path):
+    """Every root of evotaste.paths under the test's own temporary directory: nothing a test makes lands in the
+    repository's runs, results or logs. Its own patch, so that a test's monkeypatch.undo() leaves the roots alone."""
+    with pytest.MonkeyPatch.context() as mp:
+        for variable, name in ROOTS.items():
+            mp.setenv(variable, str(tmp_path / name))
+        yield
 
 
 def tiny_base(dtype=torch.float32):

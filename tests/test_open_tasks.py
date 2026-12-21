@@ -96,7 +96,7 @@ def test_every_entry_point_refuses_a_blind_family(name, monkeypatch):
     with pytest.raises(open_tasks.Blind):
         selftest.main(["--families", name])
     with pytest.raises(SystemExit, match="--blind is for problems from development seeds"):
-        selftest.main(["--blind", "--run", "runs/x"])
+        selftest.main(["--blind", "--run", "x"])
 
 
 def test_two_seals_open_the_blind_families_and_only_a_receipt_lets_a_candidate_run(monkeypatch, tmp_path):

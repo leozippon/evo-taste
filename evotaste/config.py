@@ -1,14 +1,13 @@
 """Run configuration schema (configs/run/*.yaml) and model profiles (configs/models.yaml). Unknown keys and invalid
 values are errors, never ignored.
 
-`worker prepare` freezes the file into runs/<name>/config.yaml, with the profile of its model written into it; every
+`worker prepare <name>` freezes configs/run/<name>.yaml into the run's config.yaml (evotaste.paths), with the profile of its model written into it; every
 later command reads only that copy, so a later change of configs/models.yaml cannot alter a prepared run.
 """
 
 from __future__ import annotations
 
 import dataclasses
-import re
 import types
 import typing
 from dataclasses import dataclass, field
@@ -16,11 +15,14 @@ from pathlib import Path
 
 import yaml
 
+from evotaste import paths
+
 LOADERS = ("standard", "fp8")
 ROLES = ("member", "baseline")
 OVERRIDABLE = ("lr", "rollouts")  # the keys of `training` a member may have of its own
 MODELS_FILE = Path("configs/models.yaml")  # relative to the repository root, where every command runs
-_ID = re.compile(r"^[A-Za-z0-9_-]+$")  # '@' separates a member from a step or an adapter version
+RUN_CONFIGS = Path("configs/run")  # the source config of the run <name> is <name>.yaml here
+_ID = paths.NAME
 
 
 @dataclass(frozen=True)
@@ -52,8 +54,8 @@ class Check:
 @dataclass(frozen=True)
 class Profile:
     """Everything that depends on the base model, one entry of configs/models.yaml selected by the run's `model`.
-    A run config may replace the server settings and the token budget, nothing else of it."""
-    path: str  # the directory of the weights and the tokenizer; also the server's name of the base model
+    A run config may replace the server settings and the token budget, nothing else of it. The weights are the
+    model store's directory of the model's name (paths.model)."""
     lora_targets: tuple[str, ...]  # module names the adapter wraps
     packed_rows: bool  # whether completions can share a row behind one prompt (needs a 4D attention mask)
     adapter_prefix: str  # the server's name of the decoder layers in adapter keys (PEFT's is "model.layers.")
@@ -138,8 +140,8 @@ class MemberSpec:
 
 @dataclass(frozen=True)
 class RunConfig:
-    name: str  # run directory runs/<name>/ and log directory logs/<name>/
-    model: str  # the name of its profile in configs/models.yaml
+    name: str  # the run's name and its config's file name: its directories under the runs, logs and results roots
+    model: str  # the name of its profile in configs/models.yaml and of its directory in the model store
     seed: int  # the training stream
     fixed_seed: int  # the fixed problems of probes and evaluation: runs with one fixed seed share them
     training: Training
@@ -244,14 +246,6 @@ def parse_profile(entry: dict, where: str) -> Profile:
 
 def load_profile(model: str, path: str | Path = MODELS_FILE) -> Profile:
     return parse_profile(profile_entry(model, path), f"{path}: {model}")
-
-
-def model_dir(profile: Profile) -> str:
-    """The profile's weights, which must be a directory on this machine: nothing is ever fetched from a hub."""
-    if not Path(profile.path).is_absolute() or not (Path(profile.path) / "config.json").is_file():
-        raise SystemExit(f"model weights not found at {profile.path!r}: a profile's path is an absolute directory "
-                         "holding the model (nothing is downloaded)")
-    return profile.path
 
 
 def parse(data: dict) -> RunConfig:

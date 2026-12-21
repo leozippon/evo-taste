@@ -1,10 +1,13 @@
 """Worker CLI: prepare a run, build its training stream further, advance some of its members on one or two GPUs
 (resumable), or record a prepared run's move to later code.
 
-  python -m evotaste.worker prepare configs/run/<name>.yaml [--stream-steps N]   # once per run, before any worker
-  python -m evotaste.worker stream runs/<name> [--steps N]      # build the stream's missing steps (no GPU)
-  python -m evotaste.worker run runs/<name> --members m00,m01   # one process per GPU (pair); rerun to resume
-  python -m evotaste.worker adopt runs/<name> --reason "..."    # take over the current profile limits and scoring
+  python -m evotaste.worker prepare <name> [--stream-steps N]   # once per run, from configs/run/<name>.yaml
+  python -m evotaste.worker stream <name> [--steps N]       # build the stream's missing steps (no GPU)
+  python -m evotaste.worker run <name> --members m00,m01    # one process per GPU (pair); rerun to resume
+  python -m evotaste.worker adopt <name> --reason "..."     # take over the current profile limits and scoring
+  python -m evotaste.worker describe <name>                 # the run as JSON on standard output, for job tooling
+
+A run is named: its directory is <name>/ under the runs root (evotaste.paths).
 
 Run from the repository root with the GPUs pinned by CUDA_VISIBLE_DEVICES: `prepare` needs one (for the base model's
 probe; the run's problems are built on CPU before it is used); `run` needs as many as the model profile's `cards`
@@ -19,6 +22,7 @@ import argparse
 import concurrent.futures
 import dataclasses
 import fcntl
+import json
 import logging
 import os
 import time
@@ -27,7 +31,7 @@ from pathlib import Path
 import torch
 import yaml
 
-from evotaste import config
+from evotaste import config, paths
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
 from evotaste.member import (FAULTS, Member, Run, attempt_records, load_state, probe_requests, rollout_records,
                              summarize)
@@ -47,8 +51,8 @@ def run_server(run: Run, overrides: dict, label: str, gpu: str | None = None) ->
     settings = dataclasses.replace(run.cfg.server, **overrides)
     log.info("server settings (footprint and speed only, never results): %s%s", dataclasses.asdict(settings),
              f"; set at launch: {sorted(overrides)}" if overrides else "")
-    return Server(run.cfg.profile.path, settings, run.cfg.lora.rank,
-                  Path("logs") / run.cfg.name / f"vllm-{label}-{os.getpid()}.log",
+    return Server(paths.model(run.cfg.model), run.cfg.model, settings, run.cfg.lora.rank,
+                  paths.logs() / run.cfg.name / f"vllm-{label}-{os.getpid()}.log",
                   extra_args=run.cfg.profile.server_args, gpu=gpu)
 
 
@@ -65,15 +69,19 @@ def placement(profile, model: str) -> tuple[str, str]:
 
 # -- prepare -------------------------------------------------------------------------------------------------------
 
-def freeze(config_path: Path) -> Path:
-    """Write the config, with its model's profile, into runs/<name>/config.yaml, and prepared.json with the revision
-    and the scoring version the run starts under. A run that exists must have been frozen from this very config."""
+def freeze(name: str) -> Path:
+    """Write the run's source config (configs/run/<name>.yaml), with its model's profile, into config.yaml of the run's
+    directory, and prepared.json with the revision and the scoring version the run starts under. A run that exists
+    must have been frozen from this very config."""
+    config_path = config.RUN_CONFIGS / f"{name}.yaml"
     data = yaml.safe_load(config_path.read_text())
     if "profile" in data:
         raise SystemExit(f"{config_path}: a run config names its model; the profile comes from {config.MODELS_FILE}")
     cfg = config.load(config_path)  # validate before writing anything
+    if cfg.name != name:
+        raise SystemExit(f"{config_path} names the run {cfg.name!r}")
     data["profile"] = config.profile_entry(data["model"])
-    run_dir = Path("runs") / cfg.name
+    run_dir = paths.run(name)
     if (run_dir / "config.yaml").exists():
         if yaml.safe_load((run_dir / "config.yaml").read_text()) != data:
             raise SystemExit(f"{run_dir} exists with a different config, or another profile of {data['model']} than "
@@ -98,19 +106,18 @@ def build_stream(run: Run, steps: int | None, builders: int) -> None:
              cfg.training.steps)
 
 
-def prepare(config_path: Path, overrides: dict, stream_steps: int | None = None,
-            builders: int = problems.WORKERS) -> None:
+def prepare(name: str, overrides: dict, stream_steps: int | None = None, builders: int = problems.WORKERS) -> None:
     """Freeze the config, build the run's problems on CPU (the fixed set and the training stream, or its first
     `stream_steps` steps), record which fixed problems the probes use, and record the base model's answers to those:
     every member's reference. The base probe's summary is written last and marks the run as prepared; a prepare that
     was interrupted continues where it stopped."""
-    run = Run(freeze(config_path))
+    run = Run(freeze(name))
     cfg = run.cfg
     build_stream(run, stream_steps, builders)
     problems.choose_probe(run.dir, cfg.fixed_seed, cfg.probes.settings)
     if not (run.dir / "base" / "probe_summary.json").exists():
         with serving(run_server(run, overrides, "prepare"), cfg.name) as sampler:
-            samples = sampler.generate(probe_requests(cfg.profile.path, run, "base"))
+            samples = sampler.generate(probe_requests(cfg.model, run, "base"))
         records = [{"step": None, **r} for r in attempt_records([(p, g[0]) for p, g in zip(run.probed, samples)])]
         write_jsonl_gz(run.dir / "base" / "probe.jsonl.gz", records)
         summary = {"time": now(), **summarize(records)}
@@ -157,6 +164,24 @@ def adopt(run_dir: Path, reason: str) -> None:
         write_json(run_dir / "prepared.json", {**info, "scoring": SCORING})
     atomic_write(run_dir / "config.yaml", yaml.safe_dump({**data, "profile": new}, sort_keys=False).encode())
     log.info("%s adopts: %s", run_dir, changed)
+
+
+# -- describe ------------------------------------------------------------------------------------------------------
+
+def describe(name: str) -> dict:
+    """What a job needs to know about a run, from its frozen config once it is prepared and from its source config
+    before: the model's name, the horizon (steps of a member's course) and every member with its step and whether it
+    is done (its course completed), ended (failed) or still to run."""
+    run_dir = paths.run(name)
+    frozen = run_dir / "config.yaml"
+    cfg = config.load(frozen if frozen.exists() else config.RUN_CONFIGS / f"{name}.yaml")
+    status = {"done": "done", "failed": "ended"}
+    members = []
+    for m in cfg.members:
+        s = load_state(run_dir, m.id)
+        members.append({"id": m.id, "status": "to run" if s is None else status.get(s.status, "to run"),
+                        "step": 0 if s is None else s.step})
+    return {"run": cfg.name, "model": cfg.model, "steps": cfg.training.steps, "members": members}
 
 
 # -- run -----------------------------------------------------------------------------------------------------------
@@ -323,7 +348,7 @@ def run_worker(run_dir: Path, ids: list[str], checkpoint_every: int, overrides: 
              else "generate all members' rollouts, then update them in turn")
 
     def load_policy():  # while vLLM starts
-        run.policy = Policy(run.cfg.profile, run.cfg.lora, run.cfg.trainer, device)
+        run.policy = Policy(run.cfg.profile, run.cfg.lora, run.cfg.trainer, device, path=paths.model(run.cfg.model))
 
     try:
         with serving(run_server(run, overrides, "worker-" + "-".join(ids), gpu), run.cfg.name, load_policy) as sampler:
@@ -345,22 +370,24 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("prepare", help="freeze the config, build the problems, record the base model's probe")
-    p.add_argument("config", type=Path)
+    p.add_argument("run", help="the run's name: its source config is configs/run/<name>.yaml")
     p.add_argument("--stream-steps", type=int, help="build only the first N steps of the training stream now "
                                                     "(default: all of them); `stream` builds the rest")
     server_options(p)
     s = sub.add_parser("stream", help="build the missing steps of a prepared run's training stream (no GPU)")
-    s.add_argument("run_dir", type=Path)
+    s.add_argument("run_dir", type=paths.run, metavar="run")
     s.add_argument("--steps", type=int, help="build up to this step (default: all of the run's steps)")
     for builder in (p, s):
         builder.add_argument("--builders", type=int, default=problems.WORKERS,
                              help="processes that build problems at a time (speed only; default %(default)s)")
     a = sub.add_parser("adopt", help="move a prepared run to the current profile limits and scoring version, recorded "
                                      "in prepared.json")
-    a.add_argument("run_dir", type=Path)
+    a.add_argument("run_dir", type=paths.run, metavar="run")
     a.add_argument("--reason", required=True, help="why, for the record")
+    d = sub.add_parser("describe", help="print the run's model, horizon and members' progress as JSON")
+    d.add_argument("run")
     r = sub.add_parser("run", help="advance members on the visible GPU(s); resumes from checkpoints")
-    r.add_argument("run_dir", type=Path)
+    r.add_argument("run_dir", type=paths.run, metavar="run")
     r.add_argument("--members", required=True, help="comma-separated member ids of this worker")
     r.add_argument("--checkpoint-every", type=int, default=1, help="write a light checkpoint (no probe) every N steps "
                    "(default 1: a death costs the step in flight)")
@@ -369,11 +396,13 @@ def main(argv=None) -> None:
     server_options(r)
     args = ap.parse_args(argv)
     if args.cmd == "prepare":
-        setup_logging(yaml.safe_load(args.config.read_text())["name"], "prepare")
-        logged(prepare, args.config, server_overrides(args), args.stream_steps, args.builders)
+        setup_logging(args.run, "prepare")
+        logged(prepare, args.run, server_overrides(args), args.stream_steps, args.builders)
     elif args.cmd == "stream":
         setup_logging(args.run_dir.name, "stream")
         logged(lambda: build_stream(Run(args.run_dir), args.steps, args.builders))
+    elif args.cmd == "describe":
+        print(json.dumps(describe(args.run)), flush=True)
     elif args.cmd == "adopt":
         setup_logging(args.run_dir.name, "adopt")
         logged(adopt, args.run_dir, args.reason)

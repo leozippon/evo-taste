@@ -25,8 +25,9 @@ from pathlib import Path
 
 import httpx
 
+from evotaste import paths
+
 log = logging.getLogger(__name__)
-HANDOFF_ROOT = Path("/dev/shm/evotaste")
 READY_TIMEOUT_S = 1200
 MAX_CONNECTIONS = 512
 # A request whose connection fails at the transport level (reset, refused, dropped without a response) is resent
@@ -43,13 +44,14 @@ def _die_with_parent():  # runs in the child before exec: SIGTERM it when the wo
 
 
 class Server:
-    """A vLLM OpenAI-compatible server of the model directory `model` on the visible GPU(s), or on `gpu` alone (the
+    """A vLLM OpenAI-compatible server of the model directory `model`, served under the name `name` (a run's model
+    name, so that requests do not depend on where the model is stored), on the visible GPU(s), or on `gpu` alone (the
     first card of a two-card worker), owned by this process. `max_lora_rank` None serves the base model without
     adapter support; `extra_args` are further `vllm serve` flags (the profile's), passed as given."""
 
-    def __init__(self, model: str, server_cfg, max_lora_rank: int | None, log_path: Path, *,
+    def __init__(self, model: Path, name: str, server_cfg, max_lora_rank: int | None, log_path: Path, *,
                  max_model_len: int = 8192, extra_args: tuple[str, ...] = (), gpu: str | None = None):
-        self.model, self.cfg, self.rank, self.log_path = model, server_cfg, max_lora_rank, log_path
+        self.model, self.name, self.cfg, self.rank, self.log_path = model, name, server_cfg, max_lora_rank, log_path
         self.max_model_len, self.extra_args, self.gpu = max_model_len, tuple(extra_args), gpu
         self.proc: subprocess.Popen | None = None
         self.url = ""
@@ -62,7 +64,8 @@ class Server:
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         self.url = f"http://127.0.0.1:{port}"
-        cmd = [str(Path(sys.executable).with_name("vllm")), "serve", self.model, "--host", "127.0.0.1",
+        cmd = [str(Path(sys.executable).with_name("vllm")), "serve", str(self.model), "--served-model-name", self.name,
+               "--host", "127.0.0.1",
                "--port", str(port), "--kv-cache-memory-bytes", self.cfg.kv_cache,
                "--gpu-memory-utilization", str(self.cfg.gpu_memory_utilization),
                "--max-model-len", str(self.max_model_len), "--generation-config", "vllm",
@@ -146,13 +149,13 @@ class Sample:
 @contextlib.contextmanager
 def serving(server: Server, name: str, meanwhile=lambda: None):
     """Start `server`, run `meanwhile()` while it starts (loading the trainer's model, say), and yield its Sampler
-    (handoff directory /dev/shm/evotaste/<name>/); on leaving, the adapters are retired and the server stopped."""
+    (handoff directory <EVOTASTE_HANDOFF>/<name>/); on leaving, the adapters are retired and the server stopped."""
     server.start()
     sampler = None
     try:
         meanwhile()
         server.wait_ready()
-        sampler = Sampler(server.url, server.model, name)
+        sampler = Sampler(server.url, server.name, name)
         yield sampler
     finally:
         if sampler:
@@ -162,14 +165,14 @@ def serving(server: Server, name: str, meanwhile=lambda: None):
 
 class Sampler:
     """Client of one server: seeded generation (at temperature 1 unless a request says otherwise), and adapter
-    versions under a private /dev/shm directory."""
+    versions under a private directory of the hand-off root (paths.handoff)."""
 
     def __init__(self, url: str, base_model: str, run_name: str):
         self.url, self.base_model = url, base_model
         served = httpx.get(f"{url}/v1/models", timeout=30).json()["data"]
         if not any(m["id"] == base_model and not m.get("parent") for m in served):
             raise RuntimeError(f"server at {url} does not serve {base_model}")
-        self.root = HANDOFF_ROOT / run_name / str(os.getpid())
+        self.root = paths.handoff() / run_name / str(os.getpid())
         self.root.mkdir(parents=True, exist_ok=True)
         for other in self.root.parent.iterdir():  # versions left behind by killed processes of this run
             if other != self.root and not Path(f"/proc/{other.name}").exists():

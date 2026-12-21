@@ -21,9 +21,9 @@ Pairs are of valid attempts at one problem, the side shown first a seeded coin f
 Each unit (a member, a pair of members, the base model) gets at most `caps[kind]` problems, spread over the families'
 roles as evenly as availability allows, drawn seeded. The phases stage reads every valid attempt with the phase
 instrument (phases.py). The judge stage (judge.py) is chunked and shardable and writes the reader sample when it is
-complete. Every stage is a directory under the config's `out` (evotaste.stages) whose manifest holds its settings and
-the content hashes of what it read, so nothing made from other evaluations, pairs or judge settings is ever continued
-or read.
+complete. Every stage is a directory under the config's `out`, a path under the results root (paths.results), whose
+manifest holds its settings and the content hashes of what it read (evotaste.stages), so nothing made from other
+evaluations, pairs or judge settings is ever continued or read.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from pathlib import Path
 
 import yaml
 
-from evotaste import config, evaluate, stages
+from evotaste import evaluate, paths, stages
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
 from evotaste.method import judge, phases
 from evotaste.open_tasks import family, problems
@@ -90,12 +90,12 @@ def read_evaluations(cfg: dict) -> tuple[dict[str, list[dict]], dict[str, str]]:
     the tag that names it."""
     groups, shas = {}, {}
     for tag, labels in cfg["tags"].items():
-        summary, records = evaluate.read(Path(cfg["run"]), tag)
+        summary, records = evaluate.read(paths.run(cfg["run"]), tag)
         missing = set(labels) - set(summary["adapters"])
         if missing:
-            raise SystemExit(f"{evaluate.tag_dir(Path(cfg['run']), tag)}: no records of {sorted(missing)}")
+            raise SystemExit(f"{evaluate.tag_dir(paths.run(cfg['run']), tag)}: no records of {sorted(missing)}")
         groups |= {label: [r for r in records if r["adapter"] == label] for label in labels}
-        shas[tag] = stages.sha256_file(evaluate.tag_dir(Path(cfg["run"]), tag) / "summary.json")
+        shas[tag] = stages.sha256_file(evaluate.tag_dir(paths.run(cfg["run"]), tag) / "summary.json")
     return groups, shas
 
 
@@ -202,7 +202,7 @@ def foreign_imports(program: str | None) -> list[str]:
 
 def settings(cfg: dict, stage: str, shas: dict, label: str | None = None) -> dict:
     """What a stage's records depend on (its manifest's settings); `shas`: tag -> SHA-256 of its summary."""
-    out = Path(cfg["out"])
+    out = (paths.results() / cfg["out"])
     if stage == "pairs":
         return {k: cfg[k] for k in ("run", "tags", "base", "seed", "caps", "lineage_pairs")} | {"evaluations": shas}
     if stage == "phases":
@@ -216,7 +216,7 @@ def settings(cfg: dict, stage: str, shas: dict, label: str | None = None) -> dic
 
 
 def run_pairs(cfg: dict) -> None:
-    out = Path(cfg["out"]) / "pairs"
+    out = (paths.results() / cfg["out"]) / "pairs"
     groups, shas = read_evaluations(cfg)
     expected = settings(cfg, "pairs", shas)
     if stages.chunk_path(out, 0).exists():
@@ -249,32 +249,32 @@ def measure_label(out: Path, expected: dict, records: list[dict], by_id: dict) -
 def run_phases(cfg: dict) -> None:
     """Every valid attempt of every label read and measured by the phase instrument, a stage per label."""
     groups, shas = read_evaluations(cfg)
-    by_id = {p["id"]: p for p in problems.fixed(Path(cfg["run"]))}
+    by_id = {p["id"]: p for p in problems.fixed(paths.run(cfg["run"]))}
     for label in groups:
-        measure_label(Path(cfg["out"]) / "phases" / label, settings(cfg, "phases", shas, label), groups[label], by_id)
+        measure_label((paths.results() / cfg["out"]) / "phases" / label, settings(cfg, "phases", shas, label), groups[label], by_id)
 
 
 def run_judge(cfg: dict, shard: str, overrides: dict) -> None:
     from transformers import AutoTokenizer
 
-    out = Path(cfg["out"])
+    out = (paths.results() / cfg["out"])
     groups, shas = read_evaluations(cfg)
     j = judge.load_config(cfg["judge"])
     expected = settings(cfg, "judge", shas)
     pairs = stages.read_stage(out / "pairs", settings(cfg, "pairs", shas))
     programs = {(label, r["problem"], r["sample"]): r["program"] for label, rs in groups.items() for r in rs}
-    questions = {p["id"]: p["question"] for p in problems.fixed(Path(cfg["run"]))}
-    model = config.model_dir(config.load_profile(j["model"]))
-    tok = AutoTokenizer.from_pretrained(model, local_files_only=True)
+    questions = {p["id"]: p["question"] for p in problems.fixed(paths.run(cfg["run"]))}
+    model = j["model"]
+    tok = AutoTokenizer.from_pretrained(paths.model(model), local_files_only=True)
     built = [judge.prompt(tok, j, questions[p["problem"]], *(programs[(p[s]["label"], p["problem"], p[s]["sample"])]
                                                              for s in ("a", "b"))) for p in pairs]
     judge.check_lengths([ids for ids, _ in built], j)
     stages.open_stage(out / "judge", expected, len(pairs), j["chunk_pairs"])
     todo = stages.todo(out / "judge", shard)
     log.info("%s judge shard %s: %d pairs, %d chunks to do here, revision %s", out, shard, len(pairs), len(todo),
-             revision(Path(cfg["run"]).name))
+             revision(cfg["run"]))
     if todo:
-        with serving(judge.server(j, Path("logs") / Path(cfg["run"]).name, overrides), "judge") as sampler:
+        with serving(judge.server(j, paths.logs() / cfg["run"], overrides), "judge") as sampler:
             def generate(c: int):
                 idx = stages.jobs_of(out / "judge", c)
                 return judge.ask(sampler, j, model, [pairs[i] for i in idx], [built[i][0] for i in idx])
@@ -313,7 +313,7 @@ def main(argv=None) -> None:
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     # logs go where the run's other commands write theirs
-    setup_logging(Path(cfg["run"]).name, f"comparison-{args.stage}-{args.shard.replace('/', 'of')}")
+    setup_logging(cfg["run"], f"comparison-{args.stage}-{args.shard.replace('/', 'of')}")
     if args.stage == "pairs":
         logged(run_pairs, cfg)
     elif args.stage == "phases":

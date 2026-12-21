@@ -7,7 +7,14 @@ set +a
 # The home disk is nearly full: library and package caches are shared on /Data2 outside the repo.
 export HF_HOME=/Data2/lzp/hf-home
 export UV_CACHE_DIR=/Data2/lzp/uv-cache
-# Models are directories of the machine's shared model store (configs/models.yaml): nothing is fetched from a hub.
+# Where the engine keeps and reads everything (evotaste/paths.py): runs, results and logs in the repository's ignored
+# directories, models in the machine's shared model store (one directory per model, as configs/models.yaml names it;
+# nothing is fetched from a hub), adapters handed to the server in memory.
+export EVOTASTE_RUNS="$_root/runs"
+export EVOTASTE_RESULTS="$_root/results"
+export EVOTASTE_LOGS="$_root/logs"
+export EVOTASTE_MODELS=/Data/public
+export EVOTASTE_HANDOFF=/dev/shm/evotaste
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export VLLM_NO_USAGE_STATS=1

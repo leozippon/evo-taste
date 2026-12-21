@@ -1,10 +1,10 @@
 """The harvest (docs/design/protocol.md, "Harvest rule" and "Blind protocol"): the ranking that is committed, the one
 opening of the blind families, and the comparisons made on them.
 
-  python -m evotaste.harvest rank runs/<name> --tag T [--early-tag E] [--step S]
-  python -m evotaste.harvest blind runs/<name> [--shard i/n] [--chunk 32] [server overrides]
-  python -m evotaste.harvest method runs/<name>
-  python -m evotaste.harvest report runs/<name> [--boot 2000] [--reference runs/<other>]
+  python -m evotaste.harvest rank <name> --tag T [--early-tag E] [--step S]
+  python -m evotaste.harvest blind <name> [--shard i/n] [--chunk 32] [server overrides]
+  python -m evotaste.harvest method <name>
+  python -m evotaste.harvest report <name> [--boot 2000] [--reference <other>]
 
 rank    From a complete evaluation of every member's last kept adapter and the base model on the fixed problems
         (`evaluate run --adapters base,population@<S> --tag T`), members are ranked by their mean score over the
@@ -20,7 +20,7 @@ blind   The evaluation of exactly the manifest's adapters (every member's and ba
         `blind_guard` refuses unless the manifest is committed at HEAD and unmodified and every adapter has the hash
         it names; every invocation is appended to docs/blind-ledger.md before anything is built or generated. Only
         then is the process unsealed (open_tasks.unseal) and the blind problems built, into the evaluation's own
-        directory runs/<name>/eval/blind/. Nothing else builds, loads or scores a blind family.
+        directory <name>/eval/blind/. Nothing else builds, loads or scores a blind family.
 method  After the blind evaluation, the phase instrument on the valid attempts of every member's last adapter: in
         the harvest's evaluation (training and selection families) and in the blind evaluation, whose programs it runs
         again on that evaluation's own problems under that evaluation's receipt, the ledger line of its opening
@@ -46,7 +46,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 
-from evotaste import evaluate, open_tasks, stages
+from evotaste import evaluate, open_tasks, paths, stages
 from evotaste.cli import logged, revision, server_options, server_overrides, setup_logging
 from evotaste.member import Run, load_state
 from evotaste.method import comparison, phases
@@ -222,7 +222,7 @@ def blind_receipt(run: Run) -> open_tasks.Receipt:
 def phase_stage(run: Run, tag: str, label: str) -> tuple[Path, dict]:
     """(directory, settings) of the phase readings of one label of an evaluation, as `method` makes them."""
     summary = evaluate.tag_dir(run.dir, tag) / "summary.json"
-    return (Path("results") / run.cfg.name / "harvest" / "phases" / tag / label,
+    return (paths.results() / run.cfg.name / "harvest" / "phases" / tag / label,
             {"label": label, "reading": phases.READING, "evaluation": stages.sha256_file(summary)})
 
 
@@ -516,7 +516,7 @@ def report(run_dir: Path, b: int, reference_dir: Path | None = None) -> None:
         for (_, label), (directory, expected) in stages_of.items():
             readings.setdefault(label, []).extend(stages.read_stage(directory, expected))
     fg = figures(manifest, selection, blind_records, b, readings, reference)
-    out = Path("results") / run.cfg.name / "harvest"
+    out = paths.results() / run.cfg.name / "harvest"
     out.mkdir(parents=True, exist_ok=True)
     (out / "figures.json").write_text(json.dumps(fg, indent=1, default=float))
     (out / "report.txt").write_text(text(fg, manifest))
@@ -527,22 +527,22 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("rank", help="rank the members on the selection families and write the manifest")
-    r.add_argument("run_dir", type=Path)
+    r.add_argument("run_dir", type=paths.run, metavar="run")
     r.add_argument("--tag", required=True, help="the evaluation of base,population@<step> on the fixed problems")
     r.add_argument("--early-tag", help="the evaluation of population@<probes.every>: required for a run with members "
                    "to rank, refused for a run of baselines only, which has no early harvest")
     r.add_argument("--step", type=int, help="harvest at this probe step (default: the horizon)")
     bl = sub.add_parser("blind", help="evaluate the committed manifest's adapters on the blind families")
-    bl.add_argument("run_dir", type=Path)
+    bl.add_argument("run_dir", type=paths.run, metavar="run")
     bl.add_argument("--shard", default="0/1", help="i/n: this process makes the chunks whose index is i mod n")
     bl.add_argument("--chunk", type=int, default=evaluate.CHUNK)
     server_options(bl)
     me = sub.add_parser("method", help="the phase instrument on the harvest's and the blind evaluation's attempts")
-    me.add_argument("run_dir", type=Path)
+    me.add_argument("run_dir", type=paths.run, metavar="run")
     rp = sub.add_parser("report", help="the comparisons on the blind families")
-    rp.add_argument("run_dir", type=Path)
+    rp.add_argument("run_dir", type=paths.run, metavar="run")
     rp.add_argument("--boot", type=int, default=2000)
-    rp.add_argument("--reference", type=Path, help="runs/<other>: also every adapter of this run against that run's "
+    rp.add_argument("--reference", type=paths.run, help="<other>: also every adapter of this run against that run's "
                     "base model, harvested member, baselines and best of four, on the same blind problems")
     args = ap.parse_args(argv)
     setup_logging(args.run_dir.name, f"harvest-{args.cmd}")

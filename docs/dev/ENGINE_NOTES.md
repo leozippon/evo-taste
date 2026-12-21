@@ -25,39 +25,35 @@ All commands run from the repository root after `source scripts/env.sh`, with th
 
 | Step | Command | Cards |
 |---|---|---|
-| Prepare a run | `python -m evotaste.worker prepare configs/run/<name>.yaml [--stream-steps N] [--builders N] [server overrides]` | one, after the problems are built on CPU |
-| Build the training stream further | `python -m evotaste.worker stream runs/<name> [--steps N] [--builders N]` | none |
-| Run or resume a worker | `python -m evotaste.worker run runs/<name> --members m00,m01 [--checkpoint-every N] [--sequential] [server overrides]` | as the profile's `cards` |
-| Record a move to later code | `python -m evotaste.worker adopt runs/<name> --reason "..."` | none |
-| Evaluate | `python -m evotaste.evaluate run runs/<name> --adapters base,m00@300,population@300 --samples 8 [--shard i/n] [--tag T] [--chunk 32] [server overrides]` | one per shard |
-| A run at a glance | `python -m evotaste.method.run_report runs/<name>` | none |
-| Rank the members and write the harvest manifest | `python -m evotaste.harvest rank runs/<name> --tag T [--early-tag E] [--step S]` | none |
-| Evaluate the committed manifest's adapters on the blind families | `python -m evotaste.harvest blind runs/<name> [--shard i/n] [--chunk 32] [server overrides]` | one per shard |
-| Read method on the harvest's and the blind evaluation's attempts | `python -m evotaste.harvest method runs/<name>` | none |
-| The comparisons on the blind families | `python -m evotaste.harvest report runs/<name> [--boot 2000] [--reference runs/<other>]` | none |
+| Prepare a run | `python -m evotaste.worker prepare <name> [--stream-steps N] [--builders N] [server overrides]` | one, after the problems are built on CPU |
+| Build the training stream further | `python -m evotaste.worker stream <name> [--steps N] [--builders N]` | none |
+| Run or resume a worker | `python -m evotaste.worker run <name> --members m00,m01 [--checkpoint-every N] [--sequential] [server overrides]` | as the profile's `cards` |
+| Record a move to later code | `python -m evotaste.worker adopt <name> --reason "..."` | none |
+| Describe a run for job tooling | `python -m evotaste.worker describe <name>` | none |
+| Evaluate | `python -m evotaste.evaluate run <name> --adapters base,m00@300,population@300 --samples 8 [--shard i/n] [--tag T] [--chunk 32] [server overrides]` | one per shard |
+| A run at a glance | `python -m evotaste.method.run_report <name>` | none |
+| Rank the members and write the harvest manifest | `python -m evotaste.harvest rank <name> --tag T [--early-tag E] [--step S]` | none |
+| Evaluate the committed manifest's adapters on the blind families | `python -m evotaste.harvest blind <name> [--shard i/n] [--chunk 32] [server overrides]` | one per shard |
+| Read method on the harvest's and the blind evaluation's attempts | `python -m evotaste.harvest method <name>` | none |
+| The comparisons on the blind families | `python -m evotaste.harvest report <name> [--boot 2000] [--reference <other>]` | none |
+
+`describe` prints one line of JSON and nothing else: the run's name, its model's name (also its directory in the model store), the horizon `steps`, and every member with its committed step and its status, `done` (its course is complete), `ended` (it failed) or `to run`. It reads the frozen config once the run is prepared and the source config `configs/run/<name>.yaml` before, so the job that prepares a run can learn which model to fetch.
 
 Server overrides are `--kv-cache SIZE`, `--max-loras N` and `--gpu-memory-utilization F`: they replace the run's server settings for one process and change memory footprint and speed, never results. Resuming is the same `run` command again. The method comparison's commands are in `docs/dev/OPEN_TASKS_NOTES.md`.
 
 ## Launching on the shared machine
 
-Other users start jobs on every card without warning, so no card stays exclusive. Four scripts handle this; each runs from the repository root after `source scripts/env.sh` and keeps its log and control files in `logs/<name>/`. The first two are for somebody at the keyboard, the other two act when nobody is.
-
-- `scripts/supervise_run.sh runs/<name>` is the way to train. It keeps every member list of a run alive: on each pass it starts a list that has unfinished members and no live worker on one of the allowed cards with enough free memory, and so restarts workers killed by a co-tenant, elsewhere if need be. A member is finished when it has completed its course or has failed; a failed member is never started again. Nor is a list restarted without end: after three restarts in a row without a newly committed step or probe of any of its members, the supervisor writes the list to `logs/<name>/stalled`, says so in `supervisor.log` and leaves it alone, so that a fault that repeats (a bug, a step of the stream that is not built, a sandbox run that stays undecided) does not burn a card unattended. Removing the list's line from `stalled` resumes it. The members can be regrouped while a run trains, for instance from one worker on one card to three workers on three: rewrite `lists` (and `gpus`, `worker-args`), and the supervisor stops a live worker whose list is no longer there right after its next checkpoint of all its members and only then starts the members under their new lists, so nothing committed is lost and no two workers want the same member. It looks only at workers started in its own directory. It reads, on every pass, `lists` (one comma-separated member list per line, one worker each), `gpus` (the cards the run may use; for a model whose profile needs two cards, pairs written as one entry such as `2,7`, server on the first), `worker-args` (extra `worker run` arguments), `need-free-mib` (the free memory a card must have before a worker is started on it, default 40000; a list that finds no such card waits, which is not a restart and never counts towards `stalled`, so the value should be what a worker really needs) and `upgrade-after` (touch it to have every older worker stopped right after its next checkpoint and restarted on the current code and arguments, losing no steps; the checkpoint waited for is that of all the list's members still on their course, so a failed member does not hold it up). It refuses to start without `lists` and `gpus`, and never takes a card that is not listed. Stop it with SIGTERM; workers keep running.
-- `GPUS="1 2 3" scripts/run_eval.sh runs/<name> <tag> <adapters> <samples> <shards>` runs one evaluation as shards, one per card of the required allow-list `GPUS` with at least `NEED_FREE_MIB` free (default 27000, for the 4B's server) that hosts none of our workers or shards; a shard that dies is started again (up to 6 attempts) and makes only the chunks still missing. `SERVER_ARGS` adds server overrides.
-- `scripts/finish_run.sh runs/<name> <samples>` does what follows a run's last step. It waits until every member is done or failed, then runs the harvest's two evaluations through `run_eval.sh` (`base,population@<steps>` as tag `final` and `population@<probes.every>` as tag `early`, one shard per card of `gpus`), writes the run report to `results/<name>/run-report.txt` and runs `harvest rank`, each stage twice at most. A run of baselines only has no early harvest: the script skips the evaluation `early` and ranks without `--early-tag`. It ends with `finish.done` when `docs/harvest/<name>.yaml` is written, and with `finish.failed` when the run has stalled or a stage has failed twice. It never commits the manifest and never runs `harvest blind`.
-- `scripts/roll_run.sh runs/<name> <steps>` restarts a run's workers at a checkpoint every `<steps>` steps, because a worker's host memory creeps up as it trains. Each time every member still on its course has committed another `<steps>` steps it touches `upgrade-after`, and the supervisor does the rest without losing a step. It ends when every member is done or failed.
-
-The last three look once a minute and write a line for every action to `logs/<name>/chain.log`.
+The scripts that kept a run's lockstep workers alive, restarted them at checkpoints, ran an evaluation as shards and chained the harvest after the last step (`scripts/supervise_run.sh`, `roll_run.sh`, `run_eval.sh`, `finish_run.sh` and their helper `run_state.sh`) took run directories and drove the multi-member worker. They are at the tag `single-attempt-engine-2026-12-21`.
 
 Every command writes whatever ends it to its own log before it exits: the traceback of an exception (`terminated by an exception`, or `exiting: <message>` for a refusal), or `received SIGTERM` and `stopped by …` for a deliberate stop. Keep stderr (the scripts append it to `stderr-gpu<g>.log`), since a failure before logging starts can only appear there.
 
 ## Run configuration
 
-A run config is YAML; unknown keys, missing required keys and wrongly typed values are errors. `prepare` freezes it into `runs/<name>/config.yaml` with the model's profile written into it as `profile`, and every later command reads only that copy. `configs/run/smoke.yaml` is a complete small example.
+A run config is YAML; unknown keys, missing required keys and wrongly typed values are errors. A run is named by its config's file name, `configs/run/<name>.yaml`, and `prepare <name>` freezes it into `<name>/config.yaml` under the runs root with the model's profile written into it as `profile`, and every later command reads only that copy. `configs/run/smoke.yaml` is a complete small example.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `name` | required | run directory `runs/<name>/` and log directory `logs/<name>/` |
+| `name` | required | the run's name, the same as its config's file name: its directories under the runs, logs and results roots |
 | `model` | required | the name of a model profile in `configs/models.yaml` |
 | `seed` | required | the training stream |
 | `fixed_seed` | required | the fixed problems of probes and evaluation; runs with one fixed seed share them |
@@ -75,7 +71,7 @@ A run config is YAML; unknown keys, missing required keys and wrongly typed valu
 
 A member id uses letters, digits, `_` and `-`, and is not `base` or `population`. `seed` gives the LoRA initialisation and every sampling seed; seeds must be distinct within a run, since two members with one seed would share their initialisation and draw with common random numbers. `overrides` gives one member its own learning rate (`lr`) or attempts per problem (`rollouts`), and nothing else: the protocol's second learning rate is `overrides: {lr: 2.5e-5}`, and its wide member, which makes four times the attempts at each of the same problems, `overrides: {rollouts: 16}`. `role` is `member` (the default: of the population, ranked by the harvest) or `baseline` (trained, probed and evaluated like a member, listed apart and never ranked). Nothing else distinguishes members: every member takes the same steps of the same problems.
 
-A run cannot be extended or changed after it is prepared: the population is the set of members started. `configs/run/long-1.yaml` is the long-horizon run of the protocol.
+A run cannot be extended or changed after it is prepared: the population is the set of members started. The long-horizon run of the protocol was `configs/run/long-1.yaml`, kept at the tag `single-attempt-engine-2026-12-21`.
 
 **Building the stream in blocks.** The problems of a long run take hours of CPU, so `prepare --stream-steps N` can build the fixed set and only the first N steps before the base probe, and `worker stream runs/<name>` builds the rest (or up to `--steps N`), also while workers train: a step's file appears whole or not at all. A worker that reaches a step without a file stops with an error that says how far the stream is built; it neither waits nor skips. Every worker logs that figure when it starts. `--builders N` sets how many processes build at a time (default 8; `docs/dev/INFRA_NOTES.md` on what the machine gives).
 
@@ -83,11 +79,10 @@ A run cannot be extended or changed after it is prepared: the population is the 
 
 The engine supports two models on purpose. The long-horizon run trains the 4B on one card. The 27B in 8-bit storage on two cards, with the overlapped worker, is not used for training by this experiment, in which the 27B is only the judge of the method comparison; it is kept as the engine's second supported model, for a larger-model run of the same protocol, and is not leftover code. Its training path was last verified on cards in pilot G and the acceptance run of 28 and 29 November 2026. Since then it is held by the CPU tests alone (the 8-bit loader, the overlapped worker's equivalence to the sequential one file by file, placement, the failure rule on a two-card worker), so a larger-model run begins with the end-to-end check on two cards. Nothing in it is there for any other purpose: the profile keys `loader`, `cards`, `allocator`, `adapter_prefix` and `packed_rows`, `evotaste/fp8.py`, `worker.step_overlapped` and `--sequential`, its fallback, exist for that model.
 
-Everything that depends on the base model is one entry of `configs/models.yaml`, selected by the run's `model`; the engine refuses a model without one. `path` is an absolute directory of the machine's model store. Nothing is fetched from a hub: a missing directory stops the command, and `scripts/env.sh` puts the Hugging Face libraries offline.
+Everything that depends on the base model is one entry of `configs/models.yaml`, selected by the run's `model`; the engine refuses a model without one. The model's name is also the name of its directory in the model store (`EVOTASTE_MODELS`, below) and the name the server gives the base model. Nothing is fetched from a hub: a directory without a model stops the command, and `scripts/env.sh` puts the Hugging Face libraries offline.
 
 | Key | Meaning |
 |---|---|
-| `path` | the directory of the weights and the tokenizer; also the server's name of the base model |
 | `lora_targets` | module names the adapter wraps |
 | `packed_rows` | whether completions can share a row behind one prompt; needs a 4D attention mask, which linear-attention layers do not take |
 | `adapter_prefix` | the server's name of the decoder layers in adapter keys |
@@ -120,7 +115,7 @@ There are two profiles. `Qwen/Qwen3-4B-Instruct-2507` is a standard bf16 model o
 
 over the step's attempts. There is no other term: nothing pulls a member toward the base model, toward its past or toward other members. The fixed scale sets no step size by itself (the update is one AdamW step); what it fixes is the relative weight of problems, so that two valid programs 0.01 apart stay a small signal next to a valid program against a crashed one.
 
-The trainer scores exactly the sampled token ids behind exactly the prompt ids sent to vLLM; on GPU its LoRA matmuls run in bf16 like vLLM's, over fp32 master weights. Rows hold a prompt once followed by as many of its completions as fit in `token_budget`, with a mask that lets each completion see only the prompt and itself; a completion that does not fit starts a new row. Output projections run only at completion positions, in chunks of 1,024 positions recomputed in the backward pass. Each adapter version is saved in bf16 to a new directory under `/dev/shm/evotaste/<run>/<pid>/` and loaded under a new name `<member>@<pid>-<counter>`; the previous version is then unloaded and its directory removed, so no request can be served by a stale version.
+The trainer scores exactly the sampled token ids behind exactly the prompt ids sent to vLLM; on GPU its LoRA matmuls run in bf16 like vLLM's, over fp32 master weights. Rows hold a prompt once followed by as many of its completions as fit in `token_budget`, with a mask that lets each completion see only the prompt and itself; a completion that does not fit starts a new row. Output projections run only at completion positions, in chunks of 1,024 positions recomputed in the backward pass. Each adapter version is saved in bf16 to a new directory under the hand-off root's `<run>/<pid>/` (`EVOTASTE_HANDOFF`) and loaded under a new name `<member>@<pid>-<counter>`; the previous version is then unloaded and its directory removed, so no request can be served by a stale version.
 
 **The consistency check.** Before every update the worker re-scores part of the step's attempts with the trainer and compares with vLLM's log-probabilities: the first attempt at each problem, then the second at each, and so on, until at least `check_tokens` completion tokens and `check_rollouts` attempts are covered. The sample fails if the per-token mean |Δ| exceeds the profile's `check.token_mean_abs` plus `check.token_mean_abs_per_deviation` times the member's |deviation| on the same attempts, or Σ|ΔΣ| / Σ tokens exceeds `check.seq_abs_per_token` plus `check.seq_abs_per_token_per_deviation` times it; a failed sample is repeated once on all attempts of the step, and only a failure there raises `ConsistencyError`, which is a fault of the step (Failure, below). A wrong, stale or swapped adapter shifts every token, while an isolated bf16 near-tie token cannot fail the check.
 
@@ -195,7 +190,7 @@ The manifest is committed by hand, and that commit is the point after which the 
 
 Comparisons 1 to 3 and 5 are repeated within each learning-rate stratum, with the stratum's first-ranked member as its harvest and the baselines of that learning rate; the early harvest is the population's, so comparison 4 is not repeated. Then, per adapter, its blind and selection scores, the number of its attempts whose program shows a sign of introspection (`docs/dev/OPEN_TASKS_NOTES.md`), and the scores without those attempts. For a run of baselines only, these scores by adapter are the whole report.
 
-`harvest report --reference runs/<other>` sets this run against another run's blind evaluation on the same problems. For every adapter of this run, the base model included, it gives the difference of its blind score to the other run's base model, harvested member, each baseline and best of four random members (the mix of comparison 3), paired by problem with the same bootstrap, and beside them those scores of the other run. It refuses unless the two blind evaluations were made on the same problems (the SHA-256 of their `problems.jsonl.gz`, as their summaries record it), and reads each run's blind evaluation only under its own receipt (`harvest.blind_receipt`). `figures.json` holds the same figures under `reference`. Without `--reference` the report is as above.
+`harvest report --reference <other>` sets this run against another run's blind evaluation on the same problems. For every adapter of this run, the base model included, it gives the difference of its blind score to the other run's base model, harvested member, each baseline and best of four random members (the mix of comparison 3), paired by problem with the same bootstrap, and beside them those scores of the other run. It refuses unless the two blind evaluations were made on the same problems (the SHA-256 of their `problems.jsonl.gz`, as their summaries record it), and reads each run's blind evaluation only under its own receipt (`harvest.blind_receipt`). `figures.json` holds the same figures under `reference`. Without `--reference` the report is as above.
 
 ## What a run records about its code, and what refuses to mix
 
@@ -207,6 +202,16 @@ Comparisons 1 to 3 and 5 are repeated within each learning-rate stratum, with th
 No file pins a hash of source code: a change that does not alter scores needs no ceremony, and one that does is one bumped integer and, for a run in flight, one recorded command.
 
 ## On-disk layout
+
+Every place the engine writes or reads is a root that an environment variable gives (`evotaste/paths.py`); a root a command needs and that is not set stops it, there are no defaults. `scripts/env.sh` sets them for this machine.
+
+| Variable | Holds | Here |
+|---|---|---|
+| `EVOTASTE_RUNS` | `<name>/` of every run; commands take a run's name, never a path | `runs/` |
+| `EVOTASTE_RESULTS` | reports and the comparison's stages | `results/` |
+| `EVOTASTE_LOGS` | one directory of logs per run | `logs/` |
+| `EVOTASTE_MODELS` | one directory per model, named as `configs/models.yaml` names it | `/Data/public` |
+| `EVOTASTE_HANDOFF` | adapters handed to the server | `/dev/shm/evotaste` |
 
 ```
 runs/<name>/
@@ -224,8 +229,7 @@ runs/<name>/
   eval/<tag>/                          manifest.json, chunk-CCCCC.jsonl.gz, timing.jsonl, summary.json
   eval/blind/                          the blind evaluation: the same, and problems.jsonl.gz (the blind problems)
   locks/<id>.lock
-logs/<name>/                           one log per command, vllm-*.log, stderr-gpu<g>.log, uncommitted-<hash>.patch,
-                                       and the scripts' control and log files
+logs/<name>/                           one log per command, vllm-*.log, stderr-gpu<g>.log, uncommitted-<hash>.patch
 results/<name>/                        reports and the comparison's stages (docs/dev/OPEN_TASKS_NOTES.md); harvest/
                                        with report.txt, figures.json and phases/<tag>/<label>/ (harvest method)
 docs/harvest/<name>.yaml               the harvest manifest (committed)
@@ -277,17 +281,17 @@ After any change to the engine, and before a run is trusted, this exercises the 
 
 ```
 source scripts/env.sh
-CUDA_VISIBLE_DEVICES=<g> python -m evotaste.worker prepare configs/run/smoke.yaml   # problems on CPU (2 minutes), then the base probe
+CUDA_VISIBLE_DEVICES=<g> python -m evotaste.worker prepare smoke   # problems on CPU (2 minutes), then the base probe
 mkdir -p logs/smoke; echo s1,s2,wide > logs/smoke/lists; echo <g> > logs/smoke/gpus; echo "--checkpoint-every 1" > logs/smoke/worker-args
 scripts/supervise_run.sh runs/smoke &
 # when the worker's log shows "step: s1@2, s2@2, wide@2", kill the worker (not the supervisor) hard:
 kill -KILL <worker pid>
 # the supervisor starts it again within a minute; when the new worker's log ends with "all members finished", stop the supervisor:
 kill -TERM %1
-python -m evotaste.method.run_report runs/smoke
+python -m evotaste.method.run_report smoke
 GPUS=<g> scripts/run_eval.sh runs/smoke e4 base,population@4 2 1    # kill its shard hard once: the script starts it again
 GPUS=<g> scripts/run_eval.sh runs/smoke e2 population@2 2 1
-python -m evotaste.harvest rank runs/smoke --tag e4 --early-tag e2  # writes docs/harvest/smoke.yaml: read it, then delete it
+python -m evotaste.harvest rank smoke --tag e4 --early-tag e2  # writes docs/harvest/smoke.yaml: read it, then delete it
 ```
 
 What to check:
@@ -302,13 +306,13 @@ The failure rule, the blind evaluation and the harvest report are not part of th
 
 ## The long run
 
-`configs/run/long-1.yaml` is the protocol's run: sixteen members `m01` to `m16` that differ by seed, the odd-numbered at a learning rate of 5e-5 and the even-numbered at 2.5e-5, and the baseline `wide` at 5e-5 with 16 attempts per problem; 300 steps of 12 problems, one of each training family, with 4 attempts each; probes and kept adapters every 25 steps on 72 of the 144 fixed problems, four of each family's eight settings. `runs/long-1` was prepared on 5 December from the code at `4bdddae`: the fixed set, the whole stream, the probe choice and the base model's probe (0.289 on the training families and 0.268 on the selection families, so a member fails below 0.144 on the training families at two consecutive probes).
+`configs/run/long-1.yaml` (at the tag `single-attempt-engine-2026-12-21`) is the protocol's run: sixteen members `m01` to `m16` that differ by seed, the odd-numbered at a learning rate of 5e-5 and the even-numbered at 2.5e-5, and the baseline `wide` at 5e-5 with 16 attempts per problem; 300 steps of 12 problems, one of each training family, with 4 attempts each; probes and kept adapters every 25 steps on 72 of the 144 fixed problems, four of each family's eight settings. `runs/long-1` was prepared on 5 December from the code at `4bdddae`: the fixed set, the whole stream, the probe choice and the base model's probe (0.289 on the training families and 0.268 on the selection families, so a member fails below 0.144 on the training families at two consecutive probes).
 
 ```
 source scripts/env.sh
 # prepared on 5 December
-CUDA_VISIBLE_DEVICES=3 python -m evotaste.worker prepare configs/run/long-1.yaml --builders 16
-python -m evotaste.open_tasks.selftest --run runs/long-1 --steps 300
+CUDA_VISIBLE_DEVICES=3 python -m evotaste.worker prepare long-1 --builders 16
+python -m evotaste.open_tasks.selftest --run long-1 --steps 300
 
 # started on 5 December: one worker with all seventeen members on GPU 3, and what follows the last step
 echo m01,m02,m03,m04,m05,m06,m07,m08,m09,m10,m11,m12,m13,m14,m15,m16,wide > logs/long-1/lists
@@ -319,9 +323,9 @@ nohup scripts/supervise_run.sh runs/long-1 > logs/long-1/supervisor.out 2>&1 &
 setsid nohup scripts/finish_run.sh runs/long-1 8 >> logs/long-1/finish.log 2>&1 < /dev/null &
 
 # on 19 December, after docs/harvest/long-1.yaml was committed and pushed
-CUDA_VISIBLE_DEVICES=0 python -m evotaste.harvest blind runs/long-1
-python -m evotaste.harvest method runs/long-1
-python -m evotaste.harvest report runs/long-1 --boot 2000
+CUDA_VISIBLE_DEVICES=0 python -m evotaste.harvest blind long-1
+python -m evotaste.harvest method long-1
+python -m evotaste.harvest report long-1 --boot 2000
 ```
 
 `--max-loras 17` gives the server a slot for every adapter of the one worker. `--checkpoint-every 1` commits every step, so a death costs the step in flight. The supervisor stops with SIGTERM and leaves its workers running; a worker stopped with SIGTERM resumes from its last checkpoint. `logs/long-1/stalled` appearing means a list was restarted three times without progress: read the worker's log before removing the line.
