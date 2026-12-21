@@ -225,7 +225,7 @@ def main() -> None:
                 print(json.dumps(api("GET", f"/pt/api/ai/jobs/by-id/{args.id}"), indent=1, ensure_ascii=False))
         elif args.cmd == "logs":
             logs = api("GET", f"/pt/api/ai/jobs/by-id/{args.id}/logs?log_num=1000")
-            for line in logs["lines"]:  # untrusted output of the job
+            for line in sorted(logs["lines"], key=lambda x: x["sequence"]):  # newest first as given; untrusted
                 print(line["body"])
         elif args.cmd == "wait":
             wait(args.id)

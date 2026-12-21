@@ -119,7 +119,7 @@ This keeps one low-priority one-card job per member alive until the member is do
 | `STOPPED` | stopped by the platform, or by our `cancel` | submitted again, unless the ledger records our cancellation |
 | any other end, or a creation the platform could not make | unknown | left with a message for a person to look at, never retried |
 
-The states in the table were observed on this account on 21 December. `SUCCEEDED` / `Completed` and `STOPPED` / `Stopped` (status / raw state) were seen on other projects' jobs. `FAILED` / `Failed` was seen on our smoke job that exited 127. The state a low-priority job reports when the platform stops it for capacity has not been observed. If it reports `FAILED`, it counts against `--max-failures`. If it reports a state outside the table, the member is left for a look. Once observed, it is added to `ENDS` in `members.py` and here.
+The end states in the table were all seen on our own jobs on 21 December (see Jobs observed so far below). `STOPPED` / `Stopped` (status / raw state) was seen only on other projects' jobs. The state a low-priority job reports when the platform stops it for capacity has not been observed. If it reports `FAILED`, it counts against `--max-failures`. If it reports a state outside the table, the member is left for a look. Once observed, it is added to `ENDS` in `members.py` and here.
 
 With `--stand-in`, each member's job runs `scripts/zenith/standin.sh` instead of the worker. The stand-in prints three step commits and exits 0, and a member whose id ends in `-fails-once` exits 3 on its first job. It exercises jobs, the supervisor and resubmission on the platform without a model.
 
@@ -131,7 +131,7 @@ Through the platform's interface, without a running machine, these can be seen:
 
 - every job's status, the provider's raw state and message, and its creation and end times;
 - a queued submission's queue reason;
-- a job's log, a sample of at most 1,000 lines, when log reads are not paused. They were paused on 21 December. `engine.sh` keeps the workers' step commits there, one line per step.
+- a job's log, the last 1,000 lines at most, when log reads are not paused. They were paused for some hours on 21 December. The platform returns the newest line first, each with a sequence number, and `zenith.py logs` prints them in order. `engine.sh` keeps the workers' step commits there, one line per step.
 
 These cannot be seen without a machine, because personal storage is reachable only through one:
 
@@ -153,6 +153,8 @@ This needs the machine running, with the current code deployed. On the machine, 
 
 Every copied file is hashed on the machine. The files are copied with `compute zenith dev copy` into `$EVOTASTE_RUNS/RUN` on the Compute side, and hashed again there. A record is removed only when its copy has the machine's SHA-256, and only if the file on the machine still has that hash and is still listed as a record at the moment of removal. The project's use of personal storage is reported before and after. The account's total use cannot be measured without reading other projects' directories, so only ours is reported. An interrupted export removes nothing and is simply run again. A file whose copy differs is reported, kept and makes the exit status 1.
 
+### Jobs observed so far
+
 The first smoke job (`bash scripts/zenith/smoke.sh`, one A100) was submitted at 16:17:43 UTC on 21 December. It waited 1 h 50 min in the platform's queue, and the platform created it at 18:07:46. The queue reasons alternated between these:
 
 - The queue serves standard jobs and reserved capacity first.
@@ -162,6 +164,44 @@ The first smoke job (`bash scripts/zenith/smoke.sh`, one A100) was submitted at 
 The job ended `FAILED` at 18:12:48, with the provider's message that its one instance ended abnormally. Both log routes answered "Training log reads temporarily paused". The job's output in `<home>/jobs/`, read later through the machine, showed exit 127 from `job.sh`: `--gpus` was not found as a command. With the option after the job's name, as the usage showed, `submit` had passed its own option into the job's command. The tool now splits its arguments from the job's command at the first `--`, with a test. The failure proved that a job mounts personal storage and runs our wrapper from it.
 
 The second smoke job, submitted with the fixed tool at 18:25 UTC, waited 1 h 43 min, was created at 20:08 and ended `SUCCEEDED` at 20:17 (raw state `Completed`, message "all pods(1) are succeeded"). Its output verified the job column of the table above: the same root and capabilities as the machine, the same driver and compatibility directory, and the mounts. In the job, the chroot sandbox's tests passed (11 passed, 1 skipped, the non-root one), the knapsack self-test gave 8 problems with 0 failing, the GPU check passed, and the vLLM server loaded in 250 s and generated. The platform's log route answered again.
+
+The stand-in exercise (`members.py standin-1221 --members m00,m01-fails-once --max-jobs 2 --stand-in`) ran beside the readiness job, so the cap let one stand-in run at a time. `m00` ended `SUCCEEDED`. The first job of `m01-fails-once` exited 3 and ended `FAILED` / `Failed` with the message "worker-0 共 1 实例异常结束，详情请查看对应实例的失败信息和日志。" (one instance of worker-0 ended abnormally). The supervisor submitted it again, as failure 1 of 3, and the second job ended `SUCCEEDED`. The supervisor then exited 0 with both members done. The platform's log of each job held exactly the stand-in's step commits.
+
+The readiness job (`readiness.sh`, commit `cf2b0ce`) ran from 21:09 to 22:17 UTC and ended `SUCCEEDED`:
+
+- Weights: `weights.py` fetched the 79 files of the manifest from ModelScope into `/dev/shm` and verified them in 3,732 s (62 min), while the CPUs ran the comparison.
+- Generation: the vLLM server of the 27B from the fetched copy loaded in 275.5 s, held 42,869 MiB of the card, and answered 8 conversations with 1,821 tokens in 6.0 s.
+- Comparison under the pinned kernel: the reference values and the reference programs' statuses, values and scores of 272 problems of 34 families (training, selection and the 16 families without a role, never a blind one) were identical to the Compute side's. That held for the programs scored in the chroot sandbox on the Xeon too. It built in 647 s with 32 processes and scored in 273 s.
+- Comparison without the pin: OpenBLAS picked the `SkylakeX` kernel on the Xeon. Circle packing's reference values then differed in 48 of 96 numbers, by up to 5.38 (0.88 %). The other 33 families were identical. So the pin `OPENBLAS_CORETYPE=Haswell` is what makes circle packing agree between the two machines.
+
+A job passed through these states, as status / raw state / message:
+
+| Status | Raw state | Message |
+|---|---|---|
+| `PENDING` | `Waiting` | none |
+| `PROVISIONING` | `Deploying` | "0/1 个任务实例完成部署，请继续等待部署完成。" (0 of 1 instances deployed) |
+| `RUNNING` | `Running` | "1 个实例皆在运行中。" (the 1 instance is running) |
+| `SUCCEEDED` | `Completed` | "all pods(1) are succeeded" |
+| `FAILED` | `Failed` | "worker-0 共 1 实例异常结束，详情请查看对应实例的失败信息和日志。" |
+
+Queue waits of one-card low-priority jobs, from submission to the job's first state:
+
+| Job | Submitted (UTC, 21 December) | Waited |
+|---|---|---|
+| first smoke | 16:17:43 | 1 h 50 min |
+| second smoke | 18:25 | 1 h 43 min |
+| readiness | 21:03:43 | about 4 min |
+| stand-in `m00` | 21:05:57 | about 3 min |
+| stand-in `m01-fails-once`, first job | 21:12:21 | about 9 min |
+| stand-in `m01-fails-once`, second job | 21:25:02 | about 2 min |
+
+In the evening, the queue reasons gave the low-priority share of the zone as 2 or 3 cards, changing from minute to minute:
+
+- "低优任务在本资源区的当前份额为 2 卡（或 3 卡），等待可回收的整任务或空闲资源": the current share is 2 (or 3) cards, waiting for a reclaimable whole job or idle capacity.
+- "低优任务在本资源区的公平份额为 2 卡，当前无可借用的空闲资源": the fair share is 2 cards, and no idle capacity can be borrowed.
+- "低优任务在本资源区的当前份额为 2 卡，等待核验超额任务或出现空闲资源": the current share is 2 cards, waiting for over-quota jobs to be checked or for idle capacity.
+
+The share is the zone's, for every low-priority job, not ours alone. Two of our jobs ran at once that evening.
 
 The interface does not say what happens to a low-priority job that is stopped for capacity (API 4.25.0, `openapi.json`, read without testing). The description of `createTrainingJob` says only that the low-priority class "follow[s] the console on Volcengine" (zone 5's provider), and that no native `queue_id`, `priority`, `preemptible`, `flavor_id` or storage overrides are accepted. `CreateTrainingJobRequest` has no restart or retry field, and `max_runtime_seconds` was removed. `TrainingJob.status` is a free string ("last observed unified status") beside the provider's `raw_state` and `state_message`, with no list of values. The wrapper's `compute wait` (`~/compute/lib/wait.py`) counts `stopped`, `preempted`, `killed` and `terminated` as failed ends, and `recovering` and `restarting` as still active. So a job cannot be given a restart policy, and a stopped job must be taken as ended. Whatever it did not save to personal storage is lost, and it is submitted again to resume.
 
