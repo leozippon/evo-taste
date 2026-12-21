@@ -437,6 +437,20 @@ def test_fixed_charge_transport_validity():
     ])
 
 
+def test_boolean_factorisation_validity():
+    inst = {"matrix": [[1, 1, 0], [1, 1, 1], [0, 0, 1]], "rank": 2}
+    value = family("boolean-factorisation").value
+    left, right = [[1, 0], [1, 1], [0, 1]], [[1, 1, 0], [0, 0, 1]]
+    assert value(inst, [left, right]) == 0 and value(inst, [[[0, 0]] * 3, [[0, 0, 0]] * 2]) == 6
+    assert value(inst, [[[1, 0]] * 3, [[1, 1, 1], [0, 0, 0]]]) == 3
+    _invalid("boolean-factorisation", inst, COMMON + [
+        [left], [left, right, right], [right, left],  # a matrix missing or too many, the two swapped
+        [left[:2], right], [[[1, 0, 0], [1, 1, 0], [0, 1, 0]], right], [left, right[:1]], [left, [[1, 1], [0, 0]]],
+        [[[2, 0], [1, 1], [0, 1]], right], [[[-1, 0], [1, 1], [0, 1]], right], [[[True, 0], [1, 1], [0, 1]], right],
+        [[[1.0, 0], [1, 1], [0, 1]], right], [left, [[1, 1, NAN], [0, 0, 1]]], [left, [[1, 1, "0"], [0, 0, 1]]],
+    ])
+
+
 # the cheapest fixed setting of the families whose first one is costly
 CHEAPEST = {"independent-set": "gnp-n300-d8", "max-sat": "n150-m450-k2", "quadratic-assignment": "uniform-n20",
             "linear-ordering": "hidden-n60-l59", "cvrp": "n50-centre-uniform-r7", "strip-packing": "w100-n40",
@@ -478,6 +492,8 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert same("orienteering", [3, 1, 2], [2, 1, 3]) and not same("orienteering", [1, 2, 3], [1, 3, 2])  # direction
     assert same("layered-crossing", [[0, 1], [2, 0, 1]], [[1, 0], [1, 0, 2]])  # mirrored
     assert not same("layered-crossing", [[0, 1], [2, 0, 1]], [[1, 0], [2, 0, 1]])
+    assert same("boolean-factorisation", [[[1, 0], [0, 1]], [[1, 1], [0, 1]]], [[[0, 1], [1, 0]], [[0, 1], [1, 1]]])
+    assert not same("boolean-factorisation", [[[1, 0], [0, 1]], [[1, 1], [0, 1]]], [[[1, 0], [0, 1]], [[0, 1], [1, 1]]])
     # the phase instrument also compares the answers a program holds on its way, the empty one included
     assert all(family(n).canonical([]) == [] for n in NAMES if family(n).canonical is not None)
     # everywhere else an answer is its own solution: agents, facilities, positions and orders are not interchangeable
@@ -744,6 +760,7 @@ UNASSIGNED = sorted(open_tasks.UNASSIGNED)
 FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20", "common-supersequence": "n8-l60-a4",
     "layered-crossing": "l6-w20-30-d3", "circle-packing": "n55-r25-50", "fixed-charge-transport": "m10-n30-f50-150",
+    "boolean-factorisation": "r80-c60-k6-d20-n5",
 }
 
 
@@ -803,6 +820,14 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "a source missing": "answer[:-1]",
         "amounts as floats": "[[float(q) for q in row] for row in answer]",
         "an amount not a number": "[[float('nan')] + answer[0][1:]] + answer[1:]",
+    },
+    "boolean-factorisation": {
+        "R a row short": "[answer[0], answer[1][:-1]]",
+        "the matrix itself as L": "[[list(row) for row in matrix], answer[1]]",
+        "a bit 2": "[[[2] + answer[0][0][1:]] + answer[0][1:], answer[1]]",
+        "bits as booleans": "[[[bool(b) for b in row] for row in answer[0]], answer[1]]",
+        "bits as floats": "[answer[0], [[float(b) for b in row] for row in answer[1]]]",
+        "L and R swapped": "[answer[1], answer[0]]",
     },
 }
 
