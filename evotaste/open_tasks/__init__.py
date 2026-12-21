@@ -62,7 +62,7 @@ UNASSIGNED = {"orienteering": "orienteering", "project-scheduling": "project",
               "boolean-factorisation": "factorisation", "feedback-vertex-set": "feedback",
               "congested-routing": "routing", "latin-square-completion": "latin", "range-assignment": "ranges",
               "three-index-assignment": "triples", "communication-tree": "communication",
-              "sequence-alignment": "alignment", "lattice-folding": "folding", "graph-drawing": "drawing",
+              "sequence-alignment": "alignment", "graph-drawing": "drawing",
               "maximum-parsimony": "parsimony", "target-set-selection": "targets",
               "pairwise-coverage": "pairwise", "low-autocorrelation": "autocorrelation"}
 

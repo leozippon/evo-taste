@@ -530,16 +530,6 @@ def test_sequence_alignment_validity():
     ])
 
 
-def test_lattice_folding_validity():
-    inst = {"sequence": "HPPH"}
-    value = family("lattice-folding").value
-    assert value(inst, "RUL") == 1 and value(inst, "ULD") == 1 and value(inst, "RRR") == 0 and value(inst, "RUR") == 0
-    _invalid("lattice-folding", inst, COMMON + [
-        "RLR", "UDU", "RUD",  # a bead on a point already taken
-        "RU", "RULD", "", "rul", "RUX", "R U", "NEW", list("RUL"), ["RUL"],
-    ])
-
-
 def test_graph_drawing_validity():
     inst = {"n": 4, "edges": [[0, 2], [1, 3]], "size": 2}
     value = family("graph-drawing").value
@@ -670,8 +660,6 @@ def test_answers_that_are_one_solution_have_one_canonical_form():
     assert not same("boolean-factorisation", [[[1, 0], [0, 1]], [[1, 1], [0, 1]]], [[[1, 0], [0, 1]], [[0, 1], [1, 1]]])
     assert same("three-index-assignment", [[1, 0, 1], [0, 1, 0]], [[0, 1, 0], [1, 0, 1]])
     assert not same("three-index-assignment", [[0, 1, 0], [1, 0, 1]], [[0, 0, 1], [1, 1, 0]])
-    assert same("lattice-folding", "RUL", "ULD") and same("lattice-folding", "RUL", "LUR")  # turned, mirrored
-    assert not same("lattice-folding", "RUL", "RUR")
     assert same("maximum-parsimony", [[0, 1], [2, [3, 4]]], [[[4, 3], 2], [1, 0]])  # rooted elsewhere, pairs swapped
     assert same("maximum-parsimony", [[0, 1], [2, [3, 4]]], [0, [1, [2, [3, 4]]]])
     assert not same("maximum-parsimony", [[0, 1], [2, [3, 4]]], [[0, 2], [1, [3, 4]]])
@@ -953,7 +941,7 @@ FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "congested-routing": "g20-k200-c4-10", "latin-square-completion": "n25-h42",
     "range-assignment": "n150-uniform", "three-index-assignment": "n60-h1000",
     "communication-tree": "n100-uniform-w100", "sequence-alignment": "k12-l120-c03-i02",
-    "lattice-folding": "n80-h40", "graph-drawing": "n50-m130", "maximum-parsimony": "n80-l200-c45",
+    "graph-drawing": "n50-m130", "maximum-parsimony": "n80-l200-c45",
     "target-set-selection": "n250-uniform-d8-c100", "pairwise-coverage": "k20-l2-4-s12",
     "low-autocorrelation": "n48-w10",
 }
@@ -1083,15 +1071,6 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
         "rows in lower case": "[r.lower() for r in answer]",
         "rows as lists of characters": "[list(r) for r in answer]",
         "gaps written as dots": "[r.replace('-', '.') for r in answer]",
-    },
-    "lattice-folding": {
-        "a move missing": "answer[:-1]",
-        "a move too many": "answer + 'R'",
-        "the last bead on the one two before": "answer[:-1] + {'U': 'D', 'D': 'U', 'L': 'R', 'R': 'L'}[answer[-2]]",
-        "the chain folded onto itself": "('RL' * len(sequence))[:len(sequence) - 1]",
-        "moves in lower case": "answer.lower()",
-        "moves as a list": "list(answer)",
-        "moves as compass letters": "answer.translate(str.maketrans('UDLR', 'NSWE'))",
     },
     "graph-drawing": {
         "every vertex on one point": "[[0, 0]] * n",
