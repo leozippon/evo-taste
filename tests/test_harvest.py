@@ -92,7 +92,15 @@ def test_rank_writes_the_manifest_the_same_every_time(repo):
         assert (h["tag"], h["step"]) == (tag, step)
         ranked, baselines = h["members"][:3], h["members"][3:]
         assert [e["rank"] for e in ranked] == [1, 2, 3] and sorted(e["member"] for e in ranked) == ["a", "b", "c"]
-        assert [e["selection"] for e in ranked] == sorted((e["selection"] for e in ranked), reverse=True)
+        # the rule on the evaluation's own figures: each selection family's places, their mean, ties by mean score
+        families = ["knapsack", "max-cut"]
+        scores = {e["member"]: {f: s[f"{e['member']}@{step}"]["score_by_family"][f] for f in families} for e in ranked}
+        assert h["families"] == families and [(e["member"], e["place"]) for e in ranked] == [
+            (m, round(place, 6)) for m, place, _ in harvest.order(scores, families)]
+        assert h["places"] == {e["member"]: [harvest.places({m: x[f] for m, x in scores.items()})[e["member"]]
+                                             for f in families] for e in ranked}
+        assert h["left_out"] == {"knapsack": harvest.order(scores, ["max-cut"])[0][0],
+                                 "max-cut": harvest.order(scores, ["knapsack"])[0][0]}
         assert h["harvested"] == ranked[0]["member"] and h["top3"] == [e["member"] for e in ranked]
         assert [(e["member"], e["role"], e["rank"], e["episodes"]) for e in baselines] == [("w", "baseline", None, 2)]
         for e in h["members"]:  # what the blind evaluation will hold every adapter to
@@ -103,6 +111,19 @@ def test_rank_writes_the_manifest_the_same_every_time(repo):
             assert e["lr"] == (5e-4 if e["member"] == "b" else 1e-3)
     # readable: one line per member
     assert sum(line.lstrip().startswith("- {member:") for line in text.splitlines()) == 8
+
+
+def test_the_harvest_rule_ranks_by_mean_place_over_the_selection_families():
+    # a is far ahead on one family and last on the two others: one first place and no more
+    scores = {"a": {"f": 0.9, "g": 0.3, "h": 0.3}, "b": {"f": 0.4, "g": 0.5, "h": 0.5},
+              "c": {"f": 0.4, "g": 0.4, "h": 0.4}}
+    assert harvest.places({m: s["f"] for m, s in scores.items()}) == {"a": 1, "b": 2.5, "c": 2.5}  # a tie shares
+    assert [(m, round(place, 4)) for m, place, _ in harvest.order(scores, ["f", "g", "h"])] == [
+        ("b", 1.5), ("c", 2.1667), ("a", 2.3333)]
+    assert harvest.order(scores, ["f"])[0][0] == "a"  # with f alone
+    # equal mean places go by the mean of the family scores, then by id
+    tied = {"d": {"f": 0.6, "g": 0.4}, "e": {"f": 0.5, "g": 0.7}, "x": {"f": 0.5, "g": 0.7}}
+    assert [m for m, _, _ in harvest.order(tied, ["f", "g"])] == ["e", "x", "d"]
 
 
 def test_rank_refuses_an_unfinished_population_a_missing_label_and_a_changed_adapter(repo, tmp_path, base_model):

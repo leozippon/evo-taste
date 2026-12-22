@@ -7,8 +7,10 @@ opening of the blind families, and the comparisons made on them.
   python -m evotaste.harvest report <name> [--boot 2000] [--reference <other>]
 
 rank    From a complete evaluation of every member's last kept adapter and the base model on the fixed problems
-        (`evaluate run --adapters base,population@<S> --tag T`), members are ranked by their mean score over the
-        problems of the selection families; baselines are listed apart and never ranked. The same rule on the tag E
+        (`evaluate run --adapters base,population@<S> --tag T`), members are ranked by mean rank (`order`): each
+        selection family ranks them by their mean score on its problems, and a member's place is its mean rank over
+        the families; baselines are listed apart and never ranked. The manifest also gives, for each selection
+        family left out in turn, the member the same rule harvests without it. The same rule on the tag E
         of the adapters kept at the first kept step (`population@<training.keep[0]>`) gives the early harvest; E is
         required for a run with members and refused for a run of baselines only, which has nothing to rank: its
         manifest lists them with no harvested member and no early harvest. Without --step the harvest is at the
@@ -71,11 +73,32 @@ def manifest_path(run_name: str) -> Path:
 # rank
 
 
+def places(scores: dict[str, float]) -> dict[str, float]:
+    """Per member, its place by score (1 the highest); members with equal scores share the mean of their places."""
+    order = sorted(scores.values(), reverse=True)
+    return {m: sum(i for i, x in enumerate(order, 1) if x == s) / order.count(s) for m, s in scores.items()}
+
+
+def order(scores: dict[str, dict[str, float]], families: list[str]) -> list[tuple[str, float, float]]:
+    """The harvest rule on `families`, from each member's mean score per family: each family ranks the members
+    (`places`), and a member's place is its mean rank over the families. Ties go by the mean of the member's family
+    scores, then by id. (member, place, mean score) in order, the harvested first."""
+    by_family = {f: places({m: s[f] for m, s in scores.items()}) for f in families}
+    rows = [(m, sum(by_family[f][m] for f in families) / len(families), sum(s[f] for f in families) / len(families))
+            for m, s in scores.items()]
+    return sorted(rows, key=lambda r: (r[1], -r[2], r[0]))
+
+
 def ranking(run: Run, tag: str, step: int) -> dict:
     """The harvest at `step` from the evaluation `tag`: every member of the run with its last kept adapter at or
-    before the step, the members ranked by selection score (ties by id), the baselines after them without a rank.
-    Without a member to rank, nothing is harvested."""
-    summary, _ = evaluate.read(run.dir, tag)
+    before the step, the members in the order of the harvest rule (`order`) over the selection families with their
+    mean places, and the baselines after them without a rank; each member's place in each family (`places`, in the
+    order of `families`); and, for each selection family left out in turn, the member harvested without it. Without a
+    member to rank, nothing is harvested."""
+    summary, records = evaluate.read(run.dir, tag)
+    families = sorted({r["family"] for r in records if r["role"] == "selection"})
+    if not families:
+        raise SystemExit(f"the evaluation {tag} has no problem of a selection family")
     entries = []
     for spec, label in zip(run.cfg.members, evaluate.expand_adapters(run, [f"population@{step}"])):
         evaluated, path = summary["adapters"].get(label), evaluate.resolve_adapter(run, label)
@@ -88,13 +111,22 @@ def ranking(run: Run, tag: str, step: int) -> dict:
                         "status": state.status, "step": int(label.rpartition("@")[2]),
                         "adapter_sha256": evaluated["adapter_sha256"],
                         "training": round(evaluated["score_by_role"]["training"], 6),
-                        "selection": round(evaluated["score_by_role"]["selection"], 6)})
-    ranked = sorted((e for e in entries if e["role"] == "member"), key=lambda e: (-e["selection"], e["member"]))
-    for rank, e in enumerate(ranked, 1):
-        e["rank"] = rank
+                        "selection": round(evaluated["score_by_role"]["selection"], 6),
+                        "families": {f: evaluated["score_by_family"][f] for f in families}})
+    scores = {e["member"]: e.pop("families") for e in entries}
+    members = {m: scores[m] for m in sorted(scores) if run.cfg.member(m).role == "member"}
+    by_family = {f: places({m: s[f] for m, s in members.items()}) for f in families}
+    position = {m: (rank, place) for rank, (m, place, _) in enumerate(order(members, families), 1)}
+    ranked = sorted((e for e in entries if e["role"] == "member"), key=lambda e: position[e["member"]][0])
+    for e in ranked:
+        e["rank"], e["place"] = position[e["member"]][0], round(position[e["member"]][1], 6)
     baselines = [e | {"rank": None} for e in entries if e["role"] == "baseline"]
-    return {"tag": tag, "step": step, "episodes": summary["episodes"],
+    left_out = {f: order(members, [g for g in families if g != f])[0][0] for f in families} if (
+        members and len(families) > 1) else {}
+    return {"tag": tag, "step": step, "episodes": summary["episodes"], "families": families,
             "harvested": ranked[0]["member"] if ranked else None, "top3": [e["member"] for e in ranked[:3]],
+            "left_out": left_out,
+            "places": {e["member"]: [by_family[f][e["member"]] for f in families] for e in ranked},
             "members": ranked + baselines}
 
 
@@ -289,7 +321,8 @@ class Scores:
 def best_of(k: int, n: int) -> np.ndarray:
     """Weights over ranks 1..n: the chance that the member of that rank is the best-ranked of k members drawn at
     random without replacement. The weighted mean of the members' scores is the exact average, over all subsets of k
-    members, of the score of each subset's own harvest."""
+    members, of the score of each subset's best member in the population's ranking. (Ranked by mean place among
+    themselves alone, a subset can order its members otherwise.)"""
     return np.array([math.comb(n - r, k - 1) for r in range(1, n + 1)]) / math.comb(n, k)
 
 
