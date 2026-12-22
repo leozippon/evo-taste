@@ -1,9 +1,12 @@
-"""The comparison of two machines' problems (scripts/zenith/equivalence.py): identical files pass, and any differing
-number, status or problem is reported by family and fails."""
+"""The comparison of two machines' problems (scripts/zenith/equivalence.py): it covers every family that may be run,
+identical files pass, and any differing number, status or problem is reported by family and fails."""
 
 import copy
+import json
 import sys
 from pathlib import Path
+
+from evotaste import open_tasks
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts" / "zenith"))
 import equivalence  # noqa: E402
@@ -27,3 +30,13 @@ def test_identical_files_pass_and_every_difference_is_reported_by_family(capsys)
     del other["problems"]["g/a"]
     assert equivalence.compare(BASE, other) == 1
     assert "g/a only in base" in capsys.readouterr().out
+
+
+def test_compute_covers_every_family_with_a_role_and_every_one_without_once(tmp_path, monkeypatch):
+    jobs = []
+    monkeypatch.setattr(equivalence.problems, "build", lambda js, seal, processes: jobs.extend(js) or [])
+    monkeypatch.setattr(equivalence, "references", lambda pairs: [])
+    equivalence.compute(tmp_path / "out.json", False, 1)
+    expected = set(open_tasks.families()) | set(open_tasks.unassigned())
+    assert {job[1] for job in jobs} == expected
+    assert json.loads((tmp_path / "out.json").read_text())["meta"]["families"] == len(expected)

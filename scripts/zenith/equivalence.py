@@ -51,7 +51,7 @@ def compute(out: Path, blind: bool, builders: int) -> None:
     seal = open_tasks.REFERENCES if blind else None
     if seal:
         open_tasks.unseal(seal)
-    names = open_tasks.families() + sorted(open_tasks.UNASSIGNED) + (open_tasks.families("blind") if blind else [])
+    names = open_tasks.families() + open_tasks.unassigned() + (open_tasks.families("blind") if blind else [])
     t0 = time.time()
     built = list(problems.build(selftest.jobs(names, 0), seal, builders))
     built_s = time.time() - t0
