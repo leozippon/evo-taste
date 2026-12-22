@@ -315,7 +315,25 @@ The census on the untrained 4B ended without a failed step: 30 families, 4 fixed
 
 No draw is made before the check-in, and the draw uses the gate of the model that is trained.
 
+## The 27B pilot at its first member's step 15
+
+Member p1 committed step 15 at 23:14 UTC, and the records of all four members were copied back and compared (77 files identical). Its probe at step 15 was still running, so whether its score moved is not known yet.
+
+- **Cost.** A step of p1 takes 34 minutes and one of p2 49 minutes, with an update peak of 58 to 59 GiB. Of the 96 rows of a step, 66 to 77 are trained.
+- **Step rewards.** p1's training reward has a trend of +0.016 per 10 steps (standard error 0.016) over 15 steps, and p2's −0.019 (0.037) over 10. Neither is distinguishable from flat.
+- **Noise of a probe.** The members' own probes at step 0 are the base model under four other seeds. They score 0.676 to 0.715 on the training families around the base model's 0.696, and 0.628 to 0.666 on the six selection families against 0.692. A change between two probes of one member has to be read against that spread.
+- **Change.** The deviation from the base model grows steadily, to 0.032 for p1 at step 14 and 0.026 for p2 at step 9.
+- **Copy-back.** The first session stopped at the copy of the engine logs, because the server logs of running members grew during the transfer. That copy is no longer fatal (`0eea45c`). The storage measure now lists our own directories too (`06e2809`).
+
+## Storage on Zenith, with four members writing
+
+At 23:35 UTC personal storage had 7.71 GiB free of 100. Our directory holds 30.3 GiB, 8.9 GB more than at 14:34, mostly the resumable state of p3 and p4.
+
+A commit writes the new checkpoint of 2.8 GB before the old one goes, so every commit needs that much room for a moment. Seven adapters are still to be kept, which would leave about 4.6 GiB near the end of the pilot. Two members committing at the same moment would then reach the quota, and the quota is shared with the user's other projects, whose writes would fail with ours.
+
+The weights cache is therefore halved to 5 GiB and the supervisors pass the smaller budget, so that a later job start does not fill it up again. A restart then takes about ten minutes longer than with the full third of the model cached. The platform has not stopped a member since 18:30 UTC. A finished member's last checkpoint is copied here, verified and removed there as before.
+
 ## Work under way
 
-- On Zenith: all four members and one of the gate's shards running, the other shard in the queue. Members p1 and p2 are at steps 11 and 7.
-- On local cards: the twin's member p3 and the horizon pilot, which is being prepared.
+- On Zenith: all four members running, p1 in its probe at step 15, p2 at step 10, p3 and p4 at step 2. One of the gate's two shards has finished and the other is evaluating.
+- On local cards: the twin's member p3 at step 24 of 30, and the horizon pilot in the base model's probe.
