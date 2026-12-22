@@ -21,7 +21,8 @@ last job ended:
 
 Every job of a member runs the revision of its first job, whatever was deployed since and whatever --revision says
 now; --revision is the deployed revision of members without a job yet. A new job is submitted only while fewer than N
-jobs of ours (of any run) hold or wait for a card, whatever the low-priority share: a job held beyond the share can be
+jobs of its own members hold or wait for a card (another supervisor's jobs do not count), whatever the low-priority
+share: a job held beyond the share can be
 stopped by the platform, but only jobs that wait show that the share has grown. Every waiting job's queue reason is
 logged when it changes, and so is the share a reason reports. Everything it knows
 comes from the platform and the ledger of zenith.py, so it can be stopped and started again at any time. It exits when
@@ -107,7 +108,7 @@ def supervise(run: str, members: list[str], revision: str, max_jobs: int, max_fa
         try:
             zenith.settle()
             jobs = zenith.our_jobs()
-            held = zenith.active(jobs)
+            held = [n for n in zenith.active(jobs) if n in names]
             subs = {n: [] for n in names}
             for s in zenith.submissions().values():
                 if s["name"] in subs:

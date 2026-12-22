@@ -139,6 +139,14 @@ def test_a_shard_without_the_evaluation_or_with_its_own_shard_and_mixed_units_ar
     assert end.value.code == 2
 
 
+def test_max_jobs_counts_only_the_supervisor_s_own_jobs(platform):
+    p = platform({"m00": ["SUCCEEDED"], "m01": ["SUCCEEDED"]})
+    p.jobs["o" * 25] = {"id": "o" * 25, "name": "evotaste-other-shard0", "status": "RUNNING", "ended_at": None}
+    assert members.supervise("r", ["m00", "m01"], NEW, 2, 1, {}) == 0
+    assert p.peak == 3  # its two beside another run's job of ours, which it never touches
+    assert not [path for path in p.touched if "o" * 25 in path]
+
+
 @pytest.mark.parametrize("reason", (None, "低优任务在本资源区的当前份额为 1 卡，等待空闲资源"))
 def test_max_jobs_alone_caps_the_jobs_and_the_queue_s_reasons_and_share_are_logged(platform, capsys, reason):
     p = platform({"m00": ["SUCCEEDED"], "m01": ["SUCCEEDED"], "m02": ["SUCCEEDED"]})
