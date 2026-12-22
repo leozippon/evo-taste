@@ -25,6 +25,7 @@ import torch
 
 from evotaste import config, episode, paths
 from evotaste.open_tasks import problems
+from evotaste.open_tasks.core import TRIVIAL_SCORE
 from evotaste.open_tasks.harness import SCORING
 from evotaste.prompts import check_template
 from evotaste.records import append_jsonl, filter_jsonl, now, read_json, read_jsonl, write_json, write_jsonl_gz
@@ -70,6 +71,17 @@ class ConsistencyError(RuntimeError):
 # What makes a step impossible for the member itself, as opposed to the machine: its update is tried once more on
 # freshly played episodes, and a second such failure in a row is the member's (Member.step_failed).
 FAULTS = (ConsistencyError, NonFiniteError)
+
+
+FAILURE_LEAD = 0.1  # the share of the base model's lead over the given program below which a probe score is low
+
+
+def failure_floor(base: float) -> float:
+    """The probe score on the training families below which a probe is low: the given program's score
+    (core.TRIVIAL_SCORE) plus FAILURE_LEAD of the base model's lead over it (`base`, its probe score there). A member
+    below it at two probes in a row returns the given program nearly every time: its turns then earn no credit, its
+    updates are empty, and it can no longer change."""
+    return TRIVIAL_SCORE + FAILURE_LEAD * (base - TRIVIAL_SCORE)
 
 
 class Run:
@@ -427,19 +439,20 @@ class Member:
 
     def finish_probe(self, records: list[dict]) -> None:
         """Record the probe of the committed step (its records, then the state with its summary) and apply the
-        failure rule: a member whose probe score on the training families is below half the base model's at two
-        consecutive probes has failed. After the probe of the last step the member is done."""
+        failure rule: a member whose probe score on the training families is below `failure_floor` at two consecutive
+        probes has failed. After the probe of the last step the member is done."""
         s = self.state.step
         self.mine()
         write_jsonl_gz(self.dir / "probes" / f"step_{s:06d}.jsonl.gz", records)
         summary = {"step": s, "time": now(), **episode.summary(records)}
-        floor = 0.5 * self.run.base_probe["score_by_role"]["training"]
+        floor = failure_floor(self.run.base_probe["score_by_role"]["training"])
         low = [p["step"] for p in (*self.state.probes[-1:], summary) if p["score_by_role"]["training"] < floor]
         self.state.probes.append(summary)
         if len(low) == 2:
             self.state.status = "failed"
-            self.state.failure = {"step": s, "reason": "probe score on the training families below half the base "
-                                                       f"model's ({floor:.3f}) at steps {low[0]} and {low[1]}"}
+            self.state.failure = {"step": s, "reason": "probe score on the training families below the given "
+                                                       "program's plus a tenth of the base model's lead over it "
+                                                       f"({floor:.3f}) at steps {low[0]} and {low[1]}"}
             log.warning("%s failed at step %d: %s", self.id, s, self.state.failure["reason"])
         else:
             self.state.status = "done" if s >= self.training.steps else "active"

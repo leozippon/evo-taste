@@ -1,5 +1,6 @@
-"""The failure rule: a member whose probe score on the training families is below half the base model's at two
-consecutive probes has failed, and so has one whose step cannot be made twice in a row. A failed member stops, is
+"""The failure rule: a member whose probe score on the training families is below the given program's score plus a
+tenth of the base model's lead over it at two consecutive probes has failed, and so has one whose step cannot be made
+twice in a row. A failed member stops, is
 recorded with the step and the reason, and keeps its adapters; the other members' processes are untouched by it."""
 
 import pytest
@@ -8,8 +9,9 @@ import torch
 from evotaste import episode
 from evotaste import member as member_module
 from evotaste.member import ConsistencyError, Member
+from evotaste.open_tasks.core import TRIVIAL_SCORE
 from evotaste.records import read_json, read_jsonl
-from evotaste.trainer import NonFiniteError, Sequence
+from evotaste.trainer import NonFiniteError, Sequence, adapter_sha256
 from tests import engine_fakes
 from tests.conftest import make_policy, random_groups
 
@@ -26,37 +28,73 @@ def state(run_dir, member):
     return read_json(run_dir / "members" / member / "state.json")
 
 
-def test_a_member_below_half_the_base_model_at_two_consecutive_probes_has_failed(tmp_path, base_model):
-    # a base model that scores 2.0 on the training families: every probe of every member is below half of it
-    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS, steps=6, base_training=2.0)
+def probe_scores(monkeypatch, scores):
+    """Every probe's score on the training families: scores[member] (a number, or a function of the step)."""
+    real_finish, real_summary, current = Member.finish_probe, episode.summary, []
+
+    def finish(self, records):
+        current[:] = [self.id]
+        real_finish(self, records)
+
+    def summary(records):
+        out = real_summary(records)
+        if "weight" not in records[0]:  # a probe's records (a step's carry their weights)
+            score = scores[current[0]]
+            out["score_by_role"] = {**out["score_by_role"],
+                                    "training": score(records[0]["step"]) if callable(score) else score}
+        return out
+    monkeypatch.setattr(Member, "finish_probe", finish)
+    monkeypatch.setattr(episode, "summary", summary)
+
+
+@pytest.mark.parametrize("base", [0.5, 0.7])  # base models near the 4B's and the 27B's
+def test_a_member_at_the_given_program_s_score_at_two_consecutive_probes_has_failed(tmp_path, base_model, monkeypatch,
+                                                                                   base):
+    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS, steps=6, base_training=base)
+    probe_scores(monkeypatch, {"a": TRIVIAL_SCORE, "b": 0.4})  # a returns the given program, b is merely weak
     run = engine_fakes.advance(run_dir, base_model, ["a", "b"])
-    for m in ("a", "b"):
-        s = state(run_dir, m)
-        assert s["status"] == "failed" and s["step"] == 2 and [p["step"] for p in s["probes"]] == [0, 2]
-        assert s["failure"]["step"] == 2 and "below half the base model's (1.000) at steps 0 and 2" in s["failure"][
-            "reason"]
-        assert [h["step"] for h in read_jsonl(run_dir / "members" / m / "history.jsonl")] == [0, 1]  # it stopped
-        for d in ("checkpoints", "adapters"):  # its committed step's checkpoint, and the adapter kept at step 2
-            assert sorted(p.name for p in (run_dir / "members" / m / d).iterdir()) == ["step_000002"]
-    assert run.stand_in.calls == 2 * 4 * TURNS  # each: the probes at steps 0 and 2 and two steps, nothing after
-    again = engine_fakes.advance(run_dir, base_model, ["a", "b"])  # a restart leaves them stopped
+    floor = TRIVIAL_SCORE + 0.1 * (base - TRIVIAL_SCORE)
+    a = state(run_dir, "a")
+    assert a["status"] == "failed" and a["step"] == 2 and [p["step"] for p in a["probes"]] == [0, 2]
+    assert a["failure"]["step"] == 2 and f"({floor:.3f}) at steps 0 and 2" in a["failure"]["reason"]
+    assert [h["step"] for h in read_jsonl(run_dir / "members" / "a" / "history.jsonl")] == [0, 1]  # it stopped
+    for d in ("checkpoints", "adapters"):  # its committed step's checkpoint, and the adapter kept at step 2
+        assert sorted(p.name for p in (run_dir / "members" / "a" / d).iterdir()) == ["step_000002"]
+    b = state(run_dir, "b")
+    assert b["status"] == "done" and b["failure"] is None and [p["step"] for p in b["probes"]] == [0, 2, 4, 6]
+    assert run.stand_in.calls == (4 + 10) * TURNS  # a: two probes and two steps; b: four probes and six steps
+    again = engine_fakes.advance(run_dir, base_model, ["a", "b"])  # a restart leaves them as they are
     assert again.stand_in.calls == 0 and state(run_dir, "a")["status"] == "failed"
 
 
-def test_one_probe_below_half_is_not_a_failure(tmp_path, base_model, monkeypatch):
-    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS, steps=4, base_training=0.2)
-    real = episode.summary
-
-    def low_at_step_2_only(records):  # the probe at step 2 collapses, and recovers at step 4
-        out = real(records)
-        if records[0].get("step") == 2 and "weight" not in records[0]:
-            out["score_by_role"] = {**out["score_by_role"], "training": 0.01}
-        return out
-    monkeypatch.setattr(episode, "summary", low_at_step_2_only)
+def test_one_low_probe_is_not_a_failure(tmp_path, base_model, monkeypatch):
+    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS, steps=4, base_training=0.5)
+    low_at_2 = lambda step: TRIVIAL_SCORE if step == 2 else 0.5  # noqa: E731  (collapses at 2, recovers at 4)
+    probe_scores(monkeypatch, {"a": low_at_2, "b": low_at_2})
     engine_fakes.advance(run_dir, base_model, ["a", "b"])
     for m in ("a", "b"):
         s = state(run_dir, m)
-        assert s["status"] == "done" and s["failure"] is None and s["probes"][1]["score_by_role"]["training"] == 0.01
+        assert s["status"] == "done" and s["failure"] is None
+        assert [p["score_by_role"]["training"] for p in s["probes"]] == [0.5, TRIVIAL_SCORE, 0.5]
+
+
+def test_a_step_in_which_every_turn_earns_the_same_credit_commits_an_empty_update(tmp_path, base_model, monkeypatch):
+    """Every answer invalid: the given program counts in every episode, every turn's credit is 0, so no row has a
+    weight; the step still commits, with an update that changes nothing."""
+    def given_counts(jobs):
+        return [s if not text.split()[0].isdigit() else  # the stand-in's answers begin with a digit
+                {**s, "program": None, "status": "invalid", "valid": False, "reward": 0.0}
+                for (_, text, _), s in zip(jobs, engine_fakes.stub_scores(jobs))]
+    monkeypatch.setattr(episode, "score_attempts", given_counts)
+    probe_scores(monkeypatch, {"a": 0.5})  # (the failure rule is not what this is about)
+    run_dir = engine_fakes.stub_run_dir(tmp_path, "r", MEMBERS[:1], steps=2, every=1)
+    engine_fakes.advance(run_dir, base_model, ["a"])
+    assert state(run_dir, "a")["status"] == "done"
+    history = read_jsonl(run_dir / "members" / "a" / "history.jsonl")
+    assert [(h["step"], h["groups"], h["sequences"], h["micro_batches"], h["loss"]) for h in history] == [
+        (0, 0, 0, 0, 0.0), (1, 0, 0, 0, 0.0)]
+    kept = [run_dir / "members" / "a" / "adapters" / f"step_00000{s}" for s in (1, 2)]
+    assert adapter_sha256(kept[0]) == adapter_sha256(kept[1])  # step 2 changed nothing
 
 
 def faulty(monkeypatch, member, step, times, error=ConsistencyError("trainer and sampler disagree")):
