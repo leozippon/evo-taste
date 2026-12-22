@@ -209,6 +209,7 @@ Queue waits of one-card low-priority jobs, from submission to the job's first st
 | gate's census job, first | 04:07:53 | 22 s |
 | gate's census job, second | 04:15:19 | 5 min |
 | pilot's first job, again | 05:14:46 | 22 min |
+| gate's shard 0 | 08:22:51 | 42 min |
 
 In the evening, the queue reasons gave the low-priority share of the zone as 2 or 3 cards, changing from minute to minute:
 
@@ -225,8 +226,10 @@ On 22 December a creation operation was first `CLAIMED`, then `RUNNING` with the
 - "同队列优先保障标准任务和预留容量，低优任务等待调度": the queue serves standard jobs and reserved capacity first, and low-priority jobs wait.
 - "同队列标准训练正在等待 GPU，暂停低优训练调度": standard training jobs of the queue are waiting for GPUs, so low-priority scheduling is paused.
 - "同队列标准开发机正在等待 GPU，暂停训练派发": standard development machines of the queue are waiting for GPUs, so training dispatch is paused.
+- "同队列开发机正在等待 GPU，暂停低优训练调度": development machines of the queue are waiting for GPUs, so low-priority scheduling is paused.
+- "云端调度快照已过期，等待重新采集后调度": the provider's scheduling snapshot has expired, so scheduling waits for it to be read again.
 
-That morning the share was 1 card, briefly 2. We held 2 cards at once, and the platform stopped the second of them, the gate's first census job, 5.5 minutes after it started: `STOPPED` / `Stopped` with no message, during its weights fetch. The queue reasons speak of waiting for reclaimable whole jobs, so a job held beyond the share can be stopped.
+That morning the share was 1 card, briefly 2. We held 2 cards at once, and the platform stopped the second of them, the gate's first census job, 5.5 minutes after it started: `STOPPED` / `Stopped` with no message, during its weights fetch. The queue reasons speak of waiting for reclaimable whole jobs, so a job held beyond the share can be stopped. Stops also come within the share: at 09:08 the platform stopped the gate's shard 0, again `STOPPED` / `Stopped` with no message, 3 minutes after it started and while it was the only card we held. A stop during the weights fetch costs that fetch, up to an hour.
 
 The pilot's first job (`prepare.sh`, commit `a5362f4`) first failed at its base probe's server start, because one-card jobs were not yet pinned to their card. Run again with the pin, it took 2 h 44 min: the weights 63 min, with 13 connection resets that curl retried; the base probe of 144 episodes 61 min, of which 341 s were the server's start; and the consistency check on one member's untrained first step 32 min, of which 396 s were the server's start, 13 min generation and 12 min the trainer's pass. The trainer uses PyTorch's slower reference convolution, since `causal_conv1d` is not in the lock. Building the run's problems took 18 min on 32 processes: 144 fixed problems in 5 min and 30 stream steps in 13 min.
 
