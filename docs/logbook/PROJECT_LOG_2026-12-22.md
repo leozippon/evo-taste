@@ -135,8 +135,35 @@ This widens a rule I had set for myself, that no language model runs on a Decemb
 
 The census's 120 problems are built on local CPUs now. Its 960 episodes start on card 1 when the twin's member there ends, and should take about three and a half hours.
 
+## The pilot's first job on Zenith: the untrained 27B and its check on long rows
+
+The job ended after 2 h 44 min: 22 minutes in the queue before it, 63 minutes for the weights, 61 for the untrained model's probe, and 26 for the consistency check.
+
+The check compares what the trainer computes for an answer's tokens with what the server reported when it sampled them, on the rows of one step: 96 rows, 242,736 tokens, the longest answers at the limit of 6,144 tokens. The mean difference per token is 0.011 against a limit of 0.03, and per sequence and token 0.0006 against 0.003. The limits were set in November on rows of at most 4,096 tokens and hold on rows two and a half times as long. The worst single row is at 0.028, an answer cut off at the token limit. The limits stay as they are.
+
+The untrained 27B's probe, on 144 episodes:
+
+| | 27B on Zenith | 4B on local cards |
+|---|---|---|
+| Episode score, twelve training families | 0.696 | 0.476 |
+| Episode score, six selection families both probes hold | 0.692 | 0.444 |
+| Episodes that return the given program | 14% | 29% |
+| Answers cut off at the token limit | 10% | 2% |
+| Tokens per answer | 2,569 | 1,371 |
+
+The two columns are measured on different processors, so they describe the two models and are not a measured gap.
+
+One difference between the two pilots came to light. The run on Zenith was prepared before the roles file existed, so its probes cover the twelve training families and the six selection families of the long run. The twin's probes also cover the six spent blind families, which are selection families now. Each run probes its own recorded choice at every step, so each is consistent in itself. The two are compared on the eighteen families they share. Nothing is rebuilt.
+
+The engine changed between the revision that prepared the run and the one its members use. The changes to episodes are in bookkeeping only (a family's role may be absent, a step's history holds its timings and row count), so the untrained model's probe stays the members' reference.
+
+A step's cost is not yet known. Starting the server took 6.6 minutes, the episodes of one step 13.4, and the check's pass over the step's rows 12.2. A real step adds the update, so the first step of a member is the measurement.
+
+## Two members of the 27B first
+
+Members p1 (1e-4) and p3 (2e-4) are submitted at `1422172`, one per learning rate. With a share of one card they and the gate's second shard take the card in whatever order the supervisors submit. p2 and p4 wait: at a share of one card each member takes most of a day, and whether the second member per rate is worth two more days is decided at the first probes.
+
 ## Work under way
 
-- The pilot's first job, resubmitted, and behind it the gate's two shards.
-- After the first job: the consistency check of the 27B on long rows, then the four members at `1422172`.
-- The pilot's twin on the 4B on local cards, and behind it the gate's census on the 4B.
+- On Zenith: the gate's two shards and members p1 and p3, one card at a time.
+- On local cards: the pilot's twin on the 4B, and behind it the gate's census on the 4B.
