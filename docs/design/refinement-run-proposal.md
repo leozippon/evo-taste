@@ -93,7 +93,8 @@ The run moves from four local cards to Zenith, on cards with 80 GB.
 
 ## Population, horizon and baselines
 
-- **Members.** Sixteen copies of the 27B, as many as in the long run, all started from the bare model, differing only in their seed, at one learning rate chosen by the pilot. No member is rescued or replaced. The failure rule of the long run is kept. The idea is about a population and its outliers, and the population is where the platform's room is spent first.
+- **Members.** Sixteen copies of the 27B, as many as in the long run, all started from the bare model, differing only in their seed, at one learning rate chosen by the pilot. No member is rescued or replaced. The idea is about a population and its outliers, and the population is where the platform's room is spent first.
+- **Failure.** A member has failed when, at two consecutive probes, it gains less than a tenth of what the untrained model gains over the given program on the training families. Such a member returns the given program nearly every time. Its turns then earn no credit, its updates are empty, and it can no longer change. It stops and stays in the population. The long run's rule, half the untrained model's score, does not carry over: the given program alone scores 0.3, so that rule could never be met by the 4B and only barely by the 27B. A member that merely does badly is left alone.
 - **A step.** Twelve generated problems, one of each training family, two episodes each, one update.
 - **Horizon.** 150 steps, 3,600 episodes and 14,400 programs per member, as many programs as a member of the long run wrote. Adapters are kept and members probed every 25 steps.
 - **Baselines.** The untrained model under the same episodes. For the untrained model and for every member, the best of as many fresh attempts of its own, which shows what its turns add. The median member and the member chosen by its training score. The harvest made by the same rule at step 25.

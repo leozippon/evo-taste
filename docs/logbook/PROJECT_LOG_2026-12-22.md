@@ -10,7 +10,16 @@ The end-to-end check ran on the 4B on three local cards shared with other users.
 - **Every member probes the base model at step 0 under its own seed.** That costs one probe per member and is kept: these probes say how much members differ before any training, which is what the divergence and the spread are later read against.
 - **The code's revision is not checked within an evaluation.** A shard restarted under a newer commit goes on. The scoring version and the evaluation's settings are the guards, and jobs on Zenith will each name the revision they run.
 
-An independent audit of the engine at the frozen commit `2041d05` is under way. No 27B member trains before it reports. It recomputes credit and weights from the check's records and looks for any way a hidden result could reach a member.
+## The audit of the engine
+
+An independent auditor read the engine at the frozen commit `2041d05` and recomputed what it could from the check's records with scripts of its own.
+
+- **What holds.** The program that counts, the credit and the weight of all 720 training turns of both members, and every step's count of groups, rows and tokens, with no mismatch. All 1,584 prompts rebuilt with the tokenizer have the recorded length. The feedback of 7,464 turn records quotes practice values only, and no problem has a practice instance equal to a hidden one. Seeds, the order of problems, the blind line and the consistency check are as described. The kill tests compare every file with an uninterrupted run, so they test what they claim.
+- **The failure rule could not fire.** The given program alone scores 0.3 on the hidden instances, so a member that has collapsed into returning it scores about 0.3. Half the untrained model's score, the long run's threshold, lies below that for the 4B and barely above it for the 27B. The rule is now anchored to the given program: a member has failed when at two consecutive probes it gains less than a tenth of what the untrained model gains over the given program on the training families. Such a member earns no credit, so its updates are empty and it cannot change any more. This is a change to the rule the proposal had kept from the long run, and the proposal says so.
+- **A history line was not flushed before the commit point.** A machine or container that goes down between the two writes would leave a member that refuses to resume. The append is now flushed.
+- **Not checked by the audit:** the 27B's chat template and tokenizer (prompts were rebuilt for the 4B only), and whether two generating threads can share a tokenizer safely. The first is covered by the consistency measurement on the untrained 27B that opens the pilot, since a prompt that differs between server and trainer shows as a gross gap.
+
+The engine developer is making both fixes, and the pilot's deploy waits for them.
 
 ## The pilot's configuration
 
