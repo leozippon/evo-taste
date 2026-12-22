@@ -43,7 +43,21 @@ The comparison between the two machines was rerun on the final state of the fami
 
 The audited engine with its two fixes is the revision `a5362f4`. The full suite passed on it in a clean copy (503 passed, 10 skipped, and the one sandbox test that fails only outside the main tree), and it is deployed. The pilot's first job was submitted at 03:22 UTC: it fetches and verifies the weights, prepares the run and measures the consistency check on the untrained member. The members wait for that measurement.
 
+## Roles, the gate and the harvest by mean rank
+
+- **One roles file.** `configs/family-roles.yaml` replaces the long run's three draw files, which stay at the tag. The twelve training families are unchanged. The selection families are the long run's six and its six spent blind ones. The eighteen December families are listed under the draw with its seed and have no role until the draw is recorded: they are reached by name and listed nowhere.
+- **The gate is a census run.** A run config with a `census` block and no members names the families and how many fixed settings of each. `worker prepare` builds its problems without a server, the evaluation stage plays the untrained model's episodes, and `python -m evotaste.gate report` writes the per-family measures and the verdict to `docs/gate/`. A census also serves a model that only has a server profile. Blind families are refused when a census is built and whenever a fixed set holding their problems is read, so a gate prepared before the draw cannot play a family the draw made blind.
+- **The calibration is reproduced.** On the old 27B census the gate's code gives all 90 figures of the calibration to two decimals, and bin packing alone fails.
+- **Grades and the draw.** None of the eighteen families is graded strong, so every family that passes enters the draw. The proposal says so.
+- **Harvest by mean place.** Each selection family ranks the members, a member's place is its mean rank over the families, and the manifest names who would be harvested with each family left out. The comparison with the best of four random members now ranks each group of four among its own members, since that is the harvest four members alone would have given.
+
+A local trial ran the gate's three commands on two old families with the 4B: 64 episodes in 22 minutes and a report with every measure. The revision `892d2fa` passed the full suite in a clean copy (525 passed, 10 skipped, the one known sandbox test) and is pushed.
+
+## The gate on Zenith
+
+The gate was started on Zenith at revision `892d2fa`: one job prepares the run and self-tests its thirty families' problems on the platform, and two shards play the 960 episodes as low-priority jobs that are resubmitted if stopped. It is the one place where a model runs on the December families. The draw waits for the pilot's check-in, so that the environment is fixed when the families are sealed. If the pilot changes the environment, the gate is run again before the draw.
+
 ## Work under way
 
-- The pilot's first job on Zenith.
-- The second build stage: one roles file for the next run, the gate and its report, the harvest by mean rank, and the readings of how a member refines.
+- The pilot's first job and the gate on Zenith.
+- The run report for the pilot's four questions, then the readings of how a member refines.
