@@ -106,6 +106,21 @@ Because Zenith's queue gives one card at a time, the pilot now has a twin on the
 
 It serves three ends. It gives the check-in the 4B's side of the choice of model, which the queue has made a live question. It runs the run report and the refinement readings on four members and thirty steps before the 27B's data arrive. And it does not wait on the platform.
 
+## The untrained 4B in episodes, at the pilot's scale
+
+The twin's preparation played the untrained 4B's probe: 192 episodes on four fixed problems of each of the 24 training and selection families, in 42 minutes on one card. The run report ran on it without change. The readings are the baseline the members are measured against.
+
+- The episode score is 0.476 on the training families and 0.467 on the selection families. The given program scores 0.3.
+- 29% of episodes end by returning the given program.
+- An answer is a running program 61% of the time at turn 1 and 74% at turns 3 and 4. At turn 1, 8% of answers are cut off at the token limit, and none later. About 8% of answers at every turn run past the time limit.
+- A running answer scores 0.034 above the program that counted before it, on average.
+- An answer keeps half the lines of the program before it. When the best program so far is not the last one, the answer builds on the best one in 15% of cases and on the last one otherwise.
+- After a crash 46% of next answers run. After an invalid result 24% do, and after a program that ran too long 13%.
+- Running programs use 6% of the time limit on average.
+- 17 to 24% of valid returned programs have an improvement phase.
+
+There is room to learn in exactly the places the environment was built for: building on the best program, recovering from a program that is too slow, and using the time allowed.
+
 ## Work under way
 
 - The pilot's first job, resubmitted, and behind it the gate's two shards.
