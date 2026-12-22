@@ -1,0 +1,26 @@
+# Training pilot of the refinement run (docs/design/refinement-run-proposal.md, "The training pilot"): four members of
+# the 27B for 30 steps on Zenith, one low-priority job on one 80 GB card each, two members at each of two learning
+# rates. In November the 27B moved 0.004 nats per token in five updates at 1e-4 and took off after ten at 3e-4, so the
+# two rates are 1e-4 and 2e-4. Probes at steps 0, 15 and 30 on four settings of each family. The members are not
+# carried into the long run. Schema: evotaste/config.py.
+name: refine-pilot
+model: Qwen3.8-27B-FP8
+seed: 2028              # the training stream
+fixed_seed: 20261129    # the fixed problems of probes and evaluation, shared with the census
+episode:
+  turns: 4
+  max_tokens: 6144
+  context: 32768
+  system: Reason step by step, then give your final answer in exactly the form the problem asks for.
+training:
+  steps: 30
+  problems: 12          # problems per step, one of each training family
+  episodes: 2           # episodes of each problem
+  lr: 1.0e-4
+  keep: [15, 30]        # the adapters kept for evaluation
+probes: {every: 15, episodes: 2, settings: 4}
+members:
+  - {id: p1, seed: 501}
+  - {id: p2, seed: 502}
+  - {id: p3, seed: 503, overrides: {lr: 2.0e-4}}
+  - {id: p4, seed: 504, overrides: {lr: 2.0e-4}}

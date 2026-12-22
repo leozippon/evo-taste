@@ -1,0 +1,33 @@
+# Project log, 22 December 2026
+
+## The engine by episodes
+
+The engine now trains, probes and evaluates by episodes, and the single-attempt path is gone (it stays at the tag `single-attempt-engine-2026-12-21`). One process advances one member on one card. A step is a server phase, in which the member plays its episodes, and then a trainer phase, in which every answered turn is a row credited with what the episode made of the program the turn was given. Every step is committed, and a killed member resumes at its last committed step. `docs/dev/ENGINE_NOTES.md` describes it.
+
+The end-to-end check ran on the 4B on three local cards shared with other users. Two members trained for three steps of 24 episodes each. Each was killed twice, once while generating and once inside the update, and resumed to the same end. Both evaluations ran in three shards, one of them killed and resumed, and the harvest ranking wrote the same bytes twice. A step took about a minute of server start, 11 to 15 minutes of episodes and 4 to 7 minutes of training, so generation takes about two and a half times as long as training, as estimated for the 27B.
+
+- **A bound that did not hold.** The design said a conversation of four turns always fits the context of 32,768 tokens. With the feedback cut by characters it did not: text of four bytes per character pushed a fourth turn to 34,169 tokens. The feedback is now cut by bytes, and a test with the 27B's tokenizer and every family's longest statement puts the worst fourth turn at 28,625 tokens.
+- **Every member probes the base model at step 0 under its own seed.** That costs one probe per member and is kept: these probes say how much members differ before any training, which is what the divergence and the spread are later read against.
+- **The code's revision is not checked within an evaluation.** A shard restarted under a newer commit goes on. The scoring version and the evaluation's settings are the guards, and jobs on Zenith will each name the revision they run.
+
+An independent audit of the engine at the frozen commit `2041d05` is under way. No 27B member trains before it reports. It recomputes credit and weights from the check's records and looks for any way a hidden result could reach a member.
+
+## The pilot's configuration
+
+`configs/run/refine-pilot.yaml` holds the pilot: four members of the 27B for 30 steps of twelve problems and two episodes, probes at steps 0, 15 and 30 on four settings of each family, and adapters kept at steps 15 and 30.
+
+The two learning rates are 1e-4 and 2e-4, two members at each. In November, on single-answer problems, the 27B moved 0.004 nats per token from the base model in five updates at 1e-4, about as fast as the 4B at the long run's 5e-5. At 3e-4 it stayed near 0.05 to 0.09 until step 9 and then ran away to 0.13 to 0.35 at step 12. The pilot's lower rate is the one known to be steady, and the upper one sits below the one known to run away.
+
+On Zenith the pilot starts with one job that prepares the run and measures the consistency check on the untrained member's first step, long rows included. The 27B's limits were set in November on short single-answer rows, and a limit that is too tight would end a healthy member. The four members start after that measurement is read.
+
+## The gate's definitions and the draw's seed
+
+The proposal now gives the gate's four measures exactly as the calibration computed them. An episode ends with nothing better than the given program when its score is 0.31 or less, and at the reference when it is 0.98 or more. The spread is one pooled standard deviation per family of its episodes' scores less their problem's mean. The share at one score counts every program of turns one to four that scores above zero against its problem's most frequent score rounded to 0.01. The gate's code has to reproduce the calibration's figures on the old census before it is used.
+
+The draw's seed, 20261222, is fixed in the proposal before the gate has run. The families that pass are sorted by name and put in one seeded order, and the first two thirds are blind.
+
+## Work under way
+
+- The audit of the engine.
+- The Zenith tooling is being adapted to the engine as it landed. Deploys will come from a named commit into a directory per revision, and one job reruns the comparison of reference values and scores between the two machines on the final state of the families.
+- The second build stage: one roles file for the next run, the gate and its report, the harvest by mean rank, and the readings of how a member refines.
