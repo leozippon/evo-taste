@@ -136,8 +136,9 @@ def test_every_job_runs_the_revision_the_supervisor_is_given_and_only_deployed_r
     zenith.submit_job("evotaste-r-m00", 1, OLD, ["true"])  # m00's first job ran the older revision
     assert members.supervise("r", ["m00", "m01"], NEW, 2, 3, {}) == 0
     subs = [s for s in zenith.submissions().values()]
-    assert sorted((s["name"], s["revision"]) for s in subs) == [("evotaste-r-m00", OLD)] + [("evotaste-r-m00", NEW)] * 2 \
-        + [("evotaste-r-m01", NEW)]
+    assert [(s["name"], s["revision"]) for s in subs if s["revision"] == OLD] == [("evotaste-r-m00", OLD)]  # only that
+    assert sorted(s["name"] for s in subs if s["revision"] == NEW) == ["evotaste-r-m00"] * 2 + ["evotaste-r-m01"]
+    assert len(subs) == 4
     assert all(s["body"]["entrypoint"].startswith(f"bash {zenith.HOME}/code/{s['revision']}/") for s in subs)
     assert all(s["body"]["envs"] == {"CUDA_VISIBLE_DEVICES": "0"} for s in subs)  # a one-card job's card is pinned
     with pytest.raises(SystemExit, match="not deployed"):
