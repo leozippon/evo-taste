@@ -209,6 +209,8 @@ On 5 December all 24 families were tested this way on a fresh seed (`--blind --d
 
 The 11: the standard program above its band on a fixed setting of blackbox (discus in 6 dimensions, 0.836) and of facility-location (60 facilities, 0.864) and on a drawn setting of bin-packing (0.803), makespan (0.843), max-sat (0.826) and set-cover (0.802); the strong program below its band on a fixed setting of cvrp (120 customers, 0.881, the compressed top that the audit describes); and the standard program on four drawn settings of weighted-tardiness (0.597, 0.599, 0.804, 0.829), a blind family, whose drawn settings no run uses. None is a fault of validity; they are settings whose score scale sits a little off its intended place on these instances. The strong programs use up to 1.31 s of the 2 s limit (set-cover; 1.20 s in bandwidth).
 
+On the long run's own problems (5 December: 144 fixed and 3,600 of the stream) every check of validity held, and 131 problems (3.5%) had a score outside its band, by 0.08 at most. Makespan accounted for 52 of its 300 stream problems and bin-packing for 27: on their ranges the standard rule (longest processing time, first fit decreasing) often lands above its band, so a construction alone earns 0.75 to 0.88 there and less is left to gain.
+
 Whether the audit's one-line rules should become named controls of the self-test was considered and left: for the blind families they would be programs other than the family's own, which the self-test's seal exists to exclude, and they would need a ceiling each. Job-shop's schedules that decide nothing stay as a test (`tests/test_families.py`).
 
 ## Reading method mechanically
