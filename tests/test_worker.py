@@ -438,6 +438,8 @@ def test_the_self_test_checks_a_run_s_own_problems(trained_run, capsys, monkeypa
     from evotaste.open_tasks import selftest
 
     monkeypatch.setenv("EVOTASTE_RUNS", str(trained_run.parent))
+    # a run's problems are checked whatever role their families have: here only bin-packing is left one
+    monkeypatch.setattr(selftest, "families", lambda *role: ["bin-packing"])
     with pytest.raises(SystemExit) as e:
         selftest.main(["--run", trained_run.name, "--steps", "1"])
     out = capsys.readouterr().out

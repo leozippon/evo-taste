@@ -1,11 +1,12 @@
 """Self-test of the open-task families: their own reference programs on problems, scored as attempts are.
 
-  python -m evotaste.open_tasks.selftest --run <name> [--steps K]        a prepared run's own problems
+  python -m evotaste.open_tasks.selftest --run <name> [--steps K] [--families F,G]   a prepared run's own problems
   python -m evotaste.open_tasks.selftest [--families F,G] [--draws N] [--seed S] [--blind] [--builders N]
                                                                             problems from development seeds
 
-With --run, the problems are the run's: its fixed set and its first K stream steps (default 0). This is the check
-that the reference programs land where they should on every problem in use. Without it, for every registered training
+With --run, the problems are the run's: its fixed set and its first K stream steps (default 0), of every family they
+hold whatever its role, or of the families named. This is the check that the reference programs land where they should
+on every problem in use. Without it, for every registered training
 and selection family (or those named, also families without a role yet, open_tasks.unassigned()): a problem of each of
 its fixed settings and of N settings drawn from its ranges where it has ranges (default 4), built from the development
 seed S (a word; default `selftest`), never a run's; a family's author sees there how its bands hold on fresh instances
@@ -102,8 +103,8 @@ def main(argv=None) -> None:
     ap.add_argument("--run", type=paths.run, help="a prepared run's name: its fixed problems and its first --steps "
                                                  "stream steps")
     ap.add_argument("--steps", type=int, default=0, help="with --run: stream steps to include")
-    ap.add_argument("--families", help="comma-separated families (default: every registered training and selection "
-                                       "family)")
+    ap.add_argument("--families", help="comma-separated families (default: with --run every family the run's problems "
+                                       "hold, without it every registered training and selection family)")
     ap.add_argument("--draws", type=int, default=4, help="without --run: drawn settings per family that has ranges")
     ap.add_argument("--seed", default=SEED, help="without --run: the development seed, a word (default %(default)s)")
     ap.add_argument("--blind", action="store_true", help="without --run: also the blind families, their own reference "
@@ -116,18 +117,20 @@ def main(argv=None) -> None:
             raise SystemExit("--blind is for problems from development seeds: a run's problems hold no blind family")
         seal = open_tasks.REFERENCES
         open_tasks.unseal(seal)
-    names = args.families.split(",") if args.families else families() + (families("blind") if args.blind else [])
-    for name in names:
+    named = args.families.split(",") if args.families else None
+    for name in named or ():
         family(name)  # refuses a blind or unknown family before anything is built
     if args.run is None:
         if args.seed.lstrip("-").isdigit():
             raise SystemExit("--seed is a word: numbers are the seeds of runs")
+        names = named or families() + (families("blind") if args.blind else [])
         built = list(problems.build(jobs(names, args.draws, args.seed), seal, args.builders))
     else:
         built = [*problems.fixed(args.run)]
         for t in range(args.steps):
             built += problems.stream(args.run, t)
-        built = [p for p in built if p["family"] in names]
+        if named:
+            built = [p for p in built if p["family"] in named]
     sys.exit(1 if run(built) else 0)
 
 
