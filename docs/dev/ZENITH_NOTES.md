@@ -88,7 +88,12 @@ With `ZENITH_MODEL_CACHE_GIB` in a job's request, `<home>/models-cache/MODEL/` k
 - Once `ensure` has succeeded, `engine.sh` starts `weights.py top-up MODEL` beside the work, with its output in `cache.log` of the job's output directory. It adds files of the verified copy to the cache, largest first, while the cache stays within the budget. Each file is written aside and renamed, so a job stopped midway leaves no partial file in the cache.
 - One job at a time tops up, holding the lock directory `.lock` in the cache, and a job that finds the lock skips the top-up. A lock that has not been refreshed for an hour belongs to a stopped job and is taken over, and its holder removes what a stopped job left aside.
 
-The budget is 12 GiB for now. That holds 31 of the 79 files (11.8 GiB): `outside.safetensors` (6.0 GB), `mtp.safetensors` and 16 of the 64 layer files, so a job fetches the other 17 GiB. It leaves at least 12 GiB for the members' states. With a budget of 31 GiB the cache holds the whole model.
+Jobs request a budget of 10 GiB for now, which leaves room for the members' states. With a budget of 31 GiB the cache holds the whole model. On 22 December the setup machine filled the cache at commit `88f1c7a` through `ensure` and `top-up` with that budget:
+
+- The fetch of all 79 files took 62.5 min, and curl retried 11 connection resets.
+- The top-up took 9.7 s for 26 files, 10,729,940,378 bytes (9.99 GiB), about 1.1 GB/s into GPFS. It writes without fsync, so a file that reads back wrong later is caught by the seed's hash check.
+- The cache holds `outside.safetensors` (6.0 GB), `mtp.safetensors`, 11 of the 64 layer files and the 13 small files, so a job fetches the other 18.8 GiB.
+- All 26 cached files read back with the manifest's SHA-256 in 10.4 s.
 
 To use another copy without a code change, a job's request sets `EVOTASTE_MODELS` and `ZENITH_MODEL_SOURCE=none` (`--env` of `zenith.py submit` and `members.py`).
 
