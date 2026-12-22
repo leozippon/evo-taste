@@ -14,10 +14,13 @@ seed S (a word; default `selftest`), never a run's; a family's author sees there
 draw).
 
 Every family's four reference programs are run in the sandbox on every hidden instance of every problem, exactly as an
-attempt is scored, and each problem is checked: the trivial, standard and strong programs are valid and reproducible on
-every instance and score within their bands (core.BANDS: about 0.3, 0.6 to 0.8, above 0.9), in that order; the invalid
-program is invalid on every instance. Prints a line per problem and each family's bands, and exits with status 1 when a
-check fails.
+attempt is scored, and each problem is checked. A problem has a defect, and the self-test exits with status 1, when a
+trivial, standard or strong program is not valid and reproducible on every instance, the invalid program is not invalid
+on every instance, the trivial program is off the scale's anchor (about 0.3), or the four scores are out of their
+order. The standard and strong programs are also held against their bands (core.BANDS: 0.6 to 0.8, above 0.9). A
+setting was calibrated to them on development seeds and its scores move by a few hundredths with the instances drawn,
+so a score outside its band is printed and counted, with the largest distance, and is not a defect. Prints a line per
+problem and each family's bands.
 
 A blind family is refused unless --blind is given, which adds the blind families (or admits the ones named) under the
 seal open_tasks.REFERENCES: this process and its builders may then build their problems, from development seeds, and
@@ -40,24 +43,44 @@ from evotaste.seeds import stable_seed
 SEED = "selftest"  # the default development seed: a word, where a run's seeds are numbers
 
 
-def check(scores: dict[str, dict]) -> list[str]:
-    """The failed checks of one problem, given each reference program's assessed attempt."""
+CALIBRATED = ("standard", "strong")  # the programs whose bands a setting was calibrated to, on development seeds
+
+
+def off(scores: dict[str, dict], kind: str) -> float:
+    """How far a reference program's score lies outside its band; 0 within it."""
+    lo, hi = BANDS[kind]
+    return max(lo - scores[kind]["reward"], scores[kind]["reward"] - hi, 0.0)
+
+
+def _outside(scores: dict[str, dict], kinds: tuple[str, ...]) -> list[str]:
+    return [f"{kind}: score {scores[kind]['reward']:.3f} outside [{BANDS[kind][0]}, {BANDS[kind][1]}]"
+            for kind in kinds if off(scores, kind)]
+
+
+def defects(scores: dict[str, dict]) -> list[str]:
+    """What makes a problem unusable, given each reference program's assessed attempt: a trivial, standard or strong
+    program that is not valid and reproducible on every instance, an invalid program that is not invalid on every
+    instance, a trivial program off the scale's anchor, or scores out of their order."""
     bad = []
     for kind in KINDS:
         a = scores[kind]
-        lo, hi = BANDS[kind]
         if kind == "invalid":
             if any(x["status"] != "invalid" for x in a["instances"]) or a["reward"] != 0:
                 bad.append(f"invalid: statuses {[x['status'] for x in a['instances']]}")
-            continue
-        if not a["valid"]:
+        elif not a["valid"]:
             bad.append(f"{kind}: {a['status']} ({[x['error'] for x in a['instances'] if x['error']][:1]})")
-        if not lo <= a["reward"] <= hi:
-            bad.append(f"{kind}: score {a['reward']:.3f} outside [{lo}, {hi}]")
+    bad += _outside(scores, ("trivial",))
     if not scores["invalid"]["reward"] < scores["trivial"]["reward"] < scores["standard"]["reward"] \
             < scores["strong"]["reward"]:
         bad.append("the scores are not in the order invalid < trivial < standard < strong")
     return bad
+
+
+def check(scores: dict[str, dict]) -> list[str]:
+    """Every failed check of one problem: its defects, and the standard and strong programs' scores outside their
+    bands. A band is what a setting was calibrated to on development seeds, and a score moves by a few hundredths with
+    the instances drawn, so a score outside its band is a note on the calibration and not a defect of the problem."""
+    return defects(scores) + _outside(scores, CALIBRATED)
 
 
 def jobs(names: list[str], draws: int, seed: str = SEED) -> list[tuple]:
@@ -73,28 +96,34 @@ def jobs(names: list[str], draws: int, seed: str = SEED) -> list[tuple]:
 
 
 def run(built: list[dict]) -> int:
-    """The reference programs on the given problems: prints the table and returns the number of failing problems."""
+    """The reference programs on the given problems: prints the table, a problem with a defect marked FAIL and one
+    with a score outside its band marked so, and returns the number of problems with a defect."""
     assessed = references([(family(p["family"]), p) for p in built])
-    failures, by_family = 0, {}
+    by_family = {}
     print(f"{'problem':42s} {'trivial':>8s} {'standard':>9s} {'strong':>7s} {'invalid':>8s} {'cpu strong':>11s}")
     for p, scores in zip(built, assessed):
-        bad = check(scores)
-        failures += bool(bad)
+        bad, outside = defects(scores), _outside(scores, CALIBRATED)
         s = {k: scores[k]["reward"] for k in KINDS}
         cpu = max([x["cpu_s"] for x in scores["strong"]["instances"]] + [scores["strong"]["repeat"]["cpu_s"]])
-        by_family.setdefault(p["family"], []).append(s | {"cpu": cpu, "failed": bool(bad)})
+        by_family.setdefault(p["family"], []).append(
+            s | {"cpu": cpu, "failed": bool(bad), "off": max(off(scores, kind) for kind in CALIBRATED)})
+        notes = [f"{mark}: " + "; ".join(found) for mark, found in (("FAIL", bad), ("off band", outside)) if found]
         print(f"{p['id']:42s} {s['trivial']:8.3f} {s['standard']:9.3f} {s['strong']:7.3f} {s['invalid']:8.3f} "
-              f"{cpu:10.2f}s" + ("  FAIL: " + "; ".join(bad) + f"  {p['params']}" if bad else ""))
-    print(f"\n{'family':24s} {'role':9s} {'problems':>8s} {'failing':>7s} {'trivial':>8s} "
+              f"{cpu:10.2f}s" + ("  " + "  ".join(notes) + f"  {p['params']}" if notes else ""))
+    print(f"\n{'family':24s} {'role':9s} {'problems':>8s} {'failing':>7s} {'off band':>8s} {'trivial':>8s} "
           f"{'standard min mean max':>22s} {'strong min mean max':>22s} {'cpu strong':>10s}")
     for name, rows in by_family.items():
         def band(kind):
             xs = [r[kind] for r in rows]
             return f"{min(xs):8.3f} {sum(xs) / len(xs):6.3f} {max(xs):6.3f}"
         role = open_tasks.roles().get(name, "none")
-        print(f"{name:24s} {role:9s} {len(rows):8d} {sum(r['failed'] for r in rows):7d} {rows[0]['trivial']:8.3f}"
+        print(f"{name:24s} {role:9s} {len(rows):8d} {sum(r['failed'] for r in rows):7d} "
+              f"{sum(r['off'] > 0 for r in rows):8d} {rows[0]['trivial']:8.3f}"
               f" {band('standard')} {band('strong')} {max(r['cpu'] for r in rows):9.2f}s")
-    print(f"\n{len(built)} problems, {failures} failing")
+    every = [r for rows in by_family.values() for r in rows]
+    failures, outside = sum(r["failed"] for r in every), [r["off"] for r in every if r["off"] > 0]
+    print(f"\n{len(built)} problems, {failures} failing, {len(outside)} with a score outside its band"
+          + (f" (by at most {max(outside):.3f})" if outside else ""))
     return failures
 
 

@@ -458,6 +458,20 @@ def test_the_self_test_checks_a_run_s_own_problems(trained_run, capsys, monkeypa
     late = {"reward": 0.0, "valid": False, "status": "late", "instances": [{"error": "used 2.10 s of CPU time"}]}
     assert len(selftest.check(good | {"strong": late})) == 3  # not valid, out of its band, and out of order
     assert selftest.check(good | {"invalid": {"reward": 0.0, "valid": False, "instances": [{"status": "ok"}]}})
+    # a score outside its band is counted with its distance and is no defect; a program that fails is one
+    high = good | {"standard": {"reward": 0.85, "valid": True}}
+    assert selftest.defects(high) == [] and len(selftest.defects(good | {"strong": late})) == 2
+    assert selftest.defects(good | {"trivial": {"reward": 0.45, "valid": True}})  # the scale's anchor is no band
+    timed = {"instances": [{"cpu_s": 0.1, "error": None}], "repeat": {"cpu_s": 0.1}}
+    problem = {"id": "makespan/x", "family": "makespan", "params": {}}
+    for scores, failing, summary in ((high, 0, "1 problems, 0 failing, 1 with a score outside its band (by at most "
+                                              "0.050)"),
+                                     (good | {"strong": late}, 1, "1 problems, 1 failing, 1 with a score outside its "
+                                                                  "band (by at most 0.900)")):
+        monkeypatch.setattr(selftest, "references",
+                            lambda pairs, scores=scores: [scores | {"strong": scores["strong"] | timed}])
+        assert selftest.run([problem]) == failing
+        assert capsys.readouterr().out.splitlines()[-1] == summary
 
 
 def test_the_trajectory_gives_the_lineages_share_of_each_feature_by_step_role_and_learning_rate(tmp_path):

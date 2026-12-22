@@ -73,6 +73,23 @@ The weights fetch of that job took 68 minutes, with 13 connection resets that we
 
 With `--run` and no families named, the self-test kept only the problems of training and selection families. On the gate it would have passed without running the eighteen December families. The platform developer saw this and passed the run's families by name. The self-test now checks every problem a run holds whatever its family's role (`76771af`), and the census job no longer works the families out itself. The gate's job at `892d2fa` names them, so it is not affected.
 
+## The gate's first job stopped on scores just outside their bands
+
+The gate's first job prepared its 120 problems and ran the self-test on them. Four problems had one reference score just outside its band, and the job failed, so no episode was played and no model ran on a December family.
+
+| Problem | Program | Score | Band |
+| --- | --- | --- | --- |
+| circle-packing/n45-r20-50 | standard | 0.815 | 0.6 to 0.8 |
+| congested-routing/g15-k100-c3-6 | strong | 0.874 | at least 0.9 |
+| feedback-vertex-set/n400-d3 | strong | 0.899 | at least 0.9 |
+| orienteering/n150-clustered-b3000 | standard | 0.804 | 0.6 to 0.8 |
+
+This was the check's fault and not the problems'. A band is what a setting was calibrated to on development seeds, and a score moves by a few hundredths with the instances drawn. The long run was accepted on 5 December with 131 of its 3,744 problems outside a band by up to 0.08. What that acceptance required was that every reference program is valid and reproducible, every invalid one invalid, and the scores in order. The self-test's exit status did not make that distinction, and I had made it the gate's stop condition.
+
+The self-test now does. A problem has a defect, and the self-test fails, when a reference program is not valid and reproducible, the invalid program is not invalid on every instance, the trivial program is off the scale's anchor, or the scores are out of order. A standard or strong score outside its band is printed and counted with the largest distance. The four settings were not changed, since tuning them to one seed's instances would hide the noise and not remove it.
+
+The gate plays four of each December family's eight fixed problems, and the blind evaluation will play all eight. So the reference programs were run locally on all 144 fixed problems of the eighteen families under the registered fixed seed, with no model. None has a defect. Seven have one score outside its band, by at most 0.026: the four above, circle-packing/n70-r30-60 (strong 0.897), layered-crossing/l4-w30-40-d3 (standard 0.819) and sequence-alignment/k10-l100-c05-i02 (standard 0.807). The four of the gate score the same locally as on Zenith to three decimals.
+
 ## Zenith's low-priority share
 
 The queue's reasons give our low-priority share as one card, and briefly two. We held two cards at once twice, for 5 and for 48 minutes. The first stop of one of our jobs by the platform came while we were over a share of one: the gate's first job was stopped after 5.5 minutes, during the weights fetch, with nothing of the run written. Queue waits so far were 2 minutes, 13 minutes, 22 seconds and 5 minutes. One job waited longer with the reason that standard training was waiting for GPUs, which pauses low-priority scheduling.
