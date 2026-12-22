@@ -1,0 +1,45 @@
+# The usability gate read on the untrained 4B: the census of configs/run/usability-gate.yaml with only the model
+# changed, so the same thirty families, the same four fixed problems of each and the same episode settings. It tells
+# whether a family leaves members of the smaller model room to differ, in case the population is trained on the 4B.
+# A census run: no members, no training. Schema: evotaste/config.py.
+name: usability-gate-4b
+model: Qwen3-4B-Instruct-2507
+fixed_seed: 20261129    # the fixed problems of the pilot and the census
+episode:
+  turns: 4
+  max_tokens: 6144
+  context: 32768
+  system: Reason step by step, then give your final answer in exactly the form the problem asks for.
+census:
+  settings: 4
+  families:
+    - circle-packing
+    - common-supersequence
+    - communication-tree
+    - congested-routing
+    - feedback-vertex-set
+    - fixed-charge-transport
+    - graph-drawing
+    - latin-square-completion
+    - layered-crossing
+    - low-autocorrelation
+    - maximum-parsimony
+    - orienteering
+    - pairwise-coverage
+    - project-scheduling
+    - range-assignment
+    - sequence-alignment
+    - target-set-selection
+    - three-index-assignment
+    - blackbox
+    - closest-string
+    - colouring
+    - cvrp
+    - facility-location
+    - job-shop
+    - knapsack
+    - linear-ordering
+    - max-cut
+    - strip-packing
+    - tsp
+    - weighted-tardiness

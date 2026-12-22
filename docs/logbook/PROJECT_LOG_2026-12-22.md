@@ -121,8 +121,22 @@ The twin's preparation played the untrained 4B's probe: 192 episodes on four fix
 
 There is room to learn in exactly the places the environment was built for: building on the best program, recovering from a program that is too slow, and using the time allowed.
 
+## The twin's first steps
+
+Three members of the twin run side by side on cards 0, 1 and 3, the fourth follows the first on card 0. After two to three steps each, a step takes 11 to 15 minutes: one minute to start the server, 6 to 12 minutes of episodes and 2 to 3.5 minutes of training. Two of the cards also carry other users' jobs, so these are upper bounds. At this pace a member's 30 steps and two probes take about eight hours.
+
+## The gate is read on the 4B as well
+
+With one or two low-priority cards on Zenith the population may have to be trained on the 4B, on local cards. A family that leaves the 27B room to differ need not leave the 4B room, and the other way round. The gate is therefore read on both models, and the check-in chooses the model with a gate for each.
+
+`configs/run/usability-gate-4b.yaml` is the census of the gate with only the model changed: the same thirty families, the same four fixed problems of each, the same episode settings and the same thresholds. The thresholds were set on the 27B's census of the old families. They are measures of room to differ and are applied to the 4B unchanged.
+
+This widens a rule I had set for myself, that no language model runs on a December family outside the 27B's gate on Zenith. The rule now reads: outside the usability gate, on either model. The reasons that make the gate safe hold for both models. It happens before the draw, on all new families alike, with no trained member's program in view, and only the gate's fixed measures are read.
+
+The census's 120 problems are built on local CPUs now. Its 960 episodes start on card 1 when the twin's member there ends, and should take about three and a half hours.
+
 ## Work under way
 
 - The pilot's first job, resubmitted, and behind it the gate's two shards.
 - After the first job: the consistency check of the 27B on long rows, then the four members at `1422172`.
-- The pilot's twin on the 4B on local cards.
+- The pilot's twin on the 4B on local cards, and behind it the gate's census on the 4B.
