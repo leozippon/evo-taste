@@ -154,9 +154,11 @@ def supervise(run: str, members: list[str], revision: str, max_jobs: int, max_fa
                 if need in ("done", "left"):
                     final[member] = (need, why)
                     say(f"{member}: {need}: {why}")
-                elif need == "backoff" and backoffs.get(member) != why:
-                    backoffs[member] = why
-                    say(f"{member}: waits: {why}")
+                elif need == "backoff":
+                    held.append(name)  # it keeps its place: the next member in order does not start meanwhile
+                    if backoffs.get(member) != why:
+                        backoffs[member] = why
+                        say(f"{member}: waits: {why}")
                 elif need == "submit" and len(held) < max_jobs:
                     job = zenith.submit_job(name, 1, revision, job_command(run, member), envs)
                     held.append(name)

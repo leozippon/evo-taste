@@ -103,6 +103,14 @@ def test_quick_stops_in_a_row_wait_10_then_20_minutes_and_a_long_run_resets_the_
     assert capsys.readouterr().out.count("m00: waits: ") == 3  # once per wait
 
 
+def test_a_member_waiting_after_a_quick_stop_keeps_its_place_under_max_jobs(platform):
+    platform({"m00": ["STOPPED", "SUCCEEDED"], "m01": ["SUCCEEDED"]})
+    assert members.supervise("r", ["m00", "m01"], NEW, 1, 1, {}) == 0
+    sent = [json.loads(line)["name"] for line in zenith.LEDGER.read_text().splitlines()
+            if json.loads(line)["event"] == "submit"]
+    assert sent == ["evotaste-r-m00", "evotaste-r-m00", "evotaste-r-m01"]  # m01 starts only after m00 is done
+
+
 def test_a_restarted_supervisor_keeps_the_wait_after_a_quick_stop(platform, capsys):
     p = platform({"m00": ["STOPPED", "SUCCEEDED"]})
     zenith.submit_job("evotaste-r-m00", 1, NEW, ["true"])  # an earlier supervisor's job, stopped after a minute
