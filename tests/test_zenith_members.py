@@ -139,12 +139,11 @@ def test_a_shard_without_the_evaluation_or_with_its_own_shard_and_mixed_units_ar
     assert end.value.code == 2
 
 
-@pytest.mark.parametrize("reason, polls, peak", ((None, 1, 1),
-                                                 ("低优任务在本资源区的当前份额为 2 卡，等待空闲资源", 2, 2)))
-def test_jobs_never_outnumber_the_share_the_queue_last_reported_one_card_until_it_reports(platform, capsys, reason,
-                                                                                            polls, peak):
+@pytest.mark.parametrize("reason", (None, "低优任务在本资源区的当前份额为 1 卡，等待空闲资源"))
+def test_max_jobs_alone_caps_the_jobs_and_the_queue_s_reasons_and_share_are_logged(platform, capsys, reason):
     p = platform({"m00": ["SUCCEEDED"], "m01": ["SUCCEEDED"], "m02": ["SUCCEEDED"]})
-    p.reason, p.queue_polls = reason, polls
-    assert members.supervise("r", ["m00", "m01", "m02"], NEW, 3, 1, {}) == 0
-    assert p.peak == peak  # --max-jobs 3 allows three; the share decides
-    assert (f"m00: queue: {reason}" in capsys.readouterr().out) == (reason is not None)
+    p.reason, p.queue_polls = reason, 2
+    assert members.supervise("r", ["m00", "m01", "m02"], NEW, 2, 1, {}) == 0
+    assert p.peak == 2  # --max-jobs 2, whatever the share of 1 card
+    out = capsys.readouterr().out
+    assert (f"m00: queue: {reason}" in out) == ("the queue reports a share of 1 cards" in out) == (reason is not None)

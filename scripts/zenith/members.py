@@ -21,9 +21,9 @@ last job ended:
 
 Every job of a member runs the revision of its first job, whatever was deployed since and whatever --revision says
 now; --revision is the deployed revision of members without a job yet. A new job is submitted only while fewer than N
-jobs of ours (of any run) hold or wait for a card, and fewer than the low-priority share the queue last reported in the
-reason of one of its waiting jobs (1 until it reports one), since a job held beyond the share can be stopped by the
-platform. Every waiting job's queue reason is logged when it changes. Everything it knows
+jobs of ours (of any run) hold or wait for a card, whatever the low-priority share: a job held beyond the share can be
+stopped by the platform, but only jobs that wait show that the share has grown. Every waiting job's queue reason is
+logged when it changes, and so is the share a reason reports. Everything it knows
 comes from the platform and the ledger of zenith.py, so it can be stopped and started again at any time. It exits when
 no member has anything left to wait for: 0 when all are done, else 1 with each other member's reason.
 """
@@ -102,7 +102,7 @@ def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple
 def supervise(run: str, members: list[str], revision: str, max_jobs: int, max_failures: int, envs: dict[str, str],
               job_command=command) -> int:
     names = {job_name(run, m): m for m in members}
-    final, failed_reads, share, reasons = {}, 0, 1, {}
+    final, failed_reads, share, reasons = {}, 0, None, {}
     while True:
         try:
             zenith.settle()
@@ -129,7 +129,7 @@ def supervise(run: str, members: list[str], revision: str, max_jobs: int, max_fa
                 if need in ("done", "left"):
                     final[member] = (need, why)
                     say(f"{member}: {need}: {why}")
-                elif need == "submit" and len(held) < min(max_jobs, share):
+                elif need == "submit" and len(held) < max_jobs:
                     own = subs[name][0]["revision"] if subs[name] else revision  # a member keeps its revision
                     job = zenith.submit_job(name, 1, own, job_command(run, member), envs)
                     held.append(name)
