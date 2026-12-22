@@ -19,13 +19,13 @@ last job ended:
 - stopped by the platform: submitted again; stopped because we cancelled it: left;
 - any other end, or a submission the platform could not create: left with a message for a person to look at.
 
-Every job of a member runs the revision of its first job, whatever was deployed since and whatever --revision says
-now; --revision is the deployed revision of members without a job yet. A new job is submitted only while fewer than N
-jobs of its own members hold or wait for a card (another supervisor's jobs do not count), whatever the low-priority
-share: a job held beyond the share can be
-stopped by the platform, but only jobs that wait show that the share has grown. Every waiting job's queue reason is
-logged when it changes, and so is the share a reason reports. Everything it knows
-comes from the platform and the ledger of zenith.py, so it can be stopped and started again at any time. It exits when
+Every job it submits runs --revision, a deployed revision, and the ledger records each job's revision: during a run
+whose environment is fixed, its supervisor is always started with that run's revision. A new job is submitted only
+while fewer than N jobs of its own members hold or wait for a card (another supervisor's jobs do not count), whatever
+the low-priority share: a job held beyond the share can be stopped by the platform, but only jobs that wait show that
+the share has grown. Every waiting job's queue reason is logged when it changes, and so is the share a reason reports.
+Everything it knows comes from the platform and the ledger of zenith.py, so it can be stopped and started again at
+any time. It exits when
 no member has anything left to wait for: 0 when all are done, else 1 with each other member's reason.
 """
 
@@ -131,10 +131,9 @@ def supervise(run: str, members: list[str], revision: str, max_jobs: int, max_fa
                     final[member] = (need, why)
                     say(f"{member}: {need}: {why}")
                 elif need == "submit" and len(held) < max_jobs:
-                    own = subs[name][0]["revision"] if subs[name] else revision  # a member keeps its revision
-                    job = zenith.submit_job(name, 1, own, job_command(run, member), envs)
+                    job = zenith.submit_job(name, 1, revision, job_command(run, member), envs)
                     held.append(name)
-                    say(f"{member}: submitted job {job} of revision {own[:12]} ({why})")
+                    say(f"{member}: submitted job {job} of revision {revision[:12]} ({why})")
             failed_reads = 0
         except zenith.PlatformError as e:
             failed_reads += 1

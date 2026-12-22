@@ -94,12 +94,13 @@ def test_a_submission_whose_answer_was_lost_is_sent_again_and_never_becomes_a_se
     assert list(p.receipts) == ["evotaste-r-m00-1"]
 
 
-def test_a_member_keeps_the_revision_of_its_first_job_and_only_deployed_revisions_run(platform):
+def test_every_job_runs_the_revision_the_supervisor_is_given_and_only_deployed_revisions_run(platform):
     platform({"m00": ["STOPPED", "FAILED", "SUCCEEDED"], "m01": ["SUCCEEDED"]})
-    zenith.submit_job("evotaste-r-m00", 1, OLD, ["true"])  # m00 started on the older revision
-    assert members.supervise("r", ["m00", "m01"], NEW, 2, 3, {}) == 0  # a newer one is deployed beside it
+    zenith.submit_job("evotaste-r-m00", 1, OLD, ["true"])  # m00's first job ran the older revision
+    assert members.supervise("r", ["m00", "m01"], NEW, 2, 3, {}) == 0
     subs = [s for s in zenith.submissions().values()]
-    assert sorted((s["name"], s["revision"]) for s in subs) == [("evotaste-r-m00", OLD)] * 3 + [("evotaste-r-m01", NEW)]
+    assert sorted((s["name"], s["revision"]) for s in subs) == [("evotaste-r-m00", OLD)] + [("evotaste-r-m00", NEW)] * 2 \
+        + [("evotaste-r-m01", NEW)]
     assert all(s["body"]["entrypoint"].startswith(f"bash {zenith.HOME}/code/{s['revision']}/") for s in subs)
     assert all(s["body"]["envs"] == {"CUDA_VISIBLE_DEVICES": "0"} for s in subs)  # a one-card job's card is pinned
     with pytest.raises(SystemExit, match="not deployed"):
