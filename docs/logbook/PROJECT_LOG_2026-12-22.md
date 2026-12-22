@@ -35,8 +35,15 @@ The proposal now gives the gate's four measures exactly as the calibration compu
 
 The draw's seed, 20261222, is fixed in the proposal before the gate has run. The families that pass are sorted by name and put in one seeded order, and the first two thirds are blind.
 
+## Zenith: deploys by revision and the machine comparison
+
+The Zenith tooling follows the engine as it landed. Every deploy is an export of a named commit into a directory of its own, a job names the revision it runs, and a member's jobs keep the revision of its first job through resubmissions and newer deploys.
+
+The comparison between the two machines was rerun on the final state of the families, with the pinned kernel. All 336 problems of 42 families agree in every reference value and every reference program's status, value and score, 13,440 numbers: the 12 training, 6 selection and 18 new families, and the 6 spent blind families through the self-test's seal, with their reference programs only and no model. The job waited two minutes and ran twenty.
+
+The audited engine with its two fixes is the revision `a5362f4`. The full suite passed on it in a clean copy (503 passed, 10 skipped, and the one sandbox test that fails only outside the main tree), and it is deployed. The pilot's first job was submitted at 03:22 UTC: it fetches and verifies the weights, prepares the run and measures the consistency check on the untrained member. The members wait for that measurement.
+
 ## Work under way
 
-- The audit of the engine.
-- The Zenith tooling is being adapted to the engine as it landed. Deploys will come from a named commit into a directory per revision, and one job reruns the comparison of reference values and scores between the two machines on the final state of the families.
+- The pilot's first job on Zenith.
 - The second build stage: one roles file for the next run, the gate and its report, the harvest by mean rank, and the readings of how a member refines.
