@@ -22,7 +22,7 @@ A CUDA 13 build of torch sees the GPU only with the image's forward-compatibilit
 
 | Path | What | Made by |
 |---|---|---|
-| `code/` | a commit's tracked files and `REVISION` (its full hash) | `scripts/zenith/zenith.py deploy` |
+| `code/<revision>/` | one directory per deployed commit: its tracked files and `REVISION` (its full hash) | `scripts/zenith/zenith.py deploy` |
 | `tools/uv/` | uv 0.13.7 | `scripts/zenith/setup_env.sh` |
 | `python/` | uv-managed CPython 3.12.16 | `setup_env.sh` |
 | `venv/` | the environment of `uv.lock` | `setup_env.sh` |
@@ -35,14 +35,14 @@ That budget holds no 27B weights (28.8 GiB, see Weights). One member's resumable
 
 ## Environment
 
-`scripts/zenith/setup_env.sh`, run on the machine from the deployed code, installs uv with pip, the interpreter with `uv python install` from npmmirror's copy of python-build-standalone, and then the lock's packages: `uv export --frozen` writes the lock as hashed requirements and `uv pip sync --require-hashes` installs exactly those files from the Aliyun mirror. `uv sync --frozen` cannot be used, because it fetches every wheel from the URL recorded in the lock, on files.pythonhosted.org. The project itself is not installed, and its code is imported from `code/`. The uv cache lives in `/dev/shm` and is removed afterwards, so personal storage holds no cache.
+`scripts/zenith/setup_env.sh`, run on the machine from a deployed revision, installs uv with pip, the interpreter with `uv python install` from npmmirror's copy of python-build-standalone, and then the lock's packages: `uv export --frozen` writes the lock as hashed requirements and `uv pip sync --require-hashes` installs exactly those files from the Aliyun mirror. `uv sync --frozen` cannot be used, because it fetches every wheel from the URL recorded in the lock, on files.pythonhosted.org. The project itself is not installed, and its code is imported from `code/`. The uv cache lives in `/dev/shm` and is removed afterwards, so personal storage holds no cache. Every revision uses the one environment, so a revision whose `uv.lock` differs needs `setup_env.sh` run again, and that is done only while no job of ours runs.
 
 `scripts/zenith/env.sh` is sourced before every command. It does these things:
 
 - It sets the CUDA 13 compatibility path and `CUDA_HOME`, and keeps compiled kernels and other caches in `/dev/shm`.
 - It sets the offline and hash-seed variables of `scripts/env.sh` and the OpenBLAS kernel `OPENBLAS_CORETYPE=Haswell`, the value of the constant in `evotaste/sandbox/host.py` that the sandbox gives every program.
-- It sets `EVOTASTE_SANDBOX=chroot` and the import path of `code/`.
-- It sets the engine's places (`evotaste/paths.py`): runs, results and logs under our directory on personal storage, and adapters handed to the server in `/dev/shm/evotaste-handoff`.
+- It sets `EVOTASTE_SANDBOX=chroot` and the import path of its own revision's tree.
+- It sets the engine's places (`evotaste/paths.py`): runs, results and logs under our directory on personal storage, shared by every revision.
 - It sets the model store `EVOTASTE_MODELS` (default `/dev/shm/models`) and `ZENITH_MODEL_SOURCE` (default `modelscope`). A job's request can set either of these to use another copy (see Weights).
 - It activates the environment.
 
@@ -85,12 +85,16 @@ To use another copy without a code change, a job's request sets `EVOTASTE_MODELS
 
 ## Jobs
 
-`scripts/zenith/zenith.py` drives jobs from the Compute side. Its `body()` is the one definition of a job's request: a name starting `evotaste-`, the entrypoint `bash <home>/code/scripts/zenith/job.sh COMMAND...`, zone 5, the preset image, `execution_class: low_priority`, one replica and the published datasets disk (`/public-dataset`, read-only). Storage fields are left out, because the explicit mount flags are refused for API tokens, and the platform's default then mounts personal storage. `envs` carries the settings a submission gives with `--env`. No `project_id` is sent, so the job is personal and free.
+`scripts/zenith/zenith.py` drives jobs from the Compute side. Its `body()` is the one definition of a job's request: a name starting `evotaste-`, the entrypoint `bash <home>/code/<revision>/scripts/zenith/job.sh COMMAND...`, zone 5, the preset image, `execution_class: low_priority`, one replica and the published datasets disk (`/public-dataset`, read-only). Storage fields are left out, because the explicit mount flags are refused for API tokens, and the platform's default then mounts personal storage. `envs` carries the settings a submission gives with `--env`. No `project_id` is sent, so the job is personal and free.
 
 ```
-python3 scripts/zenith/zenith.py submit NAME --max-jobs N [--gpus 1|2] [--env NAME=VALUE]... -- COMMAND...
+python3 scripts/zenith/zenith.py deploy [COMMIT]
+python3 scripts/zenith/zenith.py submit NAME --revision REV --max-jobs N [--gpus 1|2] [--env NAME=VALUE]... -- COMMAND...
+python3 scripts/zenith/zenith.py revisions
 python3 scripts/zenith/zenith.py show ID | logs ID | wait ID | cancel ID
 ```
+
+`deploy` exports a commit (`git archive`, never the working tree) into `<home>/code/<revision>/`, a directory of its own named by the full hash, with the hash in `REVISION`, where the engine reads it as the revision that runs. Every job names the revision it runs in its entrypoint, so a job keeps its code when another revision is deployed beside it. The ledger `logs/zenith/ledger.jsonl` on the Compute side records every deploy and every submission with its revision, and `submit` refuses a revision that was never deployed. `revisions` lists every deployed revision with the jobs of ours on it whose last job has not succeeded. An old revision is removed with the machine running, `rm -rf <home>/code/<revision>`, once `revisions` lists nothing on it. A member still listed there would be resubmitted on that revision. A revision takes about 3 MB.
 
 `submit` refuses while `--max-jobs` jobs of ours hold or wait for a card. Those are the listed `evotaste-` jobs that have not ended, plus the submissions the platform has not created yet, which its job list does not show. It runs the platform's pre-check, which reserves nothing, and submits only when the answer is `allowed`. Every submission goes into the ledger `logs/zenith/submissions.jsonl` on the Compute side before it is sent, with its idempotency key and request. A submission whose answer was lost is sent again with the same key and request by the next `submit` or `members.py`, and the platform then returns the same receipt and never a second job. The job's ID is the ID of its creation operation.
 
@@ -102,15 +106,15 @@ A low-priority submission first waits in the platform's own queue, where it is n
 
 1. It asks the engine for the run's model (`python -m evotaste.worker describe RUN`).
 2. It puts that model's weights in place with `weights.py ensure`, and stops if they do not match.
-3. It runs the command. The command's whole output goes to `engine.log` in the job's output directory. Standard output, which is what the platform's job log shows, gets only the worker's step commits (`member <id> committed step <T> of <N>`), the command line and the exit status.
+3. It runs the command. The command's whole output goes to `engine.log` in the job's output directory. Standard output, which is what the platform's job log shows, gets only lines the command marks `summary: `, the worker's step commits (`member <id> committed step <T> of <N>`), the command line and the exit status.
 
 ### Members as jobs
 
 ```
-python3 scripts/zenith/members.py RUN --members m00,m01,... --max-jobs N [--max-failures 3] [--env NAME=VALUE]...
+python3 scripts/zenith/members.py RUN --members m00,m01,... --revision REV --max-jobs N [--max-failures 3] [--env NAME=VALUE]...
 ```
 
-This keeps one low-priority one-card job per member alive until the member is done. Member M is the job `evotaste-RUN-M`, running `python -m evotaste.worker run RUN --member M` through `engine.sh`. It is one OS process that reads the platform's job list every minute, so it is run in the background and waited for. A new job is submitted only while fewer than `--max-jobs` jobs of ours, of any run, hold or wait for a card. It acts on how each member's last job ended:
+This keeps one low-priority one-card job per member alive until the member is done. Member M is the job `evotaste-RUN-M`, running `python -m evotaste.worker run RUN --member M` through `engine.sh`. Every job of a member runs the revision of its first job, also when it is resubmitted and when a newer revision has been deployed since. `--revision` is the revision of members without a job yet. It is one OS process that reads the platform's job list every minute, so it is run in the background and waited for. A new job is submitted only while fewer than `--max-jobs` jobs of ours, of any run, hold or wait for a card. It acts on how each member's last job ended:
 
 | Job status | Meaning | What happens |
 |---|---|---|
@@ -142,10 +146,10 @@ These cannot be seen without a machine, because personal storage is reachable on
 ### Export and prune
 
 ```
-python3 scripts/zenith/export.py RUN --members m00,m01,... [--prune]
+python3 scripts/zenith/export.py RUN --members m00,m01,... --revision REV [--prune]
 ```
 
-This needs the machine running, with the current code deployed. On the machine, the engine lists each member's files in three classes:
+This needs the machine running and runs there in the deployed tree of `REV`. On the machine, the engine lists each member's files in three classes (`worker files`):
 
 - what resumes the member, which this tool never copies or removes;
 - the records and probes the worker never reads again, which are copied and, with `--prune`, removed;
@@ -232,12 +236,13 @@ The server and the trainer cannot share one 80 GB card. With the server at the p
 
 ## Procedure
 
-1. Commit, then deploy from the Compute side with the machine running: `ZGCA_INSTANCE=<machine> python3 scripts/zenith/zenith.py deploy [COMMIT]`. It copies the commit's tracked files (`git archive`, never the working tree, `.env`, `runs/` or `.venv`) and its hash in `REVISION` to `<home>/code`. Personal storage is reachable only through a machine: the platform's object-storage routes serve buckets, not these files.
-2. When `uv.lock` changes, on the machine in tmux: `bash <home>/code/scripts/zenith/setup_env.sh` (about 15 minutes from the Aliyun mirror).
-3. On the machine, `source <home>/code/scripts/zenith/env.sh` before any command, and run long work in tmux.
-4. Submit a single job with `zenith.py submit NAME --max-jobs N -- COMMAND...` (for example `bash scripts/zenith/smoke.sh`). Follow it with `wait`, `logs` and `show`, and read its output in `<home>/jobs/` through a machine. An engine command goes through `engine.sh`, for example `zenith.py submit prepare-RUN --max-jobs 1 -- bash scripts/zenith/engine.sh RUN python -m evotaste.worker prepare RUN`.
-5. Train a run's members with `members.py RUN --members ... --max-jobs N`, as a background process on the Compute side. The platform's job log shows each member's step commits.
-6. With the machine running and the current code deployed, `export.py RUN --members ... --prune` brings the records, probes and kept adapters to the Compute side and frees personal storage.
-7. Cancel any job that hangs with `zenith.py cancel ID`.
+1. Commit, then deploy from the Compute side with the machine running: `ZGCA_INSTANCE=<machine> python3 scripts/zenith/zenith.py deploy [COMMIT]`. Personal storage is reachable only through a machine: the platform's object-storage routes serve buckets, not these files.
+2. When `uv.lock` changes, while no job of ours runs, on the machine in tmux: `bash <home>/code/<revision>/scripts/zenith/setup_env.sh` (about 15 minutes from the Aliyun mirror).
+3. On the machine, `source <home>/code/<revision>/scripts/zenith/env.sh` before any command, and run long work in tmux.
+4. Submit a single job with `zenith.py submit NAME --revision REV --max-jobs N -- COMMAND...` (for example `bash scripts/zenith/smoke.sh`). Follow it with `wait`, `logs` and `show`, and read its output in `<home>/jobs/` through a machine.
+5. Start a run with its first job: `zenith.py submit prepare-RUN --revision REV --max-jobs N -- bash scripts/zenith/engine.sh RUN bash scripts/zenith/prepare.sh RUN MEMBER`. It fetches the weights, prepares the run, and measures the consistency check on MEMBER's untrained first step. The check's measures appear as a `summary: check` line in the job's log, and the whole check stays in `check.json` in the job's output.
+6. Train a run's members with `members.py RUN --members ... --revision REV --max-jobs N`, as a background process on the Compute side. The platform's job log shows each member's step commits.
+7. With the machine running, `export.py RUN --members ... --revision REV --prune` brings the records, probes and kept adapters to the Compute side and frees personal storage.
+8. Cancel any job that hangs with `zenith.py cancel ID`.
 
-To check that the platform computes the same problems as the Compute side, `scripts/zenith/equivalence.py compute` writes the reference values and the reference programs' scores of every fixed problem of every family that may be run (never a blind one), and `compare` compares two such files by family. `scripts/zenith/readiness.sh LOCAL_JSON`, as a job, compares them with the Compute side's file under the pinned kernel and without it, while it fetches the 27B, and then lets the 27B generate from the fetched copy.
+To check that the platform computes the same problems as the Compute side, `scripts/zenith/equivalence.py compute [--blind]` writes the reference values and the reference programs' scores of every fixed problem of every family, the blind ones only with `--blind` through the self-test's seal (their own reference programs, no candidate program and no model). `compare` compares two such files by family. `scripts/zenith/compare.sh BASE_JSON`, as a job, computes them under the pinned kernel with `--blind` and compares them with the Compute side's file. Then it removes both files, so that no copy of the blind families' values is kept.

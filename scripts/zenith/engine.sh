@@ -3,7 +3,8 @@
 #   bash scripts/zenith/engine.sh RUN COMMAND [ARG...]
 # Puts the weights of RUN's model in place and verifies them (scripts/zenith/weights.py), and only then runs COMMAND.
 # Its whole output goes to $JOB_OUTPUT/engine.log on personal storage; standard output, which is all the platform's
-# job log shows (at most 1,000 lines), gets only the worker's step commits and the exit status.
+# job log shows (at most 1,000 lines), gets only the worker's step commits, lines the command marks `summary: `, and
+# the exit status.
 set -uo pipefail
 run="$1"
 shift
@@ -13,7 +14,8 @@ model="$(python -m evotaste.worker describe "$run" | python -c "$pick")" \
     || { echo "engine: cannot describe $run"; exit 1; }
 python scripts/zenith/weights.py ensure "$model" || exit 1
 echo "engine: $*"
-"$@" 2>&1 | tee -a "$JOB_OUTPUT/engine.log" | grep --line-buffered -E '^member [^ ]+ committed step [0-9]+ of [0-9]+$'
+shown='^(member [^ ]+ committed step [0-9]+ of [0-9]+|summary: .*)$'
+"$@" 2>&1 | tee -a "$JOB_OUTPUT/engine.log" | grep --line-buffered -E "$shown"
 status="${PIPESTATUS[0]}"
 echo "engine: exit $status"
 exit "$status"

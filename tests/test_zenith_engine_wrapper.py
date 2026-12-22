@@ -13,7 +13,8 @@ case "$1 $2 $3" in
   *) exec python3 "$@" ;;
 esac
 """
-WORK = "echo noise; echo 'member m00 committed step 1 of 2'; echo 'member m00 committed step 2 of 2 late'; exit 3"
+WORK = ("echo noise; echo 'member m00 committed step 1 of 2'; echo 'member m00 committed step 2 of 2 late'; "
+        "echo 'summary: check {}'; exit 3")
 
 
 def wrap(tmp_path: Path, weights_status: int) -> subprocess.CompletedProcess:
@@ -32,5 +33,5 @@ def test_work_starts_only_on_verified_weights_and_the_log_shows_only_step_commit
     r = wrap(tmp_path, 0)
     assert r.returncode == 3
     assert r.stdout.splitlines() == ["weights m: checked", "engine: bash -c " + WORK,
-                                     "member m00 committed step 1 of 2", "engine: exit 3"]
+                                     "member m00 committed step 1 of 2", "summary: check {}", "engine: exit 3"]
     assert "noise" in (tmp_path / "engine.log").read_text()

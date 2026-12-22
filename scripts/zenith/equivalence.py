@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """Whether two machines compute the same problems: the reference values and the reference programs' scores of a fixed
-set of problems of every family that may be run (training, selection and the families without a role, never a blind
-one), computed on each machine and compared.
+set of problems of every family (training, selection and the families without a role, and with --blind the blind
+ones), computed on each machine and compared.
 
-  python scripts/zenith/equivalence.py compute OUT.json [--unpinned] [--no-scores] [--builders N]
+  python scripts/zenith/equivalence.py compute OUT.json [--blind] [--builders N]
   python scripts/zenith/equivalence.py compare BASE.json OTHER.json
 
 compute builds every fixed setting of those families from the self-test's development seed, as the self-test does,
-and, unless --no-scores, scores the families' four reference programs on them in the sandbox. It writes the OpenBLAS
-kernel and the processor, and per problem every reference value (the hidden instances' and the practice ones') and
-every program's status, value and score per instance. --unpinned builds with OPENBLAS_CORETYPE unset, so that OpenBLAS
-picks the kernel of the processor, which the engine refuses: it shows what the pin changes. Programs in the sandbox
-always run the pinned kernel. compare prints one line per family (problems, numbers compared, numbers that differ, the
-largest absolute and relative difference, other fields that differ), comparing the programs only when both files
-have them, and exits 1 when anything differs.
+and scores the families' four reference programs on them in the sandbox. The blind families are reached through the
+self-test's seal (open_tasks.REFERENCES): their own reference programs only, no candidate program and no model. It
+writes the OpenBLAS kernel and the processor, and per problem every reference value (the hidden instances' and the
+practice ones) and every program's status, value and score per instance. compare prints one line per family
+(problems, numbers compared, numbers that differ, the largest absolute and relative difference, other fields that
+differ) and exits 1 when anything differs.
 """
 
 from __future__ import annotations
@@ -48,20 +47,19 @@ def processor() -> str:
     return "unknown"
 
 
-def compute(out: Path, unpinned: bool, scores: bool, builders: int) -> None:
-    if unpinned:
-        if "OPENBLAS_CORETYPE" in os.environ:
-            raise SystemExit("--unpinned needs OPENBLAS_CORETYPE unset before Python starts")
-        problems.OPENBLAS_CORETYPE = None  # lifts the builder's refusal for this diagnostic only
-    names = open_tasks.families() + sorted(open_tasks.UNASSIGNED)
+def compute(out: Path, blind: bool, builders: int) -> None:
+    seal = open_tasks.REFERENCES if blind else None
+    if seal:
+        open_tasks.unseal(seal)
+    names = open_tasks.families() + sorted(open_tasks.UNASSIGNED) + (open_tasks.families("blind") if blind else [])
     t0 = time.time()
-    built = list(problems.build(selftest.jobs(names, 0), processes=builders))
+    built = list(problems.build(selftest.jobs(names, 0), seal, builders))
     built_s = time.time() - t0
-    assessed = references([(family(p["family"]), p) for p in built]) if scores else [{} for _ in built]
+    assessed = references([(family(p["family"]), p) for p in built])
     rows = {p["id"]: {"family": p["family"], "anchors": p["anchors"], "practice": p["practice"]["anchors"],
-                      **({"programs": {k: {"status": a["status"], "instances": [[x["status"], x["value"], x["score"]]
-                                                                              for x in a["instances"]]}
-                                       for k, a in s.items()}} if s else {})}
+                      "programs": {k: {"status": a["status"],
+                                       "instances": [[x["status"], x["value"], x["score"]] for x in a["instances"]]}
+                                   for k, a in s.items()}}
             for p, s in zip(built, assessed)}
     meta = {"kernel": kernel(), "processor": processor(), "families": len(names), "problems": len(rows),
             "build_s": round(built_s), "score_s": round(time.time() - t0 - built_s)}
@@ -126,15 +124,14 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("compute")
     c.add_argument("out", type=Path)
-    c.add_argument("--unpinned", action="store_true")
-    c.add_argument("--no-scores", action="store_true")
+    c.add_argument("--blind", action="store_true", help="also the blind families, their reference programs only")
     c.add_argument("--builders", type=int, default=problems.WORKERS, help="processes that build problems (speed only)")
     m = sub.add_parser("compare")
     m.add_argument("base", type=Path)
     m.add_argument("other", type=Path)
     args = ap.parse_args()
     if args.cmd == "compute":
-        compute(args.out, args.unpinned, not args.no_scores, args.builders)
+        compute(args.out, args.blind, args.builders)
     else:
         sys.exit(compare(*(json.loads(p.read_text()) for p in (args.base, args.other))))
 

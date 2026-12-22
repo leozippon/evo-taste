@@ -2,6 +2,7 @@
 poll, runs for one, and ends as the member's script says."""
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -10,6 +11,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts" / "zenith"))
 import members  # noqa: E402
 import zenith  # noqa: E402
+
+REPO = Path(__file__).parents[1]
+NEW, OLD = (subprocess.run(["git", "-C", str(REPO), "rev-parse", r], capture_output=True, text=True,
+                           check=True).stdout.strip() for r in ("HEAD", "HEAD~1"))
 
 
 class Platform:
@@ -52,9 +57,11 @@ class Platform:
 def platform(tmp_path, monkeypatch):
     def start(ends):
         p = Platform(ends)
-        monkeypatch.setattr(zenith, "LEDGER", tmp_path / "submissions.jsonl")
+        monkeypatch.setattr(zenith, "LEDGER", tmp_path / "ledger.jsonl")
         monkeypatch.setattr(zenith, "api", p.api)
         monkeypatch.setattr(members.time, "sleep", p.tick)
+        for rev in (OLD, NEW):
+            zenith.record({"event": "deploy", "revision": rev})
         return p
     return start
 
@@ -62,7 +69,7 @@ def platform(tmp_path, monkeypatch):
 def test_members_are_resubmitted_after_a_stop_and_left_after_our_failures_or_an_unknown_end(platform, capsys):
     p = platform({"m00": ["STOPPED", "SUCCEEDED"], "m01": ["FAILED", "FAILED"], "m02": ["PREEMPTED"],
                   "m03": ["SUCCEEDED"]})
-    assert members.supervise("r", ["m00", "m01", "m02", "m03"], 2, 2, {}) == 1
+    assert members.supervise("r", ["m00", "m01", "m02", "m03"], NEW, 2, 2, {}) == 1
     sent = [json.loads(line)["name"] for line in zenith.LEDGER.read_text().splitlines()
             if json.loads(line)["event"] == "submit"]
     assert sorted(sent) == ["evotaste-r-m00"] * 2 + ["evotaste-r-m01"] * 2 + ["evotaste-r-m02", "evotaste-r-m03"]
@@ -76,16 +83,27 @@ def test_members_are_resubmitted_after_a_stop_and_left_after_our_failures_or_an_
 
 def test_a_submission_whose_answer_was_lost_is_sent_again_and_never_becomes_a_second_job(platform):
     p = platform({"m00": ["SUCCEEDED"]})
-    zenith.record({"event": "submit", "key": "evotaste-r-m00-1", "name": "evotaste-r-m00",
-                   "offering": zenith.OFFERINGS[1], "body": zenith.body("evotaste-r-m00", ["true"])})
+    zenith.record({"event": "submit", "key": "evotaste-r-m00-1", "name": "evotaste-r-m00", "revision": NEW,
+                   "offering": zenith.OFFERINGS[1], "body": zenith.body("evotaste-r-m00", NEW, ["true"])})
     p.api("POST", "/pt/api/compute-offerings/x/jobs", {"name": "evotaste-r-m00"}, key="evotaste-r-m00-1")
-    assert members.supervise("r", ["m00"], 1, 1, {}) == 0
+    assert members.supervise("r", ["m00"], NEW, 1, 1, {}) == 0
     assert list(p.receipts) == ["evotaste-r-m00-1"]
+
+
+def test_a_member_keeps_the_revision_of_its_first_job_and_only_deployed_revisions_run(platform):
+    platform({"m00": ["STOPPED", "FAILED", "SUCCEEDED"], "m01": ["SUCCEEDED"]})
+    zenith.submit_job("evotaste-r-m00", 1, OLD, ["true"])  # m00 started on the older revision
+    assert members.supervise("r", ["m00", "m01"], NEW, 2, 3, {}) == 0  # a newer one is deployed beside it
+    subs = [s for s in zenith.submissions().values()]
+    assert sorted((s["name"], s["revision"]) for s in subs) == [("evotaste-r-m00", OLD)] * 3 + [("evotaste-r-m01", NEW)]
+    assert all(s["body"]["entrypoint"].startswith(f"bash {zenith.HOME}/code/{s['revision']}/") for s in subs)
+    with pytest.raises(SystemExit, match="not deployed"):
+        zenith.submit_job("evotaste-r-m02", 1, "HEAD~2", ["true"])
 
 
 def test_a_job_that_is_not_ours_is_never_cancelled(monkeypatch, tmp_path):
     calls = []
-    monkeypatch.setattr(zenith, "LEDGER", tmp_path / "submissions.jsonl")
+    monkeypatch.setattr(zenith, "LEDGER", tmp_path / "ledger.jsonl")
     monkeypatch.setattr(zenith, "api", lambda method, path, body=None, key=None:
                         calls.append((method, path)) or {"job": {"name": "another-project"}})
     with pytest.raises(SystemExit, match="not one of ours"):

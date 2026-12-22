@@ -2,13 +2,13 @@
 """Copy members' records and kept adapters from Zenith to the Compute project, verified, and optionally remove from
 the platform what was verified and what the engine never reads again.
 
-  python3 scripts/zenith/export.py RUN --members m00,m01,... [--prune]
+  python3 scripts/zenith/export.py RUN --members m00,m01,... --revision REV [--prune]
 
-Needs the machine running (ZGCA_INSTANCE) with the current code deployed. On the machine, the engine lists each
-member's files by class (member_files): `resume`, what resumes the member, is never copied by this tool nor removed;
-`records`, what the worker never reads again, is copied and, with --prune, removed; `adapters`, kept for later
-evaluation, are copied and kept. Every file is hashed on the machine, copied with `compute zenith dev copy` into
-$EVOTASTE_RUNS/RUN here, and hashed again here. A record is removed only when its copy here has the machine's SHA-256
+Needs the machine running (ZGCA_INSTANCE) and runs there in the deployed tree of REV. On the machine, the engine
+lists each member's files by class (`worker files`): `resume`, what resumes the member, is never copied by this tool
+nor removed; `records`, what the worker never reads again, is copied and, with --prune, removed; `adapters`, kept for
+later evaluation, are copied and kept. Every file is hashed on the machine, copied with `compute zenith dev copy`
+into $EVOTASTE_RUNS/RUN here, and hashed again here. A record is removed only when its copy here has the machine's SHA-256
 and the file on the machine still has it at the moment of removal. The project's use of personal storage is reported
 before and after. An interrupted export removes nothing and is simply run again.
 
@@ -37,8 +37,10 @@ COPIED = ("records", "adapters")  # the classes that are exported; only records 
 # --- on the machine ---
 
 def member_files(run: str, member: str) -> dict[str, list[str]]:
-    """A member's files by class, relative to the run's directory, as the engine lists them."""
-    raise SystemExit("the engine's listing of a member's files (docs/dev/ENGINE_NOTES.md) is not wired in yet")
+    """A member's committed files by class, relative to the run's directory, as the engine lists them."""
+    r = subprocess.run([sys.executable, "-m", "evotaste.worker", "files", run, "--member", member],
+                       capture_output=True, text=True, check=True)
+    return json.loads(r.stdout)
 
 
 def run_dir(run: str) -> Path:
@@ -87,15 +89,15 @@ def prune(run: str, members: list[str], entries: list[dict]) -> dict:
 
 # --- on the Compute side ---
 
-def machine(*args: str, data: list | None = None) -> dict:
-    """Run this tool's machine side on the machine with the deployed code; its JSON answer. `data` reaches it as a
-    file named by the last argument."""
+def machine(revision: str, *args: str, data: list | None = None) -> dict:
+    """Run this tool's machine side on the machine in the deployed tree of `revision`; its JSON answer. `data`
+    reaches it as a file named by the last argument."""
     extra = []
     if data is not None:
         path = f"/dev/shm/evotaste-export-{os.getpid()}.json"
         subprocess.run(["compute", "zenith", "dev", "put", path], input=json.dumps(data), text=True, check=True)
         extra = [path]
-    script = (f"source {zenith.HOME}/code/scripts/zenith/env.sh && cd {zenith.HOME}/code && "
+    script = (f"source {zenith.code(revision)}/scripts/zenith/env.sh && cd {zenith.code(revision)} && "
               f"python scripts/zenith/export.py {shlex.join([*args, *extra])}")
     r = subprocess.run(["compute", "zenith", "dev", "bash", "-lc", script], capture_output=True, text=True)
     if r.returncode != 0:
@@ -117,8 +119,8 @@ def copy(source: str, target: Path, paths: list[str]) -> None:
     raise zenith.PlatformError(f"copying {len(paths)} files from {source} failed")
 
 
-def export(run: str, members: list[str], prune_records: bool, local_runs: Path) -> int:
-    found = machine("manifest", run, ",".join(members))
+def export(run: str, members: list[str], revision: str, prune_records: bool, local_runs: Path) -> int:
+    found = machine(revision, "manifest", run, ",".join(members))
     files, target = found["files"], local_runs / run
     say(f"{len(files)} files ({sum(f['size'] for f in files) / 2**30:.2f} GiB) of {len(members)} members to copy; "
         f"the project uses {found['used_bytes'] / 2**30:.2f} GiB of personal storage")
@@ -128,7 +130,7 @@ def export(run: str, members: list[str], prune_records: bool, local_runs: Path) 
     say(f"{len(verified)} of {len(files)} files verified in {target}" + (f"; differing: {bad}" if bad else ""))
     if prune_records:
         entries = [{"path": f["path"], "sha256": f["sha256"]} for f in verified if f["class"] == "records"]
-        done = machine("prune", run, ",".join(members), data=entries)
+        done = machine(revision, "prune", run, ",".join(members), data=entries)
         say(f"removed {done['removed']} records ({done['freed_bytes'] / 2**30:.2f} GiB) from the platform"
             + (f"; kept, changed or no longer records: {done['refused']}" if done["refused"] else ""))
         say(f"the project uses {done['used_bytes'] / 2**30:.2f} GiB of personal storage, "
@@ -154,13 +156,14 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run")
     ap.add_argument("--members", required=True, help="comma-separated member ids")
+    ap.add_argument("--revision", required=True, help="the deployed revision whose tools run on the machine")
     ap.add_argument("--prune", action="store_true", help="remove from the platform the records verified here")
     args = ap.parse_args(argv)
     if "EVOTASTE_RUNS" not in os.environ:
         sys.exit("EVOTASTE_RUNS is not set: source scripts/env.sh")
     try:
-        sys.exit(export(args.run, [m for m in args.members.split(",") if m], args.prune,
-                        Path(os.environ["EVOTASTE_RUNS"])))
+        sys.exit(export(args.run, [m for m in args.members.split(",") if m], zenith.deployed(args.revision),
+                        args.prune, Path(os.environ["EVOTASTE_RUNS"])))
     except zenith.PlatformError as e:
         sys.exit(str(e))
 

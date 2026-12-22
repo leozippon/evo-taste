@@ -65,13 +65,10 @@ def generate(server: Server, conversations: int, max_tokens: int) -> dict:
     from transformers import AutoTokenizer
     tokenizer = AutoTokenizer.from_pretrained(server.model, local_files_only=True)
     prompt = conversation(tokenizer, [{"role": "user", "content": PROMPT}])
-    sampler = Sampler(server.url, server.name, "gpu-check")
-    try:
-        t0 = time.time()
-        out = sampler.generate([Request(server.name, prompt, 1, max_tokens, seed=k) for k in range(conversations)])
-        seconds = time.time() - t0
-    finally:
-        sampler.close()
+    sampler = Sampler(server.url, server.name)
+    t0 = time.time()
+    out = sampler.generate([Request(server.name, prompt, 1, max_tokens, seed=k) for k in range(conversations)])
+    seconds = time.time() - t0
     lengths = [len(s[0].token_ids) for s in out]
     return {"conversations": conversations, "prompt_tokens": len(prompt), "answer_tokens": sum(lengths),
             "mean_answer": round(sum(lengths) / len(lengths)), "at_limit": sum(n >= max_tokens for n in lengths),

@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """EvoTaste on the Zenith platform, from the Compute side, through `compute zenith` (docs/dev/ZENITH_NOTES.md).
 
-  zenith.py deploy [COMMIT]                    a commit's tracked tree (default HEAD) to <home>/code, with REVISION
-  zenith.py submit NAME --max-jobs N [--gpus N] [--env NAME=VALUE]... -- CMD...
-                                               pre-check, then submit CMD as a low-priority job (scripts/zenith/job.sh)
+  zenith.py deploy [COMMIT]          a commit's tracked tree (default HEAD) to <home>/code/<revision>, with REVISION
+  zenith.py submit NAME --revision REV --max-jobs N [--gpus N] [--env NAME=VALUE]... -- CMD...
+                                     pre-check, then submit CMD as a low-priority job of the deployed revision REV
+                                     (its scripts/zenith/job.sh)
+  zenith.py revisions                the deployed revisions, each with our jobs on it that have not succeeded
   zenith.py show ID | logs ID | wait ID | cancel ID
 
-deploy needs ZGCA_INSTANCE (the running machine). Only low-priority jobs in zone 5 without a project, of at most two
-GPUs, and at most --max-jobs of ours holding or waiting for a card at once. Every submission is written to the ledger
-(logs/zenith/submissions.jsonl) before it is sent, so that one whose answer was lost is sent again with the same
-idempotency key and never becomes a second job. Only jobs whose name starts with `evotaste-` are ever cancelled.
+deploy needs ZGCA_INSTANCE (the running machine). Each revision has a directory of its own, so a job keeps the code it
+started with when another revision is deployed. Only low-priority jobs in zone 5 without a project, of at most two
+GPUs, and at most --max-jobs of ours holding or waiting for a card at once. Every deploy and every submission, with its
+revision, is written to the ledger (logs/zenith/ledger.jsonl), a submission before it is sent, so that one whose
+answer was lost is sent again with the same idempotency key and never becomes a second job. Only jobs whose name
+starts with `evotaste-` are ever cancelled.
 """
 
 from __future__ import annotations
@@ -32,7 +36,7 @@ OFFERINGS = {1: "4t1wljq0txvl12f0s4h9r5hg9", 2: "5u5uztodd6f42r1jxrdh9lq87"}  # 
 DATASETS = ["bnp5k86ldnxyms6ognbdjvxm5"]  # the published models and datasets at /public-dataset, read-only
 PREFIX = "evotaste-"  # every job's name; no other job is ever touched
 REPO = Path(__file__).resolve().parents[2]
-LEDGER = REPO / "logs" / "zenith" / "submissions.jsonl"  # the Compute side's record of every submission
+LEDGER = REPO / "logs" / "zenith" / "ledger.jsonl"  # the Compute side's record of every deploy and submission
 PENDING = ("CLAIMED", "RUNNING")  # states of a creation operation that has not settled (the job may still queue)
 
 
@@ -49,10 +53,15 @@ def api(method: str, path: str, body: dict | None = None, key: str | None = None
     return json.loads(r.stdout)
 
 
-def body(name: str, command: list[str], envs: dict[str, str] | None = None) -> dict:
-    """The one definition of a job's request. `envs` are set in the job before job.sh sources env.sh, which keeps
-    them where it has a default (for example the model location)."""
-    return {"name": name, "entrypoint": f"bash {HOME}/code/scripts/zenith/job.sh {shlex.join(command)}",
+def code(revision: str) -> str:
+    """The deployed tree of a revision (a full commit hash) on the platform."""
+    return f"{HOME}/code/{revision}"
+
+
+def body(name: str, revision: str, command: list[str], envs: dict[str, str] | None = None) -> dict:
+    """The one definition of a job's request: the command runs in the deployed tree of `revision`. `envs` are set in
+    the job before job.sh sources env.sh, which keeps them where it has a default (for example the model location)."""
+    return {"name": name, "entrypoint": f"bash {code(revision)}/scripts/zenith/job.sh {shlex.join(command)}",
             "resource_zone": ZONE, "image_id": IMAGE, "execution_class": "low_priority", "replicas": 1,
             "mount_disk_ids": DATASETS, **({"envs": envs} if envs else {})}
 
@@ -66,20 +75,33 @@ def record(event: dict) -> None:
 
 
 def submissions() -> dict[str, dict]:
-    """The ledger's submissions by idempotency key, in order: name, offering, body, and `job` (the job's ID) once the
-    platform's receipt came, `created` once its creation operation settled, `cancelled` once we cancelled it."""
+    """The ledger's submissions by idempotency key, in order: name, revision, offering, body, and `job` (the job's ID)
+    once the platform's receipt came, `created` once its creation operation settled, `cancelled` once we cancelled
+    it."""
     subs, by_job = {}, {}
-    if LEDGER.exists():
-        for line in LEDGER.read_text().splitlines():
-            e = json.loads(line)
-            if e["event"] == "submit":
-                subs[e["key"]] = {k: e[k] for k in ("name", "offering", "body")} | {"key": e["key"]}
-            elif e["event"] == "receipt":
-                subs[e["key"]]["job"] = e["job"]
-                by_job[e["job"]] = subs[e["key"]]
-            elif e["event"] in ("created", "cancelled") and e["job"] in by_job:
-                by_job[e["job"]][e["event"]] = e.get("state", True)
+    for e in events():
+        if e["event"] == "submit":
+            subs[e["key"]] = {k: e[k] for k in ("name", "revision", "offering", "body")} | {"key": e["key"]}
+        elif e["event"] == "receipt":
+            subs[e["key"]]["job"] = e["job"]
+            by_job[e["job"]] = subs[e["key"]]
+        elif e["event"] in ("created", "cancelled") and e["job"] in by_job:
+            by_job[e["job"]][e["event"]] = e.get("state", True)
     return subs
+
+
+def events() -> list[dict]:
+    return [json.loads(line) for line in LEDGER.read_text().splitlines()] if LEDGER.exists() else []
+
+
+def deployed(revision: str) -> str:
+    """The full hash of `revision` (anything git names a commit by), which must have been deployed."""
+    r = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"],
+                       capture_output=True, text=True)
+    full = r.stdout.strip()
+    if r.returncode != 0 or full not in {e["revision"] for e in events() if e["event"] == "deploy"}:
+        raise SystemExit(f"revision {revision!r} is not deployed (zenith.py deploy)")
+    return full
 
 
 def receive(key: str) -> str:
@@ -91,18 +113,19 @@ def receive(key: str) -> str:
     return receipt["operation_id"]
 
 
-def submit_job(name: str, gpus: int, command: list[str], envs: dict[str, str] | None = None) -> str:
-    """Pre-check, record and submit one job; its ID."""
+def submit_job(name: str, gpus: int, revision: str, command: list[str], envs: dict[str, str] | None = None) -> str:
+    """Pre-check, record and submit one job of a deployed revision; its ID."""
     if gpus not in OFFERINGS:
         raise SystemExit(f"--gpus must be one of {sorted(OFFERINGS)}")
     if not name.startswith(PREFIX):
         raise SystemExit(f"a job's name must start with {PREFIX!r}: {name!r}")
-    request, offering = body(name, command, envs), OFFERINGS[gpus]
+    revision = deployed(revision)
+    request, offering = body(name, revision, command, envs), OFFERINGS[gpus]
     check = api("POST", f"/pt/api/compute-offerings/{offering}/jobs/precheck", request)
     if check.get("decision") != "allowed":
         raise SystemExit(f"pre-check refused {name}: {json.dumps(check, ensure_ascii=False)}")
     key = f"{name}-{secrets.token_hex(6)}"[-128:]
-    record({"event": "submit", "key": key, "name": name, "offering": offering, "body": request})
+    record({"event": "submit", "key": key, "name": name, "revision": revision, "offering": offering, "body": request})
     return receive(key)
 
 
@@ -145,18 +168,32 @@ def deploy(commit: str) -> None:
             sys.exit("git archive failed")
         Path(tmp, "REVISION").write_text(rev + "\n")
         for _ in range(3):  # the connection to the machine drops now and then
-            copy = ["compute", "zenith", "dev", "copy", "-rlpt", "--delete", f"{tmp}/", f"dev:{HOME}/code/"]
+            copy = ["compute", "zenith", "dev", "copy", "-rlpt", "--delete", f"{tmp}/", f"dev:{code(rev)}/"]
             if subprocess.run(copy).returncode == 0:
-                print(f"deployed {rev} to {HOME}/code")
+                record({"event": "deploy", "revision": rev})
+                print(f"deployed {rev} to {code(rev)}")
                 return
         sys.exit("deploy failed")
 
 
-def submit(name: str, gpus: int, command: list[str], envs: dict[str, str], max_jobs: int) -> None:
+def submit(name: str, gpus: int, revision: str, command: list[str], envs: dict[str, str], max_jobs: int) -> None:
     settle()
     if len(held := active(our_jobs())) >= max_jobs:
         sys.exit(f"{len(held)} jobs of ours hold or wait for a card, at most {max_jobs} allowed: {held}")
-    print(f"job {submit_job(PREFIX + name, gpus, command, envs)}")  # its creation operation's ID
+    print(f"job {submit_job(PREFIX + name, gpus, revision, command, envs)}")  # its creation operation's ID
+
+
+def revisions() -> dict[str, list[str]]:
+    """Every deployed revision, with the names of ours whose last job on it has not succeeded: a revision is removed
+    only when none is listed, since the supervisor resubmits a member on its own revision."""
+    jobs, last = our_jobs(), {}
+    for s in submissions().values():
+        last[s["name"]] = s
+    used = {e["revision"]: [] for e in events() if e["event"] == "deploy"}
+    for name, s in last.items():
+        if jobs.get(s.get("job"), {}).get("status") != "SUCCEEDED" and not s.get("cancelled"):
+            used.setdefault(s["revision"], []).append(name)
+    return used
 
 
 def cancel(job: str) -> dict:
@@ -193,9 +230,11 @@ def arguments(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     sub.add_parser("deploy").add_argument("commit", nargs="?", default="HEAD")
     s = sub.add_parser("submit")
     s.add_argument("name")
+    s.add_argument("--revision", required=True, help="the deployed revision the job runs")
     s.add_argument("--max-jobs", type=int, required=True, help="jobs of ours that may hold or wait for a card at once")
     s.add_argument("--gpus", type=int, default=1)
     s.add_argument("--env", action="append", default=[], type=env_setting, help="NAME=VALUE set in the job")
+    sub.add_parser("revisions")
     for cmd in ("show", "logs", "wait", "cancel"):
         sub.add_parser(cmd).add_argument("id")
     args, command = ap.parse_args(argv[:cut]), argv[cut + 1:]
@@ -217,7 +256,10 @@ def main() -> None:
         if args.cmd == "deploy":
             deploy(args.commit)
         elif args.cmd == "submit":
-            submit(args.name, args.gpus, command, dict(args.env), args.max_jobs)
+            submit(args.name, args.gpus, args.revision, command, dict(args.env), args.max_jobs)
+        elif args.cmd == "revisions":
+            for rev, names in revisions().items():
+                print(rev, " ".join(names) or "(no job of ours needs it)")
         elif args.cmd == "show":
             state = operation(args.id)
             print(json.dumps(state, ensure_ascii=False))

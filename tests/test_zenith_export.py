@@ -29,7 +29,7 @@ def sides(tmp_path, monkeypatch):
     monkeypatch.setenv("EVOTASTE_RUNS", str(home / "runs"))
     monkeypatch.setenv("ZENITH_HOME", str(home))
     monkeypatch.setattr(export, "member_files", lambda r, m: LAYOUT)
-    monkeypatch.setattr(export, "machine", lambda what, r, ms, data=None:
+    monkeypatch.setattr(export, "machine", lambda rev, what, r, ms, data=None:
                         export.manifest(r, ms.split(",")) if what == "manifest" else export.prune(r, ms.split(","),
                                                                                                     data))
     breaks = []
@@ -49,9 +49,9 @@ def test_an_interrupted_export_removes_nothing_and_a_second_one_removes_only_ver
     run, local, breaks = sides
     breaks.append(True)
     with pytest.raises(zenith.PlatformError):
-        export.export("r", ["m00"], True, local)
+        export.export("r", ["m00"], "rev", True, local)
     assert all((run / p).exists() for cls in LAYOUT.values() for p in cls)
-    assert export.export("r", ["m00"], True, local) == 0
+    assert export.export("r", ["m00"], "rev", True, local) == 0
     assert not any((run / p).exists() for p in LAYOUT["records"])
     assert all((run / p).exists() for p in LAYOUT["resume"] + LAYOUT["adapters"])
     assert all((local / "r" / p).read_bytes() == p.encode() * 100 for p in LAYOUT["records"] + LAYOUT["adapters"])
@@ -69,7 +69,7 @@ def test_a_record_whose_copy_differs_or_that_changed_since_is_kept(sides, monkey
         (target / LAYOUT["records"][0]).write_bytes(b"damaged in transit")
         (run / LAYOUT["records"][1]).write_bytes(b"rewritten on the platform after the manifest")
     monkeypatch.setattr(export, "copy", copy_then_change)
-    assert export.export("r", ["m00"], True, local) == 1
+    assert export.export("r", ["m00"], "rev", True, local) == 1
     assert [p for p in LAYOUT["records"] if (run / p).exists()] == LAYOUT["records"][:2]
     out = capsys.readouterr().out
     assert "differing: ['members/m00/episodes/step_000001.jsonl.gz']" in out
