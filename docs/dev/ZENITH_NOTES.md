@@ -102,6 +102,8 @@ A low-priority submission first waits in the platform's own queue, where it is n
 
 ### Engine commands in jobs
 
+A one-card job's request sets `CUDA_VISIBLE_DEVICES=0`, its only card, since the engine starts a server only on one pinned GPU. A two-card job's command pins each of its processes itself.
+
 `scripts/zenith/engine.sh RUN COMMAND...` runs an engine command in a job, through `job.sh`:
 
 1. It asks the engine for the run's model (`python -m evotaste.worker describe RUN`).

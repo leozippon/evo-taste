@@ -120,6 +120,8 @@ def submit_job(name: str, gpus: int, revision: str, command: list[str], envs: di
     if not name.startswith(PREFIX):
         raise SystemExit(f"a job's name must start with {PREFIX!r}: {name!r}")
     revision = deployed(revision)
+    if gpus == 1:  # the engine starts a server only on one pinned GPU; a one-card job's only card is 0
+        envs = {**(envs or {}), "CUDA_VISIBLE_DEVICES": "0"}
     request, offering = body(name, revision, command, envs), OFFERINGS[gpus]
     check = api("POST", f"/pt/api/compute-offerings/{offering}/jobs/precheck", request)
     if check.get("decision") != "allowed":

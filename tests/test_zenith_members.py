@@ -97,6 +97,7 @@ def test_a_member_keeps_the_revision_of_its_first_job_and_only_deployed_revision
     subs = [s for s in zenith.submissions().values()]
     assert sorted((s["name"], s["revision"]) for s in subs) == [("evotaste-r-m00", OLD)] * 3 + [("evotaste-r-m01", NEW)]
     assert all(s["body"]["entrypoint"].startswith(f"bash {zenith.HOME}/code/{s['revision']}/") for s in subs)
+    assert all(s["body"]["envs"] == {"CUDA_VISIBLE_DEVICES": "0"} for s in subs)  # a one-card job's card is pinned
     with pytest.raises(SystemExit, match="not deployed"):
         zenith.submit_job("evotaste-r-m02", 1, "HEAD~2", ["true"])
 
