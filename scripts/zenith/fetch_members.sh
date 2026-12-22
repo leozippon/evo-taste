@@ -30,7 +30,8 @@ fetch() {
         dev copy -rlpt "dev:$there/$d/episodes/" "$here/$d/episodes/" || echo "$m: no episodes yet"
         paths="$paths $d/state.json $d/history.jsonl $d/probes $d/episodes"
     done
-    dev copy -rlpt "dev:$ZHOME/logs/$run/" "$logs/"
+    # a running member's server log grows during its copy, which the copy then reports as an error
+    dev copy -rlpt "dev:$ZHOME/logs/$run/" "$logs/" || echo "(the logs are copied as they were; one grew meanwhile)"
     compare "$there" "$here" "$paths" "$sums/records" || echo "(a file may have grown since its copy)"
     for m in $finished; do
         d=members/$m
