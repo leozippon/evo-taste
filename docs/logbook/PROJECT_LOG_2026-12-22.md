@@ -88,7 +88,9 @@ This was the check's fault and not the problems'. A band is what a setting was c
 
 The self-test now does. A problem has a defect, and the self-test fails, when a reference program is not valid and reproducible, the invalid program is not invalid on every instance, the trivial program is off the scale's anchor, or the scores are out of order. A standard or strong score outside its band is printed and counted with the largest distance. The four settings were not changed, since tuning them to one seed's instances would hide the noise and not remove it.
 
-The gate plays four of each December family's eight fixed problems, and the blind evaluation will play all eight. So the reference programs were run locally on all 144 fixed problems of the eighteen families under the registered fixed seed, with no model. None has a defect. Seven have one score outside its band, by at most 0.026: the four above, circle-packing/n70-r30-60 (strong 0.897), layered-crossing/l4-w30-40-d3 (standard 0.819) and sequence-alignment/k10-l100-c05-i02 (standard 0.807). The four of the gate score the same locally as on Zenith to three decimals.
+The gate plays four of each December family's eight fixed problems, and the blind evaluation will play all eight. So the reference programs were run locally on all 144 fixed problems of the eighteen families under the registered fixed seed, with no model. None has a defect. Seven have one score outside its band, by at most 0.026: the four above, circle-packing/n70-r30-60 (strong 0.897), layered-crossing/l4-w30-40-d3 (standard 0.819) and sequence-alignment/k10-l100-c05-i02 (standard 0.807). The 72 of them that the gate's job covered score the same locally as on Zenith, on all four reference programs to three decimals.
+
+The run prepared on the platform therefore stands, with no new revision and no new preparation job. Its own table shows 120 problems with the trivial program at 0.300 and the invalid one at 0.000 everywhere, no scores out of order, and the four band misses. The two shards are submitted on it at `892d2fa`. They go ahead of the pilot's members, because they are short and the members are long, and our jobs never hold more cards than the share the queue last reported.
 
 ## Zenith's low-priority share
 
@@ -106,6 +108,6 @@ It serves three ends. It gives the check-in the 4B's side of the choice of model
 
 ## Work under way
 
-- The pilot's first job, resubmitted, and behind it the gate's census job and its two shards.
+- The pilot's first job, resubmitted, and behind it the gate's two shards.
 - After the first job: the consistency check of the 27B on long rows, then the four members at `1422172`.
 - The pilot's twin on the 4B on local cards.
