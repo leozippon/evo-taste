@@ -7,7 +7,7 @@ import contextlib
 import pytest
 import yaml
 
-from evotaste import episode, member as member_module, worker
+from evotaste import episode, member as member_module, refine, worker
 from evotaste.method import run_report
 from evotaste.open_tasks import problems
 from evotaste.open_tasks.harness import SCORING
@@ -426,6 +426,12 @@ def test_the_run_report_reads_phases_once_and_tabulates_every_committed_probe(tr
     apart = section("How far the members' probes lie apart")
     assert [r.split()[:2] for r in apart] == [["0", "3"], ["1", "1"]]
     assert "5. Members that failed: none" in lines
+    # 6. revisions: per probe, a reading's mean over the answers it applies to, their number in brackets
+    revised = {tuple(r.split()[:2]): r for r in section("6. Revisions")}
+    assert list(revised) == list(rows)
+    answers = refine.revisions(probe[1])
+    kept = [x["kept"] for x in answers if x["kept"] is not None]
+    assert revised[("a", "1")].split()[4:6] == [f"{sum(kept) / len(kept):.3f}", f"({len(kept)})"]
 
 
 def test_the_self_test_checks_a_run_s_own_problems(trained_run, capsys, monkeypatch):

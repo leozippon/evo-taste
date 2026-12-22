@@ -13,12 +13,16 @@ episodes. A first answer that was cut off at the token limit has no program, and
 than later ones, so the report gives the comparison a second time with like against like: only the episodes whose
 first answer was complete, on both sides.
 
+What an answer makes of the episode so far is read by five mechanical readings (`revisions`), which the run report
+(evotaste.method.run_report) reads on the probes as well.
+
 The blind evaluation is read by evotaste.harvest alone, under its receipt; the report refuses its tag.
 """
 
 from __future__ import annotations
 
 import argparse
+import difflib
 import itertools
 import json
 from pathlib import Path
@@ -28,9 +32,65 @@ import numpy as np
 from evotaste import episode, evaluate, paths
 from evotaste.method.stats import SEED, Boot, fig
 from evotaste.open_tasks import problems
+from evotaste.open_tasks.harness import OUTCOMES
 
 BOOT = 1000  # bootstrap draws of the report
 SCOPES = ("all", "training", "selection")
+FAILURES = ("crash", "late", "invalid", "no program")  # the outcomes whose sequel the readings follow
+READINGS = ("gain", "kept", "on_counting", "recovers", "time")  # revisions' readings of an answer
+
+
+def _lines(program: str) -> list[str]:
+    return [line.strip() for line in program.split("\n") if line.strip()]
+
+
+def kept(before: str, after: str) -> float:
+    """The share of the non-blank lines of program `before` that program `after` keeps: unchanged but for the spaces
+    around them and in the same order (the matching blocks of difflib's sequence matcher)."""
+    a = _lines(before)
+    return sum(m.size for m in difflib.SequenceMatcher(None, a, _lines(after), autojunk=False).get_matching_blocks()) \
+        / len(a)
+
+
+def revisions(records: list[dict]) -> list[dict]:
+    """Per answer (turn 1 on) of the episodes in `records`: its place (adapter and step where the records have them,
+    problem, family, role, episode, turn), its outcome (`status`) and that of the answer before it (`before`, None at
+    turn 1), and five readings of what it made of the episode so far, each None where it does not apply:
+
+    gain         of a running answer, its hidden score less that of the program that counted before it;
+    kept         of an answer with a program, the share of the last program before it that it keeps (`kept`);
+    on_counting  of an answer with a program, when the program that counted before it is not the last one: 1 if it
+                 keeps more of the program that counts than of the last one, 0 if less, 1/2 if as much;
+    recovers     of an answer after a failed one (FAILURES), 1 if it runs, else 0;
+    time         of a running answer, its mean share of the CPU time limit on the hidden instances.
+
+    "Running" is the outcome ok: valid on every hidden instance, and reproducible."""
+    episodes: dict[tuple, list[dict]] = {}
+    for r in records:
+        episodes.setdefault((r.get("adapter"), r.get("step"), r["problem"], r["episode"]), []).append(r)
+    out = []
+    for rs in episodes.values():
+        rs = sorted(rs, key=lambda r: r["turn"])
+        last = rs[0]  # the latest turn with a program: at first the given program
+        for r in rs[1:]:
+            before = rs[r["turn"] - 1]
+            counting, runs, program = rs[before["counts"]], r["status"] == "ok", r["program"]
+            share = on = None
+            if program is not None:
+                share = kept(last["program"], program)
+                if counting is not last:
+                    c = kept(counting["program"], program)
+                    on = 1.0 if c > share else 0.0 if c < share else 0.5
+                last = r
+            failed = r["turn"] > 1 and before["status"] in FAILURES
+            out.append({**{k: r[k] for k in ("adapter", "step") if k in r},
+                        **{k: r[k] for k in ("problem", "family", "role", "episode", "turn", "status")},
+                        "before": before["status"] if r["turn"] > 1 else None,
+                        "gain": r["reward"] - counting["reward"] if runs else None, "kept": share, "on_counting": on,
+                        "recovers": float(runs) if failed else None,
+                        "time": (sum(x["cpu_s"] for x in r["instances"]) / len(r["instances"]) / problems.TIME_LIMIT_S
+                                 if runs else None)})
+    return out
 
 
 def best_first(practice: np.ndarray, reward: np.ndarray, valid: np.ndarray, k: int,
@@ -62,7 +122,9 @@ def figures(settings: dict, records: list[dict], b: int) -> dict:
     episodes whose first answer was not cut off, on both sides, over the problems that have k of them. A first answer
     is cut off more often than a later one, and a cut-off answer has no program, so without this the first attempts
     carry a handicap the later turns do not. Means over problems of a problem's mean over its episodes, with the
-    bootstrap over problems within families."""
+    bootstrap over problems within families. Per turn too, the mean of each of the answers' readings (`revisions`) over
+    the answers it applies to, and per failed outcome (FAILURES) the shares of the next answer's outcomes, with the
+    bootstrap over problems."""
     meta = {r["problem"]: (r["family"], r["role"]) for r in records}
     ids = sorted(meta)
     row = {u: k for k, u in enumerate(ids)}
@@ -85,6 +147,17 @@ def figures(settings: dict, records: list[dict], b: int) -> dict:
     count = complete.sum(1)
     among = np.concatenate([np.ones((len(ids), 1), bool), complete], axis=1)
     alike = [np.nan_to_num(best_first(*columns, k, among)[0]) for k in ks]
+    revised = revisions(records)
+    sums, ns = ({k: np.zeros((len(ids), shape[2])) for k in READINGS} for _ in range(2))
+    follows = {f: np.zeros((len(ids), len(OUTCOMES))) for f in FAILURES}  # by problem and next outcome
+    for x in revised:
+        i = row[x["problem"]]
+        for k in READINGS:
+            if x[k] is not None:
+                sums[k][i, x["turn"]] += x[k]
+                ns[k][i, x["turn"]] += 1
+        if x["before"] in FAILURES:
+            follows[x["before"]][i, OUTCOMES.index(x["status"])] += 1
 
     def scope(m: np.ndarray) -> dict:
         def mean(x):  # x: per problem
@@ -123,7 +196,15 @@ def figures(settings: dict, records: list[dict], b: int) -> dict:
                     "returned_valid": mean(kept_valid[:, :, k].mean(1)), "best_first_valid": mean(pick[1]),
                     "complete_first": complete_first(k, best)}
                    for k, pick, best in zip(ks, alone, alike)]
-        return {"problems": int(m.sum()), "turns": per_turn, "after": after, "against": against}
+        readings = [{"turn": t, **{k: fig(boot.ratio(np.where(m, sums[k][:, t], 0.0), np.where(m, ns[k][:, t], 0.0)),
+                                          ns[k][m, t].sum()) for k in READINGS}}
+                    for t in range(1, shape[2])]
+        sequels = [{"before": f, **{o: fig(boot.ratio(np.where(m, follows[f][:, j], 0.0),
+                                                      np.where(m, follows[f].sum(1), 0.0)), follows[f][m].sum())
+                                    for j, o in enumerate(OUTCOMES)}}
+                   for f in FAILURES]
+        return {"problems": int(m.sum()), "turns": per_turn, "after": after, "against": against,
+                "readings": readings, "follows": sequels}
 
     masks = {"all": np.ones(len(ids), bool), "training": role == "training", "selection": role == "selection",
              **{f: fam == f for f in sorted(set(fam))}}
@@ -182,6 +263,23 @@ def report(settings: dict, fg: dict) -> str:
           "against", f"{'problems':>8}  {'returned':<{w}}  {'best first':<{w}}  difference",
           lambda t: f"{t['complete_first']['problems']:>8}  {_f(t['complete_first']['returned']):<{w}}  "
                     f"{_f(t['complete_first']['best_first']):<{w}}  {_f(t['complete_first']['difference'])}")
+
+    table("8. Revisions: by turn the mean of each reading over the answers it applies to, their number after it. Gain: "
+          "of a running answer, its hidden score less that of the program that counted before it. Kept: of an answer "
+          "with a program, the share of the last program's lines it keeps. On counting: when the program that counts "
+          "is not the last one, 1 if the answer keeps more of the program that counts, 0 if less, 1/2 if as much. "
+          "Recovers: after a failed answer (crash, late, invalid, no program), 1 if it runs. Time: of a running "
+          "answer, its share of the CPU time limit", "readings",
+          "  ".join(f"{k:<{w + 6}}" for k in READINGS),
+          lambda t: "  ".join(f"{_f(t[k]) + ' ' + str(t[k]['n']):<{w + 6}}" for k in READINGS))
+    lines += ["9. What follows a failed answer: by its outcome at turns 1 to "
+              f"{len(sc['all']['turns']) - 2}, the share of the next answer's outcomes (estimates only, figures.json "
+              "has their intervals), over this many answers",
+              f"{'scope':<10} {'before':<10} {'answers':>7}  " + " ".join(f"{o:>{max(6, len(o))}s}" for o in OUTCOMES)]
+    lines.extend(f"{name:<10} {x['before']:<10} {x['ok']['n']:>7}  "
+                 + " ".join(f"{_v(x[o]):>{max(6, len(o))}s}" for o in OUTCOMES) for name in SCOPES
+                 for x in sc[name]["follows"])
+    lines.append("")
 
     def group(figs) -> str:
         return " ".join(_v(x) for x in figs)

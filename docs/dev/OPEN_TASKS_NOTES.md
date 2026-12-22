@@ -285,11 +285,25 @@ Can a model improve its program from what the sandbox says about it? The census 
 - the spread of the returned reward across a problem's episodes (standard deviation, best minus mean);
 - the answers' mean tokens and the share cut off;
 - feedback against independent attempts: for k up to the number of episodes or of turns, whichever is smaller, the program that counts after k turns against the one that counts by the same rule among the given program and the first attempts of k distinct episodes of the problem, averaged over the orders of the choice, in hidden reward, their difference and valid shares;
-- the same with like against like: only the episodes whose first answer was not cut off at the token limit, against the best of the first attempts of k such episodes, over the problems that have k of them.
+- the same with like against like: only the episodes whose first answer was not cut off at the token limit, against the best of the first attempts of k such episodes, over the problems that have k of them;
+- per turn, five readings of what an answer makes of the episode so far (below), each a mean over the answers it applies to;
+- after each failed outcome (a crash, late, invalid or no program), the shares of the next answer's outcomes.
 
 The last two are the control for the second. The program that counts after k turns is the best of k programs and the given one by practice score, so a gain over the given program can be nothing but picking among more attempts. The best of k independent first attempts is the same choice without feedback, and only the difference between the two is what feedback adds.
 
 Read the like-against-like figure, not the one before it, whenever first answers are cut off more often than later ones. A cut-off answer has no program. A model that reasons at length before its first program then loses many first attempts and few later turns, and the plain comparison credits feedback with the difference. For the untrained 27B the plain figure is +0.06 to +0.08 and the like-against-like figure is zero.
+
+The five readings (`refine.revisions`) are mechanical. "Running" means the outcome ok: valid on every hidden instance and reproducible. The last program is that of the latest earlier turn with a program, at first the given one.
+
+| Reading | Of which answers | Value |
+|---|---|---|
+| gain | running ones | its hidden score less that of the program that counted before it |
+| kept | those with a program | the share of the last program's non-blank lines it keeps, unchanged but for the spaces around them and in the same order (the matching blocks of `difflib`) |
+| on counting | those with a program, when the program that counted before it is not the last one | 1 if it keeps more of the program that counts than of the last one, 0 if less, 1/2 if as much |
+| recovers | those after a failed answer (crash, late, invalid, no program) | 1 if it runs, else 0 |
+| time | running ones | its mean share of the CPU time limit on the hidden instances |
+
+Gain is read apart from the running share, which the outcomes give, so that writing programs that run more often is not mistaken for improving them. On the 4B's smoke evaluation (36 problems, 4 episodes each), a running answer gains 0.17 at turn 1 and between -0.03 and +0.02 after, a revision keeps half the last program at turn 2 and 0.69 at turn 4, an answer builds on the last program rather than the one that counts four times in five, and a running program uses under a tenth of its time.
 
 It writes `report.txt` and `figures.json` to `results/<name>/refine/<tag>/<adapter>/`. The census of the untrained 27B on 20 December was made by the code at the tag `single-attempt-engine-2026-12-21`, as its own stage in `runs/<name>/refine/<tag>/` over the probe problems; this code cannot read it.
 

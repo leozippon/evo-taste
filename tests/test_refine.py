@@ -16,7 +16,8 @@ CENSUS = {"turns": 3, "max_tokens": 4096, "context": 32768, "system": "Be exact.
 
 def records_of(script: dict) -> list[dict]:
     """Records from a script: by (family, role), per episode its answers' (practice score, hidden reward), None for
-    one cut off; turn 0 is the given program (0.3, 0.3), and a reward above 0 is a valid program."""
+    one cut off; turn 0 is the given program (0.3, 0.3), and a reward above 0 is a valid program, one of 0 an invalid
+    one."""
     out = []
     for (f, role), episodes in script.items():
         for e, turns in enumerate(episodes):
@@ -25,7 +26,9 @@ def records_of(script: dict) -> list[dict]:
                 p, r = turn or (0, 0)
                 scores.append(p)
                 out.append({"problem": f"{f}/x", "family": f, "role": role, "episode": e, "turn": t,
-                            "practice": {"reward": p}, "reward": r, "valid": r > 0,
+                            "practice": {"reward": p}, "reward": r, "valid": r > 0, "program": turn and f"p{t}",
+                            "status": "ok" if r > 0 else "invalid" if turn else "cut off",
+                            "instances": [{"cpu_s": 1.0}] if r > 0 else [],
                             "counts": episode.counts(scores), "completion_tokens": 5,
                             "finish_reason": "stop" if turn else "length"})
     return out
@@ -42,6 +45,26 @@ def test_feedback_is_set_against_the_program_that_counts_among_as_many_independe
     # b: no first attempt beats the given program, which is valid
     assert by_k["selection"] == [pytest.approx([.3, .3, 0, 1, 1]), pytest.approx([.45, .3, .15, 1, 1])]
     assert by_k["all"] == [pytest.approx([.35, .35, 0, 1, 1]), pytest.approx([.5, .4, .1, 1, 1])]
+
+
+def test_the_readings_of_an_answer_follow_their_definitions():
+    def turn(t, program, status, reward, counts, cpu=()):
+        return {"problem": "f/x", "family": "f", "role": "training", "episode": 0, "turn": t, "program": program,
+                "status": status, "reward": reward, "counts": counts, "instances": [{"cpu_s": c} for c in cpu]}
+    records = [turn(0, "a\nb\n\nc", "ok", .3, 0, (.1, .1)),
+               turn(1, "a\n  b\nx\ny", "ok", .5, 1, (1.0, .5)),  # keeps a and b of the given program
+               turn(2, "a\nz", "crash", 0, 1),  # does not take over: turn 1 counts, turn 2 is the last program
+               turn(3, "a\nb\nx\ny\nw", "ok", .6, 3, (2.0, 2.0)),  # keeps all of turn 1, half of turn 2
+               turn(4, None, "no program", 0, 3),
+               turn(5, "q", "late", 0, 3, (2.1, 2.1))]  # against turn 3: turn 4 has no program
+    keys = ("before", "gain", "kept", "on_counting", "recovers", "time")
+    assert [tuple(x[k] for k in keys) for x in refine.revisions(records[::-1])] == [
+        (None, pytest.approx(.2), 2 / 3, None, None, .75 / 2),
+        ("ok", None, 1 / 4, None, None, None),
+        ("crash", pytest.approx(.1), 1 / 2, 1.0, 1.0, 1.0),
+        ("ok", None, None, None, None, None),
+        ("no program", None, 0.0, None, 0.0, None)]
+    assert refine.kept("a\nb", "b\na") == refine.kept("a\nb", "b") == 1 / 2  # in order, and nothing added counts
 
 
 def test_a_family_without_a_role_is_in_no_role_s_scope_but_in_the_report():
@@ -136,4 +159,10 @@ def test_the_report(censused, tmp_path, monkeypatch):
     assert bins["returned"]["value"] == pytest.approx(
         (reward[("bin-packing", 0, 2)] + reward[("bin-packing", 1, 3)] + 0.3) / 3, abs=1e-4)
     assert fg["scopes"]["all"]["turns"][0]["gain"]["value"] == 0.0
+    # the readings by turn and what follows a failed answer, over the answers they apply to
+    answers = refine.revisions(records)
+    assert [t["kept"]["n"] for t in fg["scopes"]["all"]["readings"]] == [
+        sum(x["kept"] is not None for x in answers if x["turn"] == t) for t in (1, 2, 3)]
+    assert [x["ok"]["n"] for x in fg["scopes"]["all"]["follows"]] == [
+        sum(x["before"] == f for x in answers) for f in refine.FAILURES]
     assert "from its family's trivial program, turn 0" in text and "System sentence: Be exact." in text

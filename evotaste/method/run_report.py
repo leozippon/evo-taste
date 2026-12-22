@@ -21,7 +21,11 @@
    probed under its own seed, and the run's base probe joins them, so that line is how far probes of one model differ
    by their seeds alone.
 5. The members that failed, with the step and the reason.
-6. Method. From the phase instrument (phases.py) on the probes' valid returned programs: the share with an
+6. Revisions. Per member and probe, over every answer, the mean of each reading of refine.revisions over the answers
+   it applies to (the gain of a running answer over the program that counted before it, the share of the last program
+   it keeps, whether it builds on the program that counts rather than on the last one, its share of the time limit),
+   and after each failed outcome (a crash, late, invalid or no program) the share of next answers that run.
+7. Method. From the phase instrument (phases.py) on the probes' valid returned programs: the share with an
    improvement phase and the share of those whose phase works, by role; and at every probe step, for each mechanical
    feature that varies there, how much of its variation lies between lineages (the intraclass correlation of the
    members on values centred by problem, with its p against member labels shuffled within problems,
@@ -43,7 +47,7 @@ import statistics
 from datetime import datetime
 from pathlib import Path
 
-from evotaste import config, episode, paths
+from evotaste import config, episode, paths, refine
 from evotaste.method import phases
 from evotaste.method.stats import between_lineages
 from evotaste.open_tasks import family, problems
@@ -226,8 +230,26 @@ def change(run_dir: Path, probes: dict) -> list[str]:
     return lines
 
 
+def revised(probes: dict) -> list[str]:
+    lines = ["6. Revisions: over every answer of the probe, the mean of each reading over the answers it applies to "
+             "(refine.revisions), and after each failed outcome the share of next answers that run; their numbers in "
+             "brackets",
+             f"{'member':10s} {'step':>4s}  " + " ".join(f"{h:>14s}" for h in (
+                 "gain", "kept", "on counting", "time", "after crash", "after late", "after invalid", "after none"))]
+    for (member, step), (records, _) in probes.items():
+        answers, cells = refine.revisions(records), []
+        for k in ("gain", "kept", "on_counting", "time"):
+            xs = [x[k] for x in answers if x[k] is not None]
+            cells.append(f"{_num(_mean(xs), '+.3f' if k == 'gain' else '.3f')} ({len(xs)})")
+        for f in refine.FAILURES:
+            xs = [x["recovers"] for x in answers if x["before"] == f]
+            cells.append(f"{_num(_mean(xs), '.2f')} ({len(xs)})")
+        lines.append(f"{_label(member, step)}  " + " ".join(f"{c:>14s}" for c in cells))
+    return lines
+
+
 def method(found: dict) -> list[str]:
-    lines = ["6. Method: of the probes' valid returned programs, the share with an improvement phase and the share of "
+    lines = ["7. Method: of the probes' valid returned programs, the share with an improvement phase and the share of "
              "those whose phase works",
              f"{'member':10s} {'step':>4s}  {'phase: training':>16s} {'selection':>13s}  {'works: training':>16s} "
              f"{'selection':>13s}"]
@@ -243,14 +265,15 @@ def method(found: dict) -> list[str]:
 
 
 def table(run_dir: Path, found: dict) -> str:
-    """Sections 1 to 5 and the first part of 6."""
+    """Sections 1 to 6 and the first part of 7."""
     turns = config.load(run_dir / "config.yaml").episode.turns
     probes = {(member, step): (read_jsonl_gz(path), summary) for member, step, path, summary in probe_files(run_dir)}
     failed = [(member, state["failure"]) for member in member_ids(run_dir)
               if (state := read_json(run_dir / "members" / member / "state.json"))["status"] == "failed"]
     lines = [*cost(run_dir), "", *signal(run_dir, probes), "", *holding(probes, turns), "", *change(run_dir, probes),
              "", "5. Members that failed:" + ("" if failed else " none"),
-             *(f"{member:10s} at step {f['step']}: {f['reason']}" for member, f in failed), "", *method(found)]
+             *(f"{member:10s} at step {f['step']}: {f['reason']}" for member, f in failed), "", *revised(probes), "",
+             *method(found)]
     return "\n".join(lines) + "\n"
 
 
