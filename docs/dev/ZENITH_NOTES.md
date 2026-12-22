@@ -126,7 +126,7 @@ This keeps one low-priority one-card job per member alive until the member is do
 | `STOPPED` | stopped by the platform, or by our `cancel` | submitted again, unless the ledger records our cancellation |
 | any other end, or a creation the platform could not make | unknown | left with a message for a person to look at, never retried |
 
-The end states in the table were all seen on our own jobs on 21 December (see Jobs observed so far below). `STOPPED` / `Stopped` (status / raw state) was seen only on other projects' jobs. The state a low-priority job reports when the platform stops it for capacity has not been observed. If it reports `FAILED`, it counts against `--max-failures`. If it reports a state outside the table, the member is left for a look. Once observed, it is added to `ENDS` in `members.py` and here.
+The end states in the table were all seen on our own jobs (see Jobs observed so far below). A low-priority job the platform stops reports `STOPPED` / `Stopped` (status / raw state) with no message, first seen on 22 December. If a stop ever reports another state, the member is left for a look, and the state is added to `ENDS` in `members.py` and here.
 
 With `--stand-in`, each member's job runs `scripts/zenith/standin.sh` instead of the worker. The stand-in prints three step commits and exits 0, and a member whose id ends in `-fails-once` exits 3 on its first job. It exercises jobs, the supervisor and resubmission on the platform without a model.
 
@@ -190,6 +190,7 @@ A job passed through these states, as status / raw state / message:
 | `RUNNING` | `Running` | "1 个实例皆在运行中。" (the 1 instance is running) |
 | `SUCCEEDED` | `Completed` | "all pods(1) are succeeded" |
 | `FAILED` | `Failed` | "worker-0 共 1 实例异常结束，详情请查看对应实例的失败信息和日志。" |
+| `STOPPED` | `Stopped` | none (stopped by the platform) |
 
 Queue waits of one-card low-priority jobs, from submission to the job's first state:
 
@@ -202,6 +203,9 @@ Queue waits of one-card low-priority jobs, from submission to the job's first st
 | stand-in `m01-fails-once`, first job | 21:12:21 | about 9 min |
 | stand-in `m01-fails-once`, second job | 21:25:02 | about 2 min |
 | machine comparison (22 December) | 02:49:13 | 2 min |
+| pilot's first job | 03:22:09 | 13 min |
+| gate's census job, first | 04:07:53 | 22 s |
+| gate's census job, second | 04:15:19 | 5 min |
 
 In the evening, the queue reasons gave the low-priority share of the zone as 2 or 3 cards, changing from minute to minute:
 
@@ -216,6 +220,9 @@ On 22 December a creation operation was first `CLAIMED`, then `RUNNING` with the
 - "已进入平台队列，等待派发，尚未提交到云端": in the platform's queue, waiting to be dispatched, not yet sent to the provider.
 - "云端任务清单在分页期间发生变化，等待重新采集后调度": the provider's job list changed while it was being read page by page, so scheduling waits for it to be read again.
 - "同队列优先保障标准任务和预留容量，低优任务等待调度": the queue serves standard jobs and reserved capacity first, and low-priority jobs wait.
+- "同队列标准训练正在等待 GPU，暂停低优训练调度": standard training jobs of the queue are waiting for GPUs, so low-priority scheduling is paused.
+
+That morning the share was 1 card, briefly 2. We held 2 cards at once, and the platform stopped the second of them, the gate's first census job, 5.5 minutes after it started: `STOPPED` / `Stopped` with no message, during its weights fetch. The queue reasons speak of waiting for reclaimable whole jobs, so a job held beyond the share can be stopped.
 
 The machine comparison of 22 December (`compare.sh`, commit `628f7c6`, every family with a role on that day and the six blind ones through the self-test's seal) ran 20 minutes and ended `SUCCEEDED`. The reference values and the reference programs' statuses, values and scores of 336 problems of 42 families were identical on the Xeon and the Compute side: 12 training, 6 selection, 18 without a role and 6 blind, 13,440 numbers. It built in 786 s and scored in 349 s on 32 processes. The job then removed both files.
 

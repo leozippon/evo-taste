@@ -36,10 +36,10 @@ import zenith
 
 POLL_S = 60
 READ_FAILURES = 10  # polls in a row whose platform calls fail before giving up
-# The end states a job of ours can report (job list `status`), with what they mean. Observed on this account on
-# 21 December 2026 (status / raw_state): SUCCEEDED / Completed and STOPPED / Stopped on other projects' jobs, FAILED /
-# Failed on our smoke job that exited 127. What the platform reports for a low-priority job it stops for capacity is
-# not documented and not yet observed; an end outside this table is left for a person to look at, never retried.
+# The end states a job of ours can report (job list `status`), with what they mean. Observed on this account
+# (status / raw_state): SUCCEEDED / Completed, FAILED / Failed on our jobs that exited non-zero, and STOPPED / Stopped,
+# with no message, on our low-priority job the platform stopped on 22 December 2026 while we held more cards than the
+# zone's share. An end outside this table is left for a person to look at, never retried.
 ENDS = {"SUCCEEDED": "done", "FAILED": "failed", "STOPPED": "stopped"}
 
 
