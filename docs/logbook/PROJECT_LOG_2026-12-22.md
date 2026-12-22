@@ -269,7 +269,13 @@ A job's settings now go on its command line (`5187ab3`), with a test that runs s
 
 The earlier entry's statement that a job found the cache full and had nothing to top up was an inference from a missing log, and it was wrong: that job never looked at the cache.
 
+## The weights cache in a real job
+
+The first job at `5187ab3`, a shard of the gate, copied the 26 cached files and fetched the other 53. It reached the engine 42 minutes after its start, against 65 to 68 minutes for the two jobs that fetched all 79 files that afternoon. The saving of about 23 minutes is in proportion to the third of the model the cache holds.
+
+In the evening the platform left three of our jobs running for more than an hour, at a reported share of one card, and said it was not reclaiming low-priority jobs for the time being. The pilot's supervisor was restarted with a cap of four, so that members p3 and p4 are submitted as well. With four members' state the free storage is estimated at 8 GiB, and it is measured at the next copy-back.
+
 ## Work under way
 
-- On Zenith: member p2 running at step 3, member p1 at step 8 and both of the gate's shards in the queue, p3 and p4 after them. The queue's share has been one card since the afternoon.
+- On Zenith: members p1 at step 9 and p2 at step 5 and one of the gate's shards running, the other shard and members p3 and p4 submitted.
 - On local cards: the twin's two members at 1e-4, and the gate's census on the 4B.
