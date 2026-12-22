@@ -24,6 +24,7 @@ A CUDA 13 build of torch sees the GPU only with the image's forward-compatibilit
 |---|---|---|
 | `code/<revision>/` | one directory per deployed commit: its tracked files and `REVISION` (its full hash) | `scripts/zenith/zenith.py deploy` |
 | `tools/uv/` | uv 0.13.7 | `scripts/zenith/setup_env.sh` |
+| `models-cache/<model>/` | some or all files of a model's manifest, within a job's cache budget | `scripts/zenith/weights.py top-up` |
 | `python/` | uv-managed CPython 3.12.16 | `setup_env.sh` |
 | `venv/` | the environment of `uv.lock` | `setup_env.sh` |
 | `jobs/<time>-<host>/` | a job's standard output and error and exit status, and `engine.log` | `scripts/zenith/job.sh`, `engine.sh` |
@@ -31,7 +32,7 @@ A CUDA 13 build of torch sees the GPU only with the image's forward-compatibilit
 
 On 21 December the project held 9.4 GiB (10,054,860,177 bytes): the environment 9.23 GiB, the interpreter 0.10 GiB, uv 0.04 GiB and the code 2 MB. A deployed revision takes about 3 MB. Most of the environment is the lock's CUDA stack: the NVIDIA libraries 3.5 GiB, torch 1.1 GiB, Triton 0.9 GiB, FlashInfer 0.6 GiB, vLLM 0.5 GiB and CUTLASS DSL 0.5 GiB. Its compiled bytecode is 0.53 GiB. Removing it would save that much, but every new container would then compile the code again at each import. The account's other projects used 76,454,729,216 bytes (71.2 GiB) at 14:05 UTC that day. That leaves 19.4 GiB of the 100 GiB quota if their use has not changed since. On 22 December, after the switch to one directory per revision, the project held 10,056,173,197 bytes. `df` on the mount shows the whole shared file system (4.5 PB), not the quota, so free space is known only from the other projects' `du`, which only the user may run.
 
-That budget holds no 27B weights (28.8 GiB, see Weights). A member of the 27B holds 2.8 GB of resumable state (adapter 0.93, optimizer 1.87), its kept bf16 adapters about 0.47 GB each, and its records tens of MB, until they are exported. While a step commits, its new checkpoint stands beside the old one, so a member briefly needs 2.8 GB more. About five members (13 GiB of states) plus run outputs and logs is the practical limit.
+On 22 December, after another project's abandoned partial download (9.15 GiB) was removed with the user's consent, the account used 74.0 GiB (79,469,097,270 bytes) and 26.0 GiB were free. That holds no whole 27B copy (28.8 GiB) beside the members' states, so the weights are cached only in part (see Weights). A member of the 27B holds 2.8 GB of resumable state (adapter 0.93, optimizer 1.87), its kept bf16 adapters about 0.47 GB each, and its records tens of MB, until they are exported. While a step commits, its new checkpoint stands beside the old one, so a member briefly needs 2.8 GB more. About five members (13 GiB of states) plus run outputs and logs is the practical limit.
 
 ## Environment
 
@@ -71,7 +72,7 @@ Our 27B is Hugging Face `Qwen/Qwen3.8-27B-FP8` at revision `017b9c7a`, as its lo
 
 ModelScope publishes `Qwen/Qwen3.8-27B-FP8` without credentials, with a SHA-256 per file. Its 76 weight, configuration and tokenizer files have the same hashes as ours. It differs in `chat_template.jinja`, `tokenizer_config.json`, `README.md`, `LICENSE` and `.gitattributes`, and adds `configuration.json`. Its chat template wraps assistant turns in `{% generation %}` markers, and its tokenizer configuration carries a `response_template` instead of an embedded chat template. By hand, the machine fetched it with eight parallel connections in about an hour (3,622 s, while the environment was downloading too), and ten of the 82 files had to be fetched again after connection resets. `hf-mirror.com` gives about 110 KB/s.
 
-The copy (28.8 GiB) does not fit on personal storage beside the environment (see the budget above), so for the pilot every job fetches it into `/dev/shm` before it starts work. `configs/weights/Qwen3.8-27B-FP8/` holds the manifest `SHA256SUMS` of a working copy: 79 of our 81 files with their SHA-256. `README.md` and `.gitattributes` are left out of the manifest and of the copy, because no loader reads them. The directory also holds our chat template and tokenizer configuration, the two differing files that affect behaviour. It also holds our `LICENSE` (Apache 2.0), which allows redistribution and asks that a copy of the licence go with it.
+Every job works on a copy of 28.8 GiB in `/dev/shm`, put there at its start from the model cache on personal storage as far as the cache goes, and fetched for the rest (see below). `configs/weights/Qwen3.8-27B-FP8/` holds the manifest `SHA256SUMS` of a working copy: 79 of our 81 files with their SHA-256. `README.md` and `.gitattributes` are left out of the manifest and of the copy, because no loader reads them. The directory also holds our chat template and tokenizer configuration, the two differing files that affect behaviour. It also holds our `LICENSE` (Apache 2.0), which allows redistribution and asks that a copy of the licence go with it.
 
 `scripts/zenith/weights.py ensure MODEL` makes `$EVOTASTE_MODELS/MODEL` match the manifest:
 
@@ -80,6 +81,14 @@ The copy (28.8 GiB) does not fit on personal storage beside the environment (see
 - With `none`, it changes nothing. This is for a published copy on the read-only disk, or a copy on personal storage.
 - A copy that already matches is only verified, which reads every file.
 - It exits non-zero unless the whole copy matches, and `engine.sh` then does not start the work.
+
+With `ZENITH_MODEL_CACHE_GIB` in a job's request, `<home>/models-cache/MODEL/` keeps some or all of the manifest's files. Without the variable, no job reads or writes the cache.
+
+- Before verifying, `ensure` copies the files the cache holds into the copy. A cached file that then fails its SHA-256 is fetched again like any differing file, and it is removed from the cache.
+- Once `ensure` has succeeded, `engine.sh` starts `weights.py top-up MODEL` beside the work, with its output in `cache.log` of the job's output directory. It adds files of the verified copy to the cache, largest first, while the cache stays within the budget. Each file is written aside and renamed, so a job stopped midway leaves no partial file in the cache.
+- One job at a time tops up, holding the lock directory `.lock` in the cache, and a job that finds the lock skips the top-up. A lock that has not been refreshed for an hour belongs to a stopped job and is taken over, and its holder removes what a stopped job left aside.
+
+The budget is 12 GiB for now. That holds 31 of the 79 files (11.8 GiB): `outside.safetensors` (6.0 GB), `mtp.safetensors` and 16 of the 64 layer files, so a job fetches the other 17 GiB. It leaves at least 12 GiB for the members' states. With a budget of 31 GiB the cache holds the whole model.
 
 To use another copy without a code change, a job's request sets `EVOTASTE_MODELS` and `ZENITH_MODEL_SOURCE=none` (`--env` of `zenith.py submit` and `members.py`).
 

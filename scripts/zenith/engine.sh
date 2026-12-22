@@ -13,6 +13,11 @@ pick='import json, sys; print(json.load(sys.stdin)["model"])'
 model="$(python -m evotaste.worker describe "$run" | python -c "$pick")" \
     || { echo "engine: cannot describe $run"; exit 1; }
 python scripts/zenith/weights.py ensure "$model" || exit 1
+# With a cache budget in the request, the verified copy tops up the model cache beside the work; a job that ends or
+# is stopped first leaves the cache as it was before the file being copied.
+if [ -n "${ZENITH_MODEL_CACHE_GIB+set}" ]; then
+    python scripts/zenith/weights.py top-up "$model" >> "$JOB_OUTPUT/cache.log" 2>&1 < /dev/null &
+fi
 echo "engine: $*"
 shown='^(member [^ ]+ committed step [0-9]+ of [0-9]+|summary: .*)$'
 "$@" 2>&1 | tee -a "$JOB_OUTPUT/engine.log" | grep --line-buffered -E "$shown"
