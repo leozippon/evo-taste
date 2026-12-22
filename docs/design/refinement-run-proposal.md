@@ -184,7 +184,9 @@ The pilot also reads what the members' turns add over fresh attempts at step 30.
 
 A twin of the pilot runs on the 4B on three local cards: the same stream of problems, the same fixed problems and probes, and four members at 5e-5 and 1e-4, the 4B's rates in the long run and twice that. It was added when the queue's share became known, and it answers the same four questions for the smaller model.
 
-Neither pilot's members are carried into the long run.
+On the 4B the twin answered the fourth question sooner than expected. At 1e-4 both members rose at first and were below their start by step 30, one by answers too long to finish and one by short programs without an improvement phase. At 5e-5 both were still rising at step 30. Thirty steps cannot tell a rate that keeps a member rising from one that only makes it fall later, so a horizon pilot follows four 4B members for 150 steps on the same stream, two at 5e-5 and two at 2.5e-5, with a probe every 25 steps. It is exploratory and selects nothing.
+
+No pilot's members are carried into the long run.
 
 ## Work and time
 
