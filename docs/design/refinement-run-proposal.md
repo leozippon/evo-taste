@@ -75,7 +75,7 @@ The recommendation is the 27B.
 | Training sixteen members for 150 steps | about 240 card-hours | about 1,600 card-hours |
 | Trained on open tasks before | Yes, the long run | No |
 
-Neither model gains from feedback untrained, so this is a judgment and not a measured advantage. The case for the 27B is that it has what refinement would be made of: programs worth improving, and revisions that go the right way more often than not. The 4B mostly writes the same program again. The price is seven times the cost per member.
+Neither model gains from feedback untrained, so this is a judgment and not a measured advantage. The case for the 27B is that it has what refinement would be made of: programs worth improving, and revisions that go the right way more often than not. The 4B mostly writes the same program again. The price is seven times the cost per member. With the share of cards Zenith's queue has given so far, that price may decide the matter: see the sizes under "Population, horizon and baselines".
 
 Two things about the 27B are not yet known and are what the training pilot is for. It has only been trained on single-answer problems, and an episode with reasoning is a row of about 10,000 tokens where its trainer has so far handled 4,096.
 
@@ -87,6 +87,7 @@ The run moves from four local cards to Zenith, on cards with 80 GB.
 
 - **Jobs.** Every member trains in a low-priority job of its own. Low-priority jobs cost no card-hours on this account and are the only class it may submit. They can be stopped at any moment, so a member resumes at its last finished step and reproduces what an uninterrupted run would have done. Ranking, harvest and reports are separate commands that read the members' state from disk.
 - **Cards.** Generation and training alternate within a step, so the server and the trainer take turns on one card per member where the local layout held two cards and left each idle half the time. The setup measures whether the restarts cost little enough.
+- **Queue.** The low-priority queue gives this account a share of cards that it reports while a job waits. So far the share has been one card, twice two for a short time, and a job held beyond the share was stopped by the platform within minutes. The supervisor therefore holds no more jobs than the share last reported. Sixteen members side by side, which the size below assumed, are out of reach at this share.
 - **Storage.** Everything is kept in the user's personal storage, which has a hard quota of 100 GiB shared with other projects. The shared dataset disk is read-only for this account and publishing to it is an administrator's act, and the platform's public area is not for personal data. Models that the shared disk already holds are read from there. The 27B is not among them, and its 29 GiB of weights do not fit the 19 GiB of quota that are free today. In the pilot every job therefore fetches the public weights into its memory-backed space and starts work only when every file matches the hashes kept in the repository. A 27B member needs 2.8 GB to resume, so the pilot's four members fit and sixteen members with their records do not: the long run needs about 45 GiB for the members and a place for the weights, which is settled at the check-in.
 - **Sandbox.** Zenith's containers forbid the kernel namespaces the local sandbox is built on. Programs there run in a second sandbox that confines them by an unprivileged user, a changed root directory and a filter on system calls, with the same limits and the same scoring. It is selected by configuration and tested to give the same scores as the local one.
 - **Scores across platforms.** A program's time limit is processor time, so scores measured on Zenith are compared with baselines measured on Zenith. The untrained model is run again there.
@@ -101,12 +102,14 @@ The run moves from four local cards to Zenith, on cards with 80 GB.
 
 A wide member is left out. Four seeds of it averaged the untrained model's score in the long run, and for a 27B one wide member costs as much as four members.
 
-| Size | Training | Probes, harvest and blind evaluation | Elapsed, members in parallel |
-|---|---|---|---|
-| 16 members, 150 steps (planned) | about 1,600 card-hours | about 500 card-hours | 5 to 7 days |
-| 8 members, 150 steps | about 800 card-hours | about 250 card-hours | 5 to 7 days |
+| Size | Training | Probes, harvest and blind evaluation | Elapsed on two cards | Elapsed on one card |
+|---|---|---|---|---|
+| 16 members of the 27B, 150 steps (planned) | about 1,600 card-hours | about 500 card-hours | about 6 weeks | about 3 months |
+| 8 members of the 27B, 150 steps | about 800 card-hours | about 250 card-hours | about 3 weeks | about 6 weeks |
 
-These are estimates from the censuses and from the 27B's earlier training on the local cards, at 40 card-minutes per member and step. The pilot measures the real cost on Zenith, and the size and the horizon are fixed after it. The elapsed time depends on how often low-priority jobs wait or are stopped.
+These are estimates from the censuses and from the 27B's earlier training on the local cards, at 40 card-minutes per member and step. The pilot measures the real cost on Zenith. The elapsed times are the card-hours divided by the share the queue has given so far, before waits, stops and the hour every job start spends fetching the weights.
+
+At that share the planned size does not fit a run of a week or two, so the model and the size are open again at the check-in. The alternative is the 4B on the three or four local cards, where sixteen members for 150 steps were estimated at 240 card-hours. The pilot's twin on the 4B measures that cost and whether the 4B learns in this environment at all.
 
 ## Selection and harvest
 
@@ -123,7 +126,7 @@ Members are evaluated the way they train: by full episodes on fixed problems the
 The six blind families are spent. The twelve unseen families of the long run become selection families, and the twelve training families stay. New blind families have to be written, and this time a family has to pass a usability gate before it can take a role.
 
 1. **Write** new families of kinds not yet present, each with its generator, its strict check, its four reference programs and its self-test. A kind is kept only if its scale separates a greedy program from a strong one and the strong one from its own long run, and if no short exact method, an integer program included, reaches the top within the time limit. An independent audit then attacks every family with programs of its own. The aim was twenty-four. Eighteen stand: thirty-five kinds were tried in four batches, seventeen failed these tests or an audit and were removed, and the last batch of six yielded none, so the writing stopped there. Eighteen are still three times the six blind families of the long run: a single family says little about a member, so more families sharpen both the selection and the blind test.
-2. **Gate.** The untrained model is run through episodes on every new family and on the twelve old unseen ones, four fixed problems and eight episodes each. A family passes if its reference programs land where they should on the platform and if all four of these hold:
+2. **Gate.** The untrained model is run through episodes on every new family and on the twelve old unseen ones, four fixed problems and eight episodes each. A family passes if the self-test finds no defect in its problems where the census runs and if all four of these hold:
    - at most 75% of its episodes end with nothing better than the given program,
    - at most 50% of its episodes end within 0.02 of the reference,
    - the episodes' scores spread within a problem, with a standard deviation of at least 0.05,
@@ -131,11 +134,15 @@ The six blind families are spent. The twelve unseen families of the long run bec
 
    An episode ends with nothing better than the given program when its score is 0.31 or less, and within 0.02 of the reference when it is 0.98 or more. The spread is one standard deviation per family, taken over its episodes' scores less the mean of their problem. The last measure counts every program of turns one to four that scores above zero, and a problem's most common score is its most frequent score rounded to 0.01.
 
+   A problem has a defect when a reference program is not valid and reproducible, when the given program does not score 0.3, or when the four reference programs are not in order. A standard or strong program that lands just outside the band it was calibrated to is reported and is no defect: seven of the 144 fixed problems of the new families do, by at most 0.026.
+
    The thresholds were set on the 27B's census of the twelve training and six old selection families, before any model ran on a new family. There bin packing, the one family known to be flat, fails the last two (a spread of 0.03, and 94% of its valid programs at one score). The other seventeen pass with room: their spreads are 0.07 and more, at most 56% of their valid programs share a score, at most 66% of their episodes end at the given program and at most 28% at the top. A family in which more than half the turns give no valid program also gets a reading of its invalid programs. If the reading finds a sentence in the statement that invites them, the statement is corrected and the family gated once more. A new family that fails takes no role, and an old one that fails is not a selection family.
 3. **Draw.** A seeded draw, recorded before it is made, assigns the new families that passed: two in three blind, the rest selection. Its seed is 20261222, fixed before the gate ran. The families that passed are sorted by name and put in one seeded random order, and the first two thirds of that order, rounded to the nearest whole family, are blind. The independent audit grades how far each new family's method is shared with a family the members train or are selected on, on a fixed scale from none to strong. Strong means that the other family's strong program, with only its objective replaced, would be a strong program here. A family graded strong is a selection family and stays out of the draw, so that the blind test is of kinds the run has not seen. The grades are fixed before the draw: none of the eighteen is strong, eight are moderate, eight weak and two none. Every family that passes the gate therefore enters the draw, and the blind result is also reported apart for the families graded none or weak.
 4. **Seal.** From the draw on, no model is run on a blind family and nothing about the environment changes, until the harvest ranking is committed.
 
-The gate runs the untrained model on families that will become blind. That is the price of not finding out at the opening that a blind family cannot tell members apart. It is safe because it happens before the draw, on all new families alike, with no member in existence and the environment already fixed.
+The gate runs the untrained model on families that will become blind. That is the price of not finding out at the opening that a blind family cannot tell members apart. It is safe because it happens before the draw, on all new families alike, with no trained member's program in view and the environment already fixed.
+
+The gate is read on the untrained 27B on Zenith and, with the same problems and thresholds, on the untrained 4B on a local card, since the model is open again. The draw uses the gate of the model the population is trained on.
 
 ## Hypotheses
 
@@ -175,7 +182,9 @@ Four members of the 27B, two at a learning rate of 1e-4 and two at 2e-4, train f
 
 The pilot also reads what the members' turns add over fresh attempts at step 30. That is not a condition, because thirty steps may be too few to move it.
 
-The pilot's members are not carried into the long run.
+A twin of the pilot runs on the 4B on three local cards: the same stream of problems, the same fixed problems and probes, and four members at 5e-5 and 1e-4, the 4B's rates in the long run and twice that. It was added when the queue's share became known, and it answers the same four questions for the smaller model.
+
+Neither pilot's members are carried into the long run.
 
 ## Work and time
 
@@ -193,7 +202,6 @@ The single-attempt path is removed when episodes replace it, and one path remain
 ## Left out on purpose
 
 - **Longer memory across steps.** A member could carry its best program for a family from one step to the next. That is the natural next extension if four turns prove too short a horizon.
-- **A 4B population beside the 27B.** It would separate the change of environment from the change of model, at three more days. It can follow if the 27B run gives a result worth separating.
 - **Culling.** No member is removed for doing badly. The idea needs the failures in the population.
 
 ## Decisions
@@ -207,6 +215,7 @@ Taken on 21 December, with the user's go-ahead for the phase and its move to Zen
 
 Checked in again after the pilot, before any long run:
 
-1. **Model.** The 27B, unless the larger model's census earns it a pilot of its own.
-2. **Size.** Sixteen members for 150 steps, or fewer if the measured cost says so.
-3. **The protocol** that replaces [protocol.md](protocol.md).
+1. **Model and place.** A population of the 4B on the local cards, a smaller population of the 27B on Zenith at the share its queue gives, or the first with a few 27B members beside it. The two pilots and the two gates are what the choice is made on. The larger model's census is only worth its cards if the queue's share grows.
+2. **Size.** Sixteen members for 150 steps where the measured cost allows it, or fewer.
+3. **The weights on Zenith.** Whether an administrator publishes the 27B on the shared disk or 30 GiB of personal storage are freed, so that a job no longer spends its first hour fetching them.
+4. **The protocol** that replaces [protocol.md](protocol.md).
