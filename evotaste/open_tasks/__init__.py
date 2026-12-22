@@ -59,7 +59,7 @@ MODULES = {  # every family of the three draws, by role
 UNASSIGNED = {"orienteering": "orienteering", "project-scheduling": "project",
               "common-supersequence": "supersequence", "layered-crossing": "crossing",
               "circle-packing": "circles", "fixed-charge-transport": "transport",
-              "boolean-factorisation": "factorisation", "feedback-vertex-set": "feedback",
+              "feedback-vertex-set": "feedback",
               "congested-routing": "routing", "latin-square-completion": "latin", "range-assignment": "ranges",
               "three-index-assignment": "triples", "communication-tree": "communication",
               "sequence-alignment": "alignment", "graph-drawing": "drawing",
