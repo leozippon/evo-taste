@@ -193,7 +193,7 @@ def report(settings: dict, fg: dict) -> str:
                  + "valid next")
     for name, role in fg["roles"].items():
         f = sc[name]
-        lines.append(f"{name:<24}{role:<11}" + "".join(f"{group(t[k] for t in f['turns']):<{g}}"
+        lines.append(f"{name:<24}{role or '-':<11}" + "".join(f"{group(t[k] for t in f['turns']):<{g}}"
                                                        for k in ("valid", "reward", "returned"))
                      + group(t["valid_next"] for t in f["after"]))
     return "\n".join(lines) + "\n"

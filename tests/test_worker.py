@@ -397,16 +397,35 @@ def test_the_run_report_reads_phases_once_and_tabulates_every_committed_probe(tr
             assert (r["phase"], r["effect"]) in ((True, "working"), (False, None))
     monkeypatch.setattr(run_report.phases, "measure", None)  # a second call measures nothing
     assert run_report.readings(trained_run, tmp_path) == readings
-    text = run_report.table(trained_run, readings)
-    lines = text.splitlines()
-    assert [line.split()[:2] for line in lines[1:6]] == [["base", "-"], ["a", "0"], ["a", "1"], ["b", "0"], ["b", "1"]]
-    assert lines[2].split()[10] == "0.0000" and lines[3].split()[10] == "–"  # step 1 is the last: no update saw it
-    statuses = lines[lines.index("Probe episodes by the status of the program they return:") + 2:][:10]
-    assert [line.split()[:3] for line in statuses[:2]] == [["base", "-", "training"], ["base", "-", "selection"]]
-    for line in statuses:  # every probe episode returns one program with one status: the counts add up to n
-        n, *counts, flagged = map(int, line.split()[3:])
-        assert n == 1 and sum(counts) == n and flagged == 0  # and no reference program shows introspection
-    assert "Members that failed: none" in lines
+    lines = run_report.table(trained_run, readings).splitlines()
+
+    def section(title: str) -> list[str]:  # a table's rows: from two lines below its title to the next blank line
+        rest = lines[next(i for i, line in enumerate(lines) if line.startswith(title)) + 2:]
+        return rest[:rest.index("")] if "" in rest else rest
+    # 1. cost: one stretch per member (its one step), every part timed, every answered turn a row
+    for row, member in zip(section("1. Cost"), ("a", "b")):
+        cells = row.split()
+        assert cells[:2] == [member, "0-0"] and "–" not in cells[2:10]  # (one commit, and no peak on CPU)
+        assert int(cells[11]) == 2 * 2 * TURNS >= int(cells[12])  # rows, trained
+        assert float(cells[9]) == pytest.approx(sum(map(float, cells[2:9])), abs=0.02)  # the sum of the parts
+    # 2. signal: every probe, the change since step 0 paired by problem
+    rows = {tuple(r.split()[:2]): r.split()[2:] for r in section("2. Signal")}
+    assert list(rows) == [("base", "-"), ("a", "0"), ("a", "1"), ("b", "0"), ("b", "1")]
+    probe = {s: read_jsonl_gz(trained_run / "members" / "a" / "probes" / f"step_{s:06d}.jsonl.gz") for s in (0, 1)}
+    before, after = (run_report.problem_means(probe[s], "training") for s in (0, 1))
+    assert float(rows[("a", "1")][2]) == pytest.approx(sum(after[p] - before[p] for p in before) / len(before),
+                                                       abs=1e-3)
+    assert rows[("a", "0")][2] == "–" and int(rows[("a", "1")][4]) == len(before)
+    # 3. reward holding up: one share per probe; by turn the outcomes of every answer add up to 1
+    assert [r.split()[:2] for r in section("3. Reward holding up")] == [list(k) for k in rows]
+    by_turn = section("By turn, the share of answers by outcome")
+    assert len(by_turn) == 5 * TURNS and all(sum(map(float, r.split()[3:])) == pytest.approx(1, abs=0.02)
+                                             for r in by_turn)
+    # 4. change: no update saw step 1, the last; at step 0 three probes of the base model (a's, b's and the run's)
+    assert any(line.startswith("a          0: 0.0000") for line in lines)
+    apart = section("How far the members' probes lie apart")
+    assert [r.split()[:2] for r in apart] == [["0", "3"], ["1", "1"]]
+    assert "5. Members that failed: none" in lines
 
 
 def test_the_self_test_checks_a_run_s_own_problems(trained_run, capsys, monkeypatch):

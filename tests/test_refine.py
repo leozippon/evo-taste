@@ -44,6 +44,16 @@ def test_feedback_is_set_against_the_program_that_counts_among_as_many_independe
     assert by_k["all"] == [pytest.approx([.35, .35, 0, 1, 1]), pytest.approx([.5, .4, .1, 1, 1])]
 
 
+def test_a_family_without_a_role_is_in_no_role_s_scope_but_in_the_report():
+    records = records_of({("a", "selection"): [[(.2, .3), (.5, .6)], [(.4, .5), (.4, .2)]],
+                          ("c", None): [[(.4, .5), (0, 0)], [(0, 0), (.5, .6)]]})  # a census of a family before the draw
+    settings = {"run": "g", "tag": "x2", "adapter": "base", "episodes": 2, "turns": 2, "max_tokens": 9, "system": "s"}
+    fg = refine.figures(settings, records, 10)
+    assert fg["roles"] == {"a": "selection", "c": None}
+    assert [fg["scopes"][k]["problems"] for k in ("all", "training", "selection", "c")] == [2, 0, 1, 1]
+    assert any(line.split()[:2] == ["c", "-"] for line in refine.report(settings, fg).splitlines())
+
+
 def test_feedback_is_also_set_against_first_attempts_like_with_like():
     records = records_of({("a", "training"): [[None, (.5, .6)], [(.4, .5), (.4, .2)], [(.6, .8), (0, 0)]]})
     scopes = refine.figures({"episodes": 3, "turns": 2}, records, 10)["scopes"]

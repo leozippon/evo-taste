@@ -205,29 +205,37 @@ def advance(run: Run, m: Member, overrides: dict) -> None:
 def server_phase(run: Run, m: Member, overrides: dict) -> tuple | None:
     """Start vLLM on the card, serve the committed weights, record the probe if one is due (at step 0 the member's, as
     the base model it still is), play the step's episodes unless the member is finished, and stop the server. The
-    episodes stay in memory for the trainer phase (None when there are none)."""
+    episodes stay in memory for the trainer phase, with the seconds each part took (None when there are none)."""
+    t0, played = time.perf_counter(), None
     with serving(run_server(run, overrides, m.id)) as sampler:
         run.sampler = sampler
         try:
             m.serve()
+            timing = {"server_start_s": time.perf_counter() - t0, "probe_s": 0.0}
             if m.probe_due():
-                t0 = time.perf_counter()
+                t1 = time.perf_counter()
                 m.finish_probe(m.play_probe())
-                log.info("%s probe at step %d: %.0f s", m.id, m.state.step, time.perf_counter() - t0)
-            return None if m.finished else m.play_step()
+                timing["probe_s"] = time.perf_counter() - t1
+                log.info("%s probe at step %d: %.0f s", m.id, m.state.step, timing["probe_s"])
+            if not m.finished:
+                batch, played, timing["play_s"] = m.play_step()
+            t2 = time.perf_counter()
         finally:
             run.sampler = None
+    timing["server_stop_s"] = time.perf_counter() - t2
+    return None if played is None else (batch, played, timing)
 
 
-def trainer_phase(run: Run, m: Member, batch: list[dict], played: list, play_s: float) -> None:
-    """Load the base model in this process, check and update on the step's episodes and commit (member.Member.update),
-    then unload. A fault of the step's own is recorded (member.Member.step_failed) and the step is played again."""
+def trainer_phase(run: Run, m: Member, batch: list[dict], played: list, timing: dict) -> None:
+    """Load the base model in this process, check and update on the step's episodes and commit (member.Member.update,
+    with the seconds of the server phase's parts and of the load), then unload. A fault of the step's own is recorded
+    (member.Member.step_failed) and the step is played again."""
     t0 = time.perf_counter()
     load_policy(run)
     m.load_weights()
     try:
-        m.update(batch, played, play_s)
-        log.info("%s step %d committed (episodes %.0f s, trainer %.0f s)", m.id, m.state.step, play_s,
+        m.update(batch, played, {**timing, "load_s": time.perf_counter() - t0})
+        log.info("%s step %d committed (episodes %.0f s, trainer %.0f s)", m.id, m.state.step, timing["play_s"],
                  time.perf_counter() - t0)
     except FAULTS as e:
         m.step_failed(e)

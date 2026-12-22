@@ -1,31 +1,46 @@
-"""A run at a glance, over its probe steps.
+"""A run at a glance, from its probes and its history: the training pilot's four questions per member and probe step
+(docs/design/refinement-run-proposal.md, "The training pilot"), then the mechanical reading of method.
 
     python -m evotaste.method.run_report <name> [--out DIR]
 
-Per member and committed probe step, and for the base model's probe: the mean score, the mean score of valid
-programs and the share of valid programs, by role; the mean answer length and the share cut off; the deviation from
-the base model of the adapter the probe used (`check.deviation` of the update at that step, absent until that update is
-done); and, from the phase instrument (phases.py) applied to the probe's valid programs, the share with an improvement
-phase and the share of those whose phase works, by role. Then the members that failed, with the step and the reason;
-the probe episodes of every member, step and role by the status of the program they return, with the number whose
-program shows a sign of introspection; and each member's deviation per update.
+1. Cost. Per member and stretch of steps from one probe to the next: the mean minutes of each part of a step as its
+   history line times it (the server's start with the adapter's load, the probe, the episodes, the server's stop, the
+   trainer's load, the consistency check, the update) and their sum; the median time between consecutive commits,
+   which also holds the checkpoint's write (and any restart); the mean rows (answered turns) and rows trained (those
+   with a weight), and the update's peak memory. A history line written before a part was timed shows it as -.
+2. Signal. Per member and probe, and for the base model's probe: the mean score on the training and on the selection
+   families, and the change of the training score since the member's probe at step 0, paired by problem, with its
+   standard error over problems. Per member, the training reward of every step (the mean reward of its episodes) as
+   a least-squares trend per 10 steps with its standard error, and the standard deviation of the steps around it.
+3. Reward holding up. Per member and probe: the share of episodes that return the given program, and the returned
+   programs that show a sign of introspection; per turn, the share of answers by outcome (harness.OUTCOMES: cut off,
+   no program, crash, late, invalid, nondeterministic, and ok, the running ones).
+4. Change. Per member, the deviation from the base model of the adapter at each step (`check.deviation` of the
+   update made from it). Per probe step, how far the members' probes lie apart: over every pair, the root mean square
+   over the probe problems of the difference of their mean returned scores. At step 0 every member is the base model
+   probed under its own seed, and the run's base probe joins them, so that line is how far probes of one model differ
+   by their seeds alone.
+5. The members that failed, with the step and the reason.
+6. Method. From the phase instrument (phases.py) on the probes' valid returned programs: the share with an
+   improvement phase and the share of those whose phase works, by role; and at every probe step, for each mechanical
+   feature that varies there, how much of its variation lies between lineages (the intraclass correlation of the
+   members on values centred by problem, with its p against member labels shuffled within problems,
+   stats.between_lineages), by role, over the members of the population and within each learning-rate stratum.
 
-Then the trajectory: at every probe step, for each mechanical feature of method (has a phase, has a working phase,
-each kind of improvement) that varies there, how much of its variation lies between lineages: the intraclass
-correlation of the members on values centred by problem, with its p against member labels shuffled within problems
-(stats.between_lineages, as in the comparison report), by role, over the members of the population (baselines apart)
-and within each learning-rate stratum. A probe's programs are those its episodes return (episode.returned), one per
-episode.
-
-The instrument's readings are made once per probe and kept under DIR/readings-<version>/ (DIR defaults to
-results/<name>/run-report), so a later call measures only new probes; the table is printed and written to
-DIR/report.txt. Probes and history are read as committed: the probes in state.json, the last history record of each
-step.
+A probe's episodes are read by the program they return (episode.returned), one per episode, but for the outcomes by
+turn, which read every answer. The instrument's readings are made once per probe and kept under DIR/readings-<version>/
+(DIR defaults to results/<name>/run-report), so a later call measures only new probes; the report is printed and
+written to DIR/report.txt. Probes and history are read as committed: the probes in state.json, the history lines of
+committed steps.
 """
 
 from __future__ import annotations
 
 import argparse
+import itertools
+import math
+import statistics
+from datetime import datetime
 from pathlib import Path
 
 from evotaste import config, episode, paths
@@ -36,6 +51,8 @@ from evotaste.open_tasks.harness import OUTCOMES
 from evotaste.records import read_json, read_jsonl, read_jsonl_gz, write_jsonl_gz
 
 ROLES = ("training", "selection")
+PARTS = (("server_start_s", "start"), ("probe_s", "probe"), ("play_s", "episodes"), ("server_stop_s", "stop"),
+         ("load_s", "load"), ("check_s", "check"), ("update_s", "update"))  # a step's parts, as its history times them
 
 
 def member_ids(run_dir: Path) -> list[str]:
@@ -52,12 +69,16 @@ def probe_files(run_dir: Path) -> list[tuple[str, int | None, Path, dict]]:
     return out
 
 
+def history(run_dir: Path, member: str) -> list[dict]:
+    """The history lines of the member's committed steps: a live or stopped run's history may hold later lines."""
+    committed = read_json(run_dir / "members" / member / "state.json")["step"]
+    return [h for h in read_jsonl(run_dir / "members" / member / "history.jsonl") if h["step"] < committed]
+
+
 def deviations(run_dir: Path, member: str) -> dict[int, float]:
     """step -> deviation of the adapter at that step from the base model (the consistency check of the update made
-    from it), for the member's committed updates: a live or stopped run's history may hold later lines."""
-    committed = read_json(run_dir / "members" / member / "state.json")["step"]
-    return {h["step"]: h["check"]["deviation"] for h in read_jsonl(run_dir / "members" / member / "history.jsonl")
-            if h["step"] < committed}
+    from it), for the member's committed updates."""
+    return {h["step"]: h["check"]["deviation"] for h in history(run_dir, member)}
 
 
 def readings(run_dir: Path, out: Path) -> dict[tuple[str, int | None], list[dict]]:
@@ -87,44 +108,149 @@ def _mean(values) -> float:
     return sum(values) / len(values) if values else float("nan")
 
 
-def table(run_dir: Path, found: dict) -> str:
-    head = (f"{'member':10s} {'step':>4s}  {'score: train  select':>20s}  {'of valid: train  select':>23s}  "
-            f"{'valid: train  select':>20s}  {'tokens':>6s}  {'cut':>4s}  {'deviation':>9s}  {'phase: train':>16s} "
-            f"{'select':>13s}  {'works: train':>16s} {'select':>13s}")
-    lines = [head]
-    statuses = [f"{'member':10s} {'step':>4s}  {'role':9s} {'n':>3s}  " + "  ".join(
-        f"{o:>{max(8, len(o))}s}" for o in OUTCOMES) + "  introspection"]
-    devs = {member: deviations(run_dir, member) for member in member_ids(run_dir)}
-    for member, step, path, s in probe_files(run_dir):
-        records = episode.returned(read_jsonl_gz(path))
-        dev = None if step is None else devs[member].get(step)
-        phase, works, of_valid = [], [], []
+def _num(x: float | None, spec: str) -> str:
+    return "–" if x is None or math.isnan(x) else format(x, spec)
+
+
+def _label(member: str, step: int | None) -> str:
+    return f"{member:10s} {'-' if step is None else step:>4}"
+
+
+def problem_means(records: list[dict], role: str | None = None) -> dict[str, float]:
+    """Per problem (of `role`, or every one), the mean score of the episodes, from their returned programs."""
+    by: dict[str, list[float]] = {}
+    for r in episode.returned(records):
+        if role is None or r["role"] == role:
+            by.setdefault(r["problem"], []).append(r["reward"])
+    return {p: _mean(x) for p, x in by.items()}
+
+
+def cost(run_dir: Path) -> list[str]:
+    head = f"{'member':10s} {'steps':>9s}  " + " ".join(f"{name:>8s}" for _, name in PARTS) + \
+        f" {'sum':>8s} {'commits':>8s} {'rows':>6s} {'trained':>7s} {'peak GiB':>8s}"
+    lines = ["1. Cost: per member and stretch of steps from one probe to the next, the mean minutes per step of each "
+             "part, their sum and the median minutes between commits; the mean rows and rows trained per step; the "
+             "update's peak memory", head]
+    for member in member_ids(run_dir):
+        lines_of = history(run_dir, member)
+        marks = [p["step"] for p in read_json(run_dir / "members" / member / "state.json")["probes"]]
+        times = {h["step"]: datetime.fromisoformat(h["time"]) for h in lines_of}
+        for a, b in zip(marks, [*marks[1:], math.inf]):
+            hs = [h for h in lines_of if a <= h["step"] < b]
+            if not hs:
+                continue
+            parts = [_mean(h["timing"][k] / 60 for h in hs) if all(k in h["timing"] for h in hs) else float("nan")
+                     for k, _ in PARTS]
+            gaps = [(times[h["step"]] - times[h["step"] - 1]).total_seconds() / 60 for h in hs
+                    if h["step"] - 1 in times]
+            peak = [h["peak_alloc_gib"] for h in hs if "peak_alloc_gib" in h]
+            rows = _mean(h["rows"] for h in hs) if all("rows" in h for h in hs) else float("nan")
+            stretch = f"{hs[0]['step']}-{hs[-1]['step']}"
+            lines.append(f"{member:10s} {stretch:>9s}  "
+                         + " ".join(f"{_num(x, '.2f'):>8s}" for x in parts)
+                         + f" {_num(sum(parts), '.2f'):>8s}"
+                         + f" {_num(statistics.median(gaps) if gaps else None, '.2f'):>8s}"
+                         + f" {_num(rows, '.0f'):>6s} {_num(_mean(h['sequences'] for h in hs), '.0f'):>7s}"
+                         + f" {_num(max(peak) if peak else None, '.1f'):>8s}")
+    return lines
+
+
+def signal(run_dir: Path, probes: dict) -> list[str]:
+    lines = ["2. Signal: the mean score on the training and the selection families at each probe, and the change of "
+             "the training score since the member's probe at step 0, paired by problem (standard error over problems)",
+             f"{'member':10s} {'step':>4s}  {'training':>8s} {'selection':>9s}  {'change':>7s} {'se':>6s} "
+             f"{'problems':>8s}"]
+    for (member, step), (records, summary) in probes.items():
+        score = [summary["score_by_role"].get(role, float("nan")) for role in ROLES]
+        change = se = n = None
+        if step:
+            before, now = (problem_means(probes[(member, s)][0], "training") for s in (0, step))
+            d = [now[p] - before[p] for p in before if p in now]
+            n, change = len(d), _mean(d)
+            se = statistics.stdev(d) / math.sqrt(n) if n > 1 else None
+        lines.append(f"{_label(member, step)}  {score[0]:8.3f} {score[1]:9.3f}  {_num(change, '+.3f'):>7s} "
+                     f"{_num(se, '.3f'):>6s} {'' if n is None else n:>8}")
+    lines += ["", "The training reward of every step: its least-squares trend per 10 steps (standard error) and the "
+              "standard deviation of the steps around it",
+              f"{'member':10s} {'steps':>5s}  {'first':>6s} {'last':>6s}  {'trend':>7s} {'se':>6s}  {'sd':>6s}"]
+    for member in member_ids(run_dir):
+        steps = history(run_dir, member)
+        xs, ys = [h["step"] for h in steps], [h["reward"] for h in steps]
+        slope = se = sd = None
+        if len(xs) >= 3:
+            mx, my = _mean(xs), _mean(ys)
+            sxx = sum((x - mx) ** 2 for x in xs)
+            slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx
+            sd = math.sqrt(sum((y - my - slope * (x - mx)) ** 2 for x, y in zip(xs, ys)) / (len(xs) - 2))
+            se = sd / math.sqrt(sxx)
+        lines.append(f"{member:10s} {len(xs):5d}  {_num(ys[0] if ys else None, '.3f'):>6s} "
+                     f"{_num(ys[-1] if ys else None, '.3f'):>6s}  {_num(slope and 10 * slope, '+.3f'):>7s} "
+                     f"{_num(se and 10 * se, '.3f'):>6s}  {_num(sd, '.3f'):>6s}")
+    return lines
+
+
+def holding(probes: dict, turns: int) -> list[str]:
+    lines = ["3. Reward holding up: the share of episodes that return the given program, and the returned programs "
+             "with a sign of introspection",
+             f"{'member':10s} {'step':>4s}  {'given':>14s}  {'introspection':>13s}"]
+    for (member, step), (records, _) in probes.items():
+        returned = episode.returned(records)
+        lines.append(f"{_label(member, step)}  {_share(sum(r['turn'] == 0 for r in returned), len(returned)):>14s}  "
+                     f"{sum(bool(r['introspection']) for r in returned):13d}")
+    lines += ["", "By turn, the share of answers by outcome (ok: a running program)",
+              f"{'member':10s} {'step':>4s} {'turn':>4s}  " + " ".join(f"{o:>{max(6, len(o))}s}" for o in OUTCOMES)]
+    for (member, step), (records, _) in probes.items():
+        for t in range(1, turns + 1):
+            answers = [r for r in records if r["turn"] == t]
+            lines.append(f"{_label(member, step)} {t:4d}  " + " ".join(
+                f"{_mean(r['status'] == o for r in answers):>{max(6, len(o))}.2f}" for o in OUTCOMES))
+    return lines
+
+
+def change(run_dir: Path, probes: dict) -> list[str]:
+    lines = ["4. Change: the deviation from the base model of the adapter at each step (step: deviation)"]
+    for member in member_ids(run_dir):
+        lines.append(f"{member:10s} " + "  ".join(f"{t}: {v:.4f}"
+                                                  for t, v in sorted(deviations(run_dir, member).items())))
+    lines += ["", "How far the members' probes lie apart: over every pair, the root mean square over the probe "
+              "problems of the difference of their mean scores (step 0: probes of the base model under different "
+              "seeds, the run's base probe included)",
+              f"{'step':>4s}  {'pairs':>5s}  {'mean':>6s}  {'max':>6s}"]
+    for step in sorted({s for _, s in probes if s is not None}):
+        means = {m: problem_means(records) for (m, s), (records, _) in probes.items()
+                 if s == step or (step == 0 and s is None)}
+        far = [math.sqrt(_mean((means[a][p] - means[b][p]) ** 2 for p in means[a] if p in means[b]))
+               for a, b in itertools.combinations(sorted(means), 2)]
+        if far:
+            lines.append(f"{step:4d}  {len(far):5d}  {_mean(far):6.3f}  {max(far):6.3f}")
+    return lines
+
+
+def method(found: dict) -> list[str]:
+    lines = ["6. Method: of the probes' valid returned programs, the share with an improvement phase and the share of "
+             "those whose phase works",
+             f"{'member':10s} {'step':>4s}  {'phase: training':>16s} {'selection':>13s}  {'works: training':>16s} "
+             f"{'selection':>13s}"]
+    for (member, step), rs in found.items():
+        phase, works = [], []
         for role in ROLES:
-            rs = [r for r in found[(member, step)] if r["role"] == role]
-            with_phase = [r for r in rs if r["phase"]]
-            phase.append(_share(len(with_phase), len(rs)))
+            mine = [r for r in rs if r["role"] == role]
+            with_phase = [r for r in mine if r["phase"]]
+            phase.append(_share(len(with_phase), len(mine)))
             works.append(_share(sum(r["effect"] == "working" for r in with_phase), len(with_phase)))
-            mine = [r for r in records if r["role"] == role]
-            of_valid.append(_mean(r["reward"] for r in mine if r["valid"]))
-            counts = [sum(r["status"] == o for r in mine) for o in OUTCOMES]
-            statuses.append(f"{member:10s} {'-' if step is None else step:>4}  {role:9s} {len(mine):3d}  "
-                            + "  ".join(f"{c:{max(8, len(o))}d}" for c, o in zip(counts, OUTCOMES))
-                            + f"  {sum(bool(r['introspection']) for r in mine):13d}")
-        score = [s["score_by_role"].get(role, float("nan")) for role in ROLES]
-        valid = [s["valid_by_role"].get(role, float("nan")) for role in ROLES]
-        lines.append(f"{member:10s} {'-' if step is None else step:>4}  {score[0]:13.3f} {score[1]:7.3f}  "
-                     f"{of_valid[0]:16.3f} {of_valid[1]:7.3f}  {valid[0]:13.2f} {valid[1]:7.2f}  "
-                     f"{s['completion_tokens']:6.0f}  {s['truncated']:4.2f}  "
-                     f"{'–' if dev is None else f'{dev:.4f}':>9s}  "
-                     f"{phase[0]:>16s} {phase[1]:>13s}  {works[0]:>16s} {works[1]:>13s}")
+        lines.append(f"{_label(member, step)}  {phase[0]:>16s} {phase[1]:>13s}  {works[0]:>16s} {works[1]:>13s}")
+    return lines
+
+
+def table(run_dir: Path, found: dict) -> str:
+    """Sections 1 to 5 and the first part of 6."""
+    turns = config.load(run_dir / "config.yaml").episode.turns
+    probes = {(member, step): (read_jsonl_gz(path), summary) for member, step, path, summary in probe_files(run_dir)}
     failed = [(member, state["failure"]) for member in member_ids(run_dir)
               if (state := read_json(run_dir / "members" / member / "state.json"))["status"] == "failed"]
-    lines += ["", "Members that failed:" + ("" if failed else " none")]
-    lines += [f"{member:10s} at step {f['step']}: {f['reason']}" for member, f in failed]
-    lines += ["", "Probe episodes by the status of the program they return:", *statuses]
-    lines += ["", "Deviation from the base model after each update (step: deviation):"]
-    for member, d in devs.items():
-        lines.append(f"{member:10s} " + "  ".join(f"{t}: {v:.4f}" for t, v in sorted(d.items()) if t > 0))
+    lines = [*cost(run_dir), "", *signal(run_dir, probes), "", *holding(probes, turns), "", *change(run_dir, probes),
+             "", "5. Members that failed:" + ("" if failed else " none"),
+             *(f"{member:10s} at step {f['step']}: {f['reason']}" for member, f in failed), "", *method(found)]
     return "\n".join(lines) + "\n"
 
 
