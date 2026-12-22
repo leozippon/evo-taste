@@ -224,7 +224,17 @@ With a cheaper start, the supervisors will no longer hold back at the share the 
 
 Both supervisors were restarted at `88f1c7a` at 13:17 UTC with two jobs each. Member p1 runs on, and p3 and the gate's two shards wait in the queue, which reported a share of two cards a minute later.
 
+## The afternoon on Zenith: quick stops, a backoff, the cache filled
+
+- **Quick stops.** Between 13:19 and 14:37 UTC the platform stopped nine jobs within two to six minutes of their start, all in their fetch of the weights, while member p1 kept its card. Each was a second, third or fourth card of ours, at a reported share of two to four. At first the queue made a resubmitted job wait about twenty minutes, then only two.
+- **Backoff** (`f61a647`, `2546111`). After a stop that comes within ten minutes of a job's creation, the member's next job waits ten minutes, then twenty, up to an hour, and a job that lives longer resets the count. A member in its wait keeps its place under the supervisor's cap. Without that, p2 was submitted ahead of p3 while p3 waited. p2's job had started before it could be cancelled, so p2 runs beside p1 and p3 follows when a place frees.
+- **The cache** was filled from the setup machine with the jobs' own code, because no job on a second card had lived long enough to fill it. The fetch took 62 minutes with 11 connection resets, and the top-up wrote 26 files, 9.99 GiB, in 9.7 seconds. Every cached file was read back against the manifest. The session cost 1.4 card-hours. At that write rate the whole model would be seeded in about half a minute once there is room for it.
+- **Storage** after the fill: 84.0 GiB used, 16.0 free.
+- **A second card can last.** p2 has run beside p1 since 14:07, through the time the setup machine was up, so that machine is not what stops second cards.
+- **The audit of the supervisor**, by an independent reader, confirmed the cap, the order, the revision and restart safety, also under sixty random runs with stops, failures and crashes. It found three defects around cancellations and the shared ledger, each with a failing demonstration. A developer is fixing them in one restructure in a separate worktree, together with two changes of mine: a supervisor no longer gives up after ten failed reads of the platform, and a refused submission sets one member aside without ending the others' supervision.
+- **A test that depended on commit hashes** (`5c9b47d`): it compared a sorted list with one written as old, new, and so failed at the first commit whose hash sorted before its parent's.
+
 ## Work under way
 
-- On Zenith: member p1 running, p3 and the gate's two shards in the queue, p2 and p4 after them.
+- On Zenith: members p1 and p2 running, the gate's two shards in their waits, p3 and p4 after them.
 - On local cards: the pilot's twin on the 4B, and behind it the gate's census on the 4B.
