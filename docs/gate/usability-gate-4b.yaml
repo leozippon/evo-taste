@@ -1,0 +1,258 @@
+run: usability-gate-4b
+tag: x8
+model: Qwen3-4B-Instruct-2507
+scoring: 4
+problems_sha256: 667360160dc993957b56b8bf06abaf8f3ca261b1be33417363beff7ecfdbc151
+episodes: 8
+problems: 4
+episode:
+  turns: 4
+  max_tokens: 6144
+  context: 32768
+  system: Reason step by step, then give your final answer in exactly the form the problem asks for.
+thresholds:
+  at_given: 0.75
+  top: 0.5
+  spread: 0.05
+  flat: 0.75
+families:
+  blackbox:
+    at_given: 0.0938
+    turn_0: 0.0312
+    top: 0.0
+    spread: 0.1
+    flat: 0.3043
+    invalid: 0.1016
+    pass: true
+  circle-packing:
+    at_given: 0.9688
+    turn_0: 0.8438
+    top: 0.0
+    spread: 0.0281
+    flat: 0.5543
+    invalid: 0.2812
+    pass: false
+  closest-string:
+    at_given: 0.0
+    turn_0: 0.0
+    top: 0.0
+    spread: 0.0476
+    flat: 0.5726
+    invalid: 0.0859
+    pass: false
+  colouring:
+    at_given: 0.0625
+    turn_0: 0.0625
+    top: 0.0
+    spread: 0.0854
+    flat: 0.6807
+    invalid: 0.0703
+    pass: true
+  common-supersequence:
+    at_given: 0.0938
+    turn_0: 0.0625
+    top: 0.0
+    spread: 0.1553
+    flat: 0.4
+    invalid: 0.1016
+    pass: true
+  communication-tree:
+    at_given: 0.0938
+    turn_0: 0.0938
+    top: 0.0
+    spread: 0.0786
+    flat: 0.6333
+    invalid: 0.2969
+    pass: true
+  congested-routing:
+    at_given: 0.9375
+    turn_0: 0.875
+    top: 0.0
+    spread: 0.0184
+    flat: 0.5109
+    invalid: 0.2812
+    pass: false
+  cvrp:
+    at_given: 0.2188
+    turn_0: 0.2188
+    top: 0.0
+    spread: 0.1339
+    flat: 0.3176
+    invalid: 0.3359
+    pass: true
+  facility-location:
+    at_given: 0.25
+    turn_0: 0.25
+    top: 0.0
+    spread: 0.1189
+    flat: 0.4505
+    invalid: 0.1328
+    pass: true
+  feedback-vertex-set:
+    at_given: 0.75
+    turn_0: 0.5938
+    top: 0.0
+    spread: 0.0639
+    flat: 0.678
+    invalid: 0.5391
+    pass: true
+  fixed-charge-transport:
+    at_given: 0.0938
+    turn_0: 0.0625
+    top: 0.0
+    spread: 0.0903
+    flat: 0.6754
+    invalid: 0.1094
+    pass: true
+  graph-drawing:
+    at_given: 0.3438
+    turn_0: 0.125
+    top: 0.0
+    spread: 0.0401
+    flat: 0.5
+    invalid: 0.2188
+    pass: false
+  job-shop:
+    at_given: 0.9688
+    turn_0: 0.9688
+    top: 0.0
+    spread: 0.0097
+    flat: 0.7105
+    invalid: 0.7031
+    pass: false
+  knapsack:
+    at_given: 0.0
+    turn_0: 0.0
+    top: 0.0
+    spread: 0.0949
+    flat: 0.6667
+    invalid: 0.0391
+    pass: true
+  latin-square-completion:
+    at_given: 0.0938
+    turn_0: 0.0312
+    top: 0.0
+    spread: 0.1515
+    flat: 0.4423
+    invalid: 0.1875
+    pass: true
+  layered-crossing:
+    at_given: 0.4062
+    turn_0: 0.3125
+    top: 0.0
+    spread: 0.058
+    flat: 0.567
+    invalid: 0.2422
+    pass: true
+  linear-ordering:
+    at_given: 0.0938
+    turn_0: 0.0312
+    top: 0.0
+    spread: 0.121
+    flat: 0.6087
+    invalid: 0.1016
+    pass: true
+  low-autocorrelation:
+    at_given: 0.0938
+    turn_0: 0.0938
+    top: 0.0
+    spread: 0.1511
+    flat: 0.2778
+    invalid: 0.1562
+    pass: true
+  max-cut:
+    at_given: 0.4688
+    turn_0: 0.4062
+    top: 0.0
+    spread: 0.2045
+    flat: 0.2903
+    invalid: 0.0312
+    pass: true
+  maximum-parsimony:
+    at_given: 0.8125
+    turn_0: 0.75
+    top: 0.0
+    spread: 0.0528
+    flat: 0.6
+    invalid: 0.8828
+    pass: false
+  orienteering:
+    at_given: 0.5312
+    turn_0: 0.2188
+    top: 0.0
+    spread: 0.0381
+    flat: 0.6071
+    invalid: 0.125
+    pass: false
+  pairwise-coverage:
+    at_given: 0.0312
+    turn_0: 0.0
+    top: 0.0
+    spread: 0.0656
+    flat: 0.3565
+    invalid: 0.1016
+    pass: true
+  project-scheduling:
+    at_given: 0.9062
+    turn_0: 0.875
+    top: 0.0
+    spread: 0.0735
+    flat: 0.875
+    invalid: 0.9375
+    pass: false
+  range-assignment:
+    at_given: 0.5
+    turn_0: 0.5
+    top: 0.0
+    spread: 0.2061
+    flat: 0.5238
+    invalid: 0.3438
+    pass: true
+  sequence-alignment:
+    at_given: 1.0
+    turn_0: 1.0
+    top: 0.0
+    spread: 0.0
+    flat: 0.9643
+    invalid: 0.5625
+    pass: false
+  strip-packing:
+    at_given: 0.8125
+    turn_0: 0.8125
+    top: 0.0
+    spread: 0.0996
+    flat: 0.3784
+    invalid: 0.7109
+    pass: false
+  target-set-selection:
+    at_given: 0.5
+    turn_0: 0.5
+    top: 0.0
+    spread: 0.2144
+    flat: 0.6344
+    invalid: 0.2734
+    pass: true
+  three-index-assignment:
+    at_given: 0.2812
+    turn_0: 0.1875
+    top: 0.0
+    spread: 0.1634
+    flat: 0.3981
+    invalid: 0.1953
+    pass: true
+  tsp:
+    at_given: 0.5938
+    turn_0: 0.5625
+    top: 0.0
+    spread: 0.1658
+    flat: 0.3947
+    invalid: 0.7031
+    pass: true
+  weighted-tardiness:
+    at_given: 0.0625
+    turn_0: 0.0625
+    top: 0.0
+    spread: 0.0485
+    flat: 0.5574
+    invalid: 0.0469
+    pass: false
