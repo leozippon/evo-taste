@@ -275,7 +275,29 @@ The first job at `5187ab3`, a shard of the gate, copied the 26 cached files and 
 
 In the evening the platform left three of our jobs running for more than an hour, at a reported share of one card, and said it was not reclaiming low-priority jobs for the time being. The pilot's supervisor was restarted with a cap of four, so that members p3 and p4 are submitted as well. With four members' state the free storage is estimated at 8 GiB, and it is measured at the next copy-back.
 
+## At 1e-4 both members of the twin rose and then fell
+
+Member p4 of the 4B, at 1e-4, finished its 30 steps. Member p3, at the same rate, is at step 22.
+
+| | p3 | p4 |
+|---|---|---|
+| Training families, probe at step 0, 15, 30 | 0.497, 0.472, not yet | 0.477, 0.529, 0.465 |
+| Selection families | 0.488, 0.457, not yet | 0.482, 0.487, 0.422 |
+| Reward of a training step, trend per 10 steps (standard error) | -0.044 (0.013) over 22 steps | -0.013 (0.006) over 30, after a peak of 0.56 at steps 12 to 14 |
+| Tokens of an answer, first and latest steps | 1,700, then 3,700 | 1,500, then 720 |
+| Programs with an improvement phase, training families | 26%, then 13% at step 15 | 24%, 19%, 7% |
+| The same, selection families | 24%, then 19% | 24%, 10%, 0% |
+| Lines of the last program kept in a revision | 52%, then 42% | 51%, 49%, 37% |
+
+- **Two members, two opposite manners, both worse.** p3 writes ever longer answers until they are cut off. p4 writes ever shorter ones: its programs lose their improvement phase, and it rewrites more of a program at every turn. Each amplified a manner of its own, and neither manner pays. This is the picture of the earlier rounds, a member pushed along its own direction, now from the reward alone.
+- **The rise came first.** p4 was the best of the four at step 15, 0.05 above its start, and 0.01 below it at step 30. A pilot of 15 steps would have chosen its rate.
+- **What this leaves open for the long run.** At 5e-5 both members were still rising at step 30. If the course depends on how far a member has moved, they would peak near step 30 and fall after it, and 150 steps at that rate would mostly show decline. A lower rate takes more steps for the same movement and averages more episodes on the way, so it should follow the reward more and chance less. Thirty steps cannot tell these apart.
+
+## A horizon pilot on the idle local cards
+
+`configs/run/refine-horizon-4b.yaml` trains the 4B for 150 steps, the length planned for the long run, with probes every 25 steps, on the twin's training stream and fixed problems. Two members are at 5e-5 and two at 2.5e-5. It is exploratory: nothing is selected or harvested and no member is carried into the long run. It runs on local cards 0, 1 and 3 as they come free, the first member from now, the second when the gate's census ends and the third when p3 ends, and it stops when the long run needs the cards. At 13 minutes a step a member at 5e-5 reaches step 60 in about 14 hours, which is the first reading of what follows the rise.
+
 ## Work under way
 
-- On Zenith: members p1 at step 9 and p2 at step 5 and one of the gate's shards running, the other shard and members p3 and p4 submitted.
-- On local cards: the twin's two members at 1e-4, and the gate's census on the 4B.
+- On Zenith: all four members and one of the gate's shards running, the other shard in the queue. Members p1 and p2 are at steps 11 and 7.
+- On local cards: the twin's member p3, the gate's census on the 4B, and the horizon pilot.
