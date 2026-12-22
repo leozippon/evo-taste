@@ -57,7 +57,38 @@ A local trial ran the gate's three commands on two old families with the 4B: 64 
 
 The gate was started on Zenith at revision `892d2fa`: one job prepares the run and self-tests its thirty families' problems on the platform, and two shards play the 960 episodes as low-priority jobs that are resubmitted if stopped. It is the one place where a model runs on the December families. The draw waits for the pilot's check-in, so that the environment is fixed when the families are sealed. If the pilot changes the environment, the gate is run again before the draw.
 
+## The run report and the readings of how a member refines
+
+The run report (`1422172`, `python -m evotaste.method.run_report <run>`) answers the pilot's four questions from a run's own files: what a step costs by part, whether the probe scores and the per-step reward move, whether members keep earning reward or fall back to returning the given program, and how fast members move away from the base model and from each other. A history line now times every part of a step. The pilot's members start at this revision so that their histories carry those times.
+
+Five mechanical readings say what an answer makes of the episode so far (`ca13998`, `refine.revisions`). Gain is the hidden score of a running answer less that of the program that counted before it. Kept is the share of the last program's lines the answer keeps. On counting says, when the program that counts is not the last one, which of the two the answer keeps more of. Recovers says whether the answer after a failed one runs, with crash, late, invalid and no program apart. Time is a running answer's share of the CPU time limit. The run report gives them per member and probe, and gives the lineages' share of their variation at every probe, within a problem's turn and against shuffled member labels (`b17ba6d`). That is the reading hypothesis H1 needs. The engine notes were cut to what is true now (`f0977cd`).
+
+## The pilot's first job failed on a tooling defect
+
+The pilot's first job built the 144 fixed problems in 5 minutes and the 30 stream steps in 13, then failed at the base probe's server start. The engine starts a server only when exactly one GPU is pinned, and a platform job pins none. Only the smoke script had pinned its card, so no job before this one had started a server through the job path. The request of every one-card job now pins its card (`8b06808`). The request is built on our side, so the fix holds for every deployed revision. The job was resubmitted at `a5362f4` and resumes with the problems already built.
+
+The weights fetch of that job took 68 minutes, with 13 connection resets that were retried.
+
+## A run's self-test skipped families without a role
+
+With `--run` and no families named, the self-test kept only the problems of training and selection families. On the gate it would have passed without running the eighteen December families. The platform developer saw this and passed the run's families by name. The self-test now checks every problem a run holds whatever its family's role (`76771af`), and the census job no longer works the families out itself. The gate's job at `892d2fa` names them, so it is not affected.
+
+## Zenith's low-priority share
+
+The queue's reasons give our low-priority share as one card, and briefly two. We held two cards at once twice, for 5 and for 48 minutes. The first stop of one of our jobs by the platform came while we were over a share of one: the gate's first job was stopped after 5.5 minutes, during the weights fetch, with nothing of the run written. Queue waits so far were 2 minutes, 13 minutes, 22 seconds and 5 minutes. One job waited longer with the reason that standard training was waiting for GPUs, which pauses low-priority scheduling.
+
+The gate's chain now resubmits a job the platform stops, at most five times in a row, and starts its shards only after the pilot's first job has succeeded, so the pilot keeps priority.
+
+This changes the next run's arithmetic. The proposal's sixteen members for 150 steps are about 2,100 card-hours. On four cards that is three weeks, on two cards six, and on one card three months, before the hour of weights each job start costs. The pilot measures the share over a day or more, and the figure goes to the check-in with the choice it forces: a smaller population, the 4B model, another priority class, or local cards.
+
+## The pilot's twin on the 4B, on local cards
+
+Because Zenith's queue gives one card at a time, the pilot now has a twin on the 4B on this machine's cards 0, 1 and 3 (`configs/run/refine-pilot-4b.yaml`). It has the same training stream, fixed problems, probes, length and member seeds as the 27B pilot, so both models answer the pilot's four questions on the same problems. Its rates are 5e-5 and 1e-4: the long run trained the 4B for 300 steps at 2.5e-5 and 5e-5, and the refinement run has half the steps. Three members start at once and the fourth takes the first card that is freed. A 4B step took 16 to 22 minutes in the end-to-end check, so the twin should finish in about a day.
+
+It serves three ends. It gives the check-in the 4B's side of the choice of model, which the queue has made a live question. It runs the run report and the refinement readings on four members and thirty steps before the 27B's data arrive. And it does not wait on the platform.
+
 ## Work under way
 
-- The pilot's first job and the gate on Zenith.
-- The run report for the pilot's four questions, then the readings of how a member refines.
+- The pilot's first job, resubmitted, and behind it the gate's census job and its two shards.
+- After the first job: the consistency check of the 27B on long rows, then the four members at `1422172`.
+- The pilot's twin on the 4B on local cards.
