@@ -24,6 +24,7 @@ class Platform:
         self.foreign = {"id": "f" * 25, "name": "another-project", "status": "RUNNING", "ended_at": None}
         self.peak = 0
         self.touched = []  # mutating calls
+        self.reason, self.queue_polls = None, 1  # a waiting submission's queue reason, and polls it waits
 
     def api(self, method, path, body=None, key=None):
         if method == "POST":
@@ -37,16 +38,19 @@ class Platform:
                 self.ops[job] = {"state": "RUNNING", "name": body["name"], "polls": 0}
             return {"operation_id": self.receipts[key]}
         if path.startswith("/pt/api/operations/"):
-            return {"operation": {"state": self.ops[path.rsplit("/", 1)[1]]["state"]}}
+            state = self.ops[path.rsplit("/", 1)[1]]["state"]
+            return {"operation": {"state": state, "queue_reason": self.reason if state == "RUNNING" else None}}
         if path.startswith("/pt/api/ai/jobs?"):
             return {"jobs": [*self.jobs.values(), self.foreign]}
         raise AssertionError(f"unexpected call {method} {path}")
 
     def tick(self, _seconds):
         for job, op in self.ops.items():
-            if op["state"] == "RUNNING":  # created after one poll in the queue
-                op["state"] = "SUCCEEDED"
-                self.jobs[job] = {"id": job, "name": op["name"], "status": "RUNNING", "ended_at": None}
+            if op["state"] == "RUNNING":
+                op["polls"] += 1
+                if op["polls"] >= self.queue_polls:  # created after queue_polls polls in the queue
+                    op["state"] = "SUCCEEDED"
+                    self.jobs[job] = {"id": job, "name": op["name"], "status": "RUNNING", "ended_at": None}
             elif (j := self.jobs[job])["ended_at"] is None:
                 j.update(status=self.ends[op["name"].rsplit("-", 1)[1]].pop(0), raw_state="x", ended_at=1)
         self.peak = max(self.peak, sum(j["ended_at"] is None for j in self.jobs.values())
@@ -133,3 +137,14 @@ def test_a_shard_without_the_evaluation_or_with_its_own_shard_and_mixed_units_ar
     with pytest.raises(SystemExit) as end:
         members.main(argv)
     assert end.value.code == 2
+
+
+@pytest.mark.parametrize("reason, polls, peak", ((None, 1, 1),
+                                                 ("低优任务在本资源区的当前份额为 2 卡，等待空闲资源", 2, 2)))
+def test_jobs_never_outnumber_the_share_the_queue_last_reported_one_card_until_it_reports(platform, capsys, reason,
+                                                                                            polls, peak):
+    p = platform({"m00": ["SUCCEEDED"], "m01": ["SUCCEEDED"], "m02": ["SUCCEEDED"]})
+    p.reason, p.queue_polls = reason, polls
+    assert members.supervise("r", ["m00", "m01", "m02"], NEW, 3, 1, {}) == 0
+    assert p.peak == peak  # --max-jobs 3 allows three; the share decides
+    assert (f"m00: queue: {reason}" in capsys.readouterr().out) == (reason is not None)

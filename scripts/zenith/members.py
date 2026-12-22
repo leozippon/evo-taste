@@ -21,7 +21,9 @@ last job ended:
 
 Every job of a member runs the revision of its first job, whatever was deployed since and whatever --revision says
 now; --revision is the deployed revision of members without a job yet. A new job is submitted only while fewer than N
-jobs of ours (of any run) hold or wait for a card. Everything it knows
+jobs of ours (of any run) hold or wait for a card, and fewer than the low-priority share the queue last reported in the
+reason of one of its waiting jobs (1 until it reports one), since a job held beyond the share can be stopped by the
+platform. Every waiting job's queue reason is logged when it changes. Everything it knows
 comes from the platform and the ledger of zenith.py, so it can be stopped and started again at any time. It exits when
 no member has anything left to wait for: 0 when all are done, else 1 with each other member's reason.
 """
@@ -29,12 +31,14 @@ no member has anything left to wait for: 0 when all are done, else 1 with each o
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
 
 import zenith
 
 POLL_S = 60
+SHARE = re.compile(r"份额为 (\d+) 卡")  # the low-priority share in a queue reason, as in "当前份额为 2 卡"
 READ_FAILURES = 10  # polls in a row whose platform calls fail before giving up
 # The end states a job of ours can report (job list `status`), with what they mean. Observed on this account
 # (status / raw_state): SUCCEEDED / Completed, FAILED / Failed on our jobs that exited non-zero, and STOPPED / Stopped,
@@ -98,7 +102,7 @@ def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple
 def supervise(run: str, members: list[str], revision: str, max_jobs: int, max_failures: int, envs: dict[str, str],
               job_command=command) -> int:
     names = {job_name(run, m): m for m in members}
-    final, failed_reads = {}, 0
+    final, failed_reads, share, reasons = {}, 0, 1, {}
     while True:
         try:
             zenith.settle()
@@ -108,6 +112,16 @@ def supervise(run: str, members: list[str], revision: str, max_jobs: int, max_fa
             for s in zenith.submissions().values():
                 if s["name"] in subs:
                     subs[s["name"]].append(s)
+            for name, member in names.items():  # the queue's reasons for those still waiting to be created
+                last = subs[name][-1] if subs[name] else {}
+                if "job" in last and "created" not in last:
+                    reason = zenith.operation(last["job"]).get("queue_reason")
+                    if reason and reason != reasons.get(member):
+                        reasons[member] = reason
+                        say(f"{member}: queue: {reason}")
+                        if (m := SHARE.search(reason)) and int(m[1]) != share:
+                            share = int(m[1])
+                            say(f"the queue reports a share of {share} cards")
             for name, member in names.items():
                 if member in final:
                     continue
@@ -115,7 +129,7 @@ def supervise(run: str, members: list[str], revision: str, max_jobs: int, max_fa
                 if need in ("done", "left"):
                     final[member] = (need, why)
                     say(f"{member}: {need}: {why}")
-                elif need == "submit" and len(held) < max_jobs:
+                elif need == "submit" and len(held) < min(max_jobs, share):
                     own = subs[name][0]["revision"] if subs[name] else revision  # a member keeps its revision
                     job = zenith.submit_job(name, 1, own, job_command(run, member), envs)
                     held.append(name)

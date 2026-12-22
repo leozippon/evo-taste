@@ -130,6 +130,8 @@ The end states in the table were all seen on our own jobs (see Jobs observed so 
 
 With `--stand-in`, each member's job runs `scripts/zenith/standin.sh` instead of the worker. The stand-in prints three step commits and exits 0, and a member whose id ends in `-fails-once` exits 3 on its first job. It exercises jobs, the supervisor and resubmission on the platform without a model.
 
+It submits a job only while fewer than `--max-jobs` jobs of ours, of any run, hold or wait for a card, and fewer than the low-priority share the queue last reported in the reason of one of its waiting jobs. Until the queue reports a share it assumes 1 card, since a job held beyond the share can be stopped by the platform. It logs every waiting job's queue reason when it changes.
+
 Everything the supervisor knows comes from the platform and the ledger, so it can be stopped and started again at any time. It exits when no member has anything left to wait for. The exit status is 0 when all are done, else 1 with each other member's reason. A run's name must not be reused, because the ledger would count the old run's jobs as its own.
 
 ### What can be seen without a machine
