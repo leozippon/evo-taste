@@ -6,7 +6,7 @@
 
 With --run, the problems are the run's: its fixed set and its first K stream steps (default 0). This is the check
 that the reference programs land where they should on every problem in use. Without it, for every registered training
-and selection family (or those named, also families without a role yet, open_tasks.UNASSIGNED): a problem of each of
+and selection family (or those named, also families without a role yet, open_tasks.unassigned()): a problem of each of
 its fixed settings and of N settings drawn from its ranges where it has ranges (default 4), built from the development
 seed S (a word; default `selftest`), never a run's; a family's author sees there how its bands hold on fresh instances
 (a setting's score moves by a few hundredths with its instances, so a setting near a band's edge can leave it by its

@@ -10,9 +10,11 @@ from pathlib import Path
 import pytest
 
 from evotaste.method import phases
-from evotaste.open_tasks import families, family
+from evotaste.open_tasks import family
 from evotaste.open_tasks.core import host_call, program_text, trivial_value
 
+# The families whose reference programs the instrument is checked on, the long run's training and selection families,
+# with a cheap fixed setting of each
 SETTING = {"makespan": "n19-m5", "max-cut": "gnp-n100-d6", "set-cover": "n100-s500-d5-c100",
            "bin-packing": "n90-100to700", "knapsack": "n250-d10-t50", "blackbox": "ellipsoid-d5-b2000",
            "p-median": "uniform-n100-p5", "steiner-tree": "random-n150-m300-t30",
@@ -407,7 +409,7 @@ CENSUS = {  # reader pair and side: (problem, the instrument's reading)
 @pytest.fixture(scope="module")
 def references_and_census():
     jobs, names = [], []
-    for name in families():
+    for name in SETTING:
         problem = _problem(name)
         for kind in ("trivial", "standard", "strong"):
             jobs.append((family(name), problem, program_text(family(name), kind), None))
@@ -429,7 +431,7 @@ MISREAD = {"facility-location": "greedy opening: every further facility lowers t
            "max-sat": "Johnson's algorithm sets the variables of a complete all-false assignment in turn"}
 
 
-@pytest.mark.parametrize("name", families())
+@pytest.mark.parametrize("name", sorted(SETTING))
 def test_reference_programs(references_and_census, name):
     """The trivial programs have no phase, nor have the standard programs that are a construction alone, and the
     strong program's phase is never read as absent, inert or harmful."""

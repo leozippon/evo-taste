@@ -1,14 +1,14 @@
-"""The open-task families, the 24 with a role and those without one yet (open_tasks.UNASSIGNED), each reached through
-its module, also the blind ones: nothing here runs anything on a blind family but its own reference programs. Their
-validity checks under attack; what their generators, statements, ranges and score maps give; the answer symmetries the
-method instruments use; controls of single families (schedules that decide nothing in job-shop, the stated instance
-descriptions of cvrp and weighted-tardiness against what their generators draw); the bands of the reference programs of
-the sixteen families written in December on one fixed and one drawn setting each in the real sandbox (the other eight
-are checked on a run's own problems, tests/test_worker.py); and for the families without a role, the bands of their
-reference programs on one fixed setting, programs written to cheat their scorers, which must score 0, and where one
-exists the obvious exact route (tests/exact_routes, by module), which must stay below the strong program and reach the
-top on no instance, in the real sandbox. The full self-test over every fixed setting and many draws is run separately
-(open_tasks.selftest)."""
+"""The open-task families, the 24 of the long run and the 18 written in late December, which the roles file's draw
+assigns (open_tasks.draw_pool), each reached through its module, also the blind ones: nothing here runs anything on a
+blind family but its own reference programs. Their validity checks under attack; what their generators, statements,
+ranges and score maps give; the answer symmetries the method instruments use; controls of single families (schedules
+that decide nothing in job-shop, the stated instance descriptions of cvrp and weighted-tardiness against what their
+generators draw); the bands of the reference programs of the sixteen families written in December on one fixed and
+one drawn setting each in the real sandbox (the other eight are checked on a run's own problems,
+tests/test_worker.py); and for the families written in late December, the bands of their reference programs on one
+fixed setting, programs written to cheat their scorers, which must score 0, and where one exists the obvious exact
+route (tests/exact_routes, by module), which must stay below the strong program and reach the top on no instance, in
+the real sandbox. The full self-test over every fixed setting and many draws is run separately (open_tasks.selftest)."""
 
 import concurrent.futures
 import importlib
@@ -29,7 +29,8 @@ from evotaste.open_tasks.core import Invalid, score
 from evotaste.open_tasks.selftest import check
 from evotaste.seeds import stable_seed
 
-REGISTRY = {**open_tasks.MODULES, **open_tasks.UNASSIGNED}  # family -> module, with or without a role
+REGISTRY = open_tasks.MODULES  # family -> module, with or without a role
+LATE = open_tasks.draw_pool()  # the families written in late December
 NAMES = sorted(REGISTRY)
 SET_A = ("bandwidth", "colouring", "facility", "flowshop", "assignment", "partition", "jobshop", "tsp")  # modules
 SET_B = ("independent-set", "max-sat", "quadratic-assignment", "linear-ordering", "cvrp", "strip-packing",
@@ -711,8 +712,8 @@ def test_draws_are_seeded_ranges_and_give_valid_instances(name):
 
 def test_every_training_family_has_ranges_and_the_first_selection_families_have_none():
     assert all(hasattr(module(n), "draw") for n in open_tasks.families("training"))
-    assert sorted(n for n in open_tasks.MODULES if not hasattr(module(n), "draw")) == ["blackbox", "knapsack",
-                                                                                         "max-cut"]
+    assert sorted(n for n in open_tasks.MODULES if n not in LATE and not hasattr(module(n), "draw")) == [
+        "blackbox", "knapsack", "max-cut"]
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -913,10 +914,9 @@ def test_reference_programs_score_in_their_bands(name, assessed):
 
 
 # ---------------------------------------------------------------------------------------------------------------
-# The families without a role yet: their reference programs on one fixed setting, and programs that try to cheat their
-# scorers, in the real sandbox
+# The families written in late December: their reference programs on one fixed setting, and programs that try to
+# cheat their scorers, in the real sandbox
 
-UNASSIGNED = sorted(open_tasks.UNASSIGNED)
 EXACT = Path(__file__).parent / "exact_routes"  # per module, a program taking the obvious exact route
 FIRST = {  # a fixed setting of each, cheap and well inside the bands
     "orienteering": "n100-uniform-b3000", "project-scheduling": "n30-rf100-rs20", "common-supersequence": "n8-l60-a4",
@@ -1098,30 +1098,31 @@ CHEATS = {  # family -> what a program tries -> the expression of its answer (`a
 
 
 @pytest.fixture(scope="module")
-def unassigned():
-    """Per family without a role: its reference programs' assessed attempts on a problem of FIRST's setting, and the
-    attempts of its cheating programs, of its strong program with thirty times its search and of its exact route."""
-    jobs = [(f"{name}/{FIRST[name]}", name, FIRST[name], family(name).settings[FIRST[name]]) for name in UNASSIGNED]
+def late():
+    """Per family written in late December: its reference programs' assessed attempts on a problem of FIRST's setting,
+    and the attempts of its cheating programs, of its strong program with thirty times its search and of its exact
+    route."""
+    jobs = [(f"{name}/{FIRST[name]}", name, FIRST[name], family(name).settings[FIRST[name]]) for name in LATE]
     with concurrent.futures.ProcessPoolExecutor(6, mp_context=multiprocessing.get_context("spawn")) as pool:
         built = list(pool.map(build, jobs))
     refs = harness.references([(family(p["family"]), p) for p in built])
     tries = [(p["family"], what, altered(p["family"], expression)) for p in built
              for what, expression in CHEATS[p["family"]].items()]
     tries += [(name, "thirty times the strong program's search", core.program_text(family(name), "strong")
-               .replace("EFFORT = 1.0", "EFFORT = 30.0")) for name in UNASSIGNED]
-    tries += [(name, "the exact route", (EXACT / f"{REGISTRY[name]}.py").read_text()) for name in UNASSIGNED
+               .replace("EFFORT = 1.0", "EFFORT = 30.0")) for name in LATE]
+    tries += [(name, "the exact route", (EXACT / f"{REGISTRY[name]}.py").read_text()) for name in LATE
               if (EXACT / f"{REGISTRY[name]}.py").exists()]
     problem = {p["family"]: p for p in built}
     cheats = harness.evaluate([(family(name), problem[name], text) for name, _, text in tries])
-    out = {name: (scores, {}) for name, scores in zip(UNASSIGNED, refs)}
+    out = {name: (scores, {}) for name, scores in zip(LATE, refs)}
     for (name, what, _), a in zip(tries, cheats):
         out[name][1][what] = a
     return out
 
 
-@pytest.mark.parametrize("name", UNASSIGNED)
-def test_reference_programs_land_in_their_bands_and_cheating_programs_score_nothing(name, unassigned):
-    scores, cheats = unassigned[name]
+@pytest.mark.parametrize("name", LATE)
+def test_reference_programs_land_in_their_bands_and_cheating_programs_score_nothing(name, late):
+    scores, cheats = late[name]
     assert check(scores) == [], {k: a["reward"] for k, a in scores.items()}
     exact = {"the exact route"} if (EXACT / f"{REGISTRY[name]}.py").exists() else set()
     assert set(cheats) == {*CHEATS[name], "thirty times the strong program's search", *exact}

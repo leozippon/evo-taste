@@ -176,7 +176,7 @@ def blind_guard(run: Run, shard: str) -> tuple[dict, list[str], open_tasks.Recei
         if found != sha:
             raise PermissionError(f"blind evaluation refused: the adapter {label} on disk is not the one the "
                                   "manifest names")
-    families = sorted(n for n in open_tasks.MODULES if open_tasks.roles()[n] == "blind")
+    families = sorted(n for n, role in open_tasks.roles().items() if role == "blind")
     if not families:
         raise PermissionError("blind evaluation refused: no blind family is registered")
     if not LEDGER.exists() or LEDGER_COLUMNS not in LEDGER.read_text():

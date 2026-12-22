@@ -5,34 +5,34 @@ programs on every setting are checked by the self-test (python -m evotaste.open_
 
 import collections
 import random
+import subprocess
 
 import pytest
 
 from evotaste import open_tasks
-from evotaste.open_tasks import core, harness, problems, selftest
+from evotaste.open_tasks import core, draw, harness, problems, selftest
 from evotaste.open_tasks.harness import extract_program
 from tests.engine_fakes import answer
 
 TRAINING = ["bandwidth", "bin-packing", "flow-shop", "generalised-assignment", "graph-partition", "independent-set",
             "makespan", "max-sat", "p-median", "quadratic-assignment", "set-cover", "steiner-tree"]
-SELECTION = ["blackbox", "facility-location", "job-shop", "knapsack", "linear-ordering", "max-cut"]
+SELECTION = ["blackbox", "closest-string", "colouring", "cvrp", "facility-location", "job-shop", "knapsack",
+             "linear-ordering", "max-cut", "strip-packing", "tsp", "weighted-tardiness"]  # the long run's unseen ones
 OPEN = sorted(TRAINING + SELECTION)
-BLIND = ["closest-string", "colouring", "cvrp", "strip-packing", "tsp", "weighted-tardiness"]
+DECEMBER = open_tasks.draw_pool()
+BLIND = open_tasks.drawn(20261222, DECEMBER)["blind"]  # once the draw is recorded with every family passing
 
 
 # ---------------------------------------------------------------------------------------------------------------
 # Roles and the blind line
 
 
-def test_every_role_is_a_seeded_draw_of_a_committed_file():
+def test_before_the_draw_the_roles_are_training_and_selection_and_the_december_families_have_none():
     roles = open_tasks.roles()
-    by_role = {r: sorted(n for n, x in roles.items() if x == r) for r in ("training", "selection", "blind")}
-    assert by_role["blind"] == BLIND and len(roles) == 24
-    assert (len(by_role["training"]), len(by_role["selection"])) == (12, 6)
-    assert by_role["training"] == TRAINING and by_role["selection"] == SELECTION
-    assert sorted(open_tasks.MODULES) == sorted(roles)  # every family of the draws is registered
-    assert open_tasks.families("training") == TRAINING and open_tasks.families("selection") == SELECTION
-    assert open_tasks.families() == OPEN  # the registered ones; never a blind one
+    assert sorted(n for n, r in roles.items() if r == "training") == TRAINING == open_tasks.families("training")
+    assert sorted(n for n, r in roles.items() if r == "selection") == SELECTION == open_tasks.families("selection")
+    assert open_tasks.families() == OPEN and len(DECEMBER) == 18 and open_tasks.unassigned() == DECEMBER
+    assert sorted(open_tasks.MODULES) == sorted(OPEN + DECEMBER)  # every registered family is named in the file
     with pytest.raises(open_tasks.Blind):
         open_tasks.families("blind")
     with pytest.raises(ValueError):
@@ -40,8 +40,7 @@ def test_every_role_is_a_seeded_draw_of_a_committed_file():
 
 
 def test_families_without_a_role_are_reached_by_name_and_listed_nowhere():
-    held = sorted(open_tasks.UNASSIGNED)
-    assert held and not set(held) & set(open_tasks.MODULES) and not set(held) & set(open_tasks.roles())
+    held = open_tasks.unassigned()
     for role in ("training", "selection", None):
         assert not set(held) & set(open_tasks.families(role))
     assert not set(held) & {j[1] for j in problems.fixed_jobs(0)}  # no run's fixed set, probe or evaluation
@@ -53,28 +52,69 @@ def test_families_without_a_role_are_reached_by_name_and_listed_nowhere():
         open_tasks.family("no-such-family")
 
 
-@pytest.mark.parametrize("file, old, new", [
-    ("SPLIT_FILE", "held_back: [colouring, cvrp,", "held_back: [bin-packing, cvrp,"),  # a blind family opened
-    ("ROLES_FILE", "training: [bin-packing,", "training: [blackbox,"),  # a selection family trained on
-    ("ROLES_2_FILE", "blind: [closest-string, weighted-tardiness]", "blind: [closest-string, max-sat]"),
-    ("ROLES_2_FILE", "seed: 20261205", "seed: 20261206"),
+def test_the_draw_assigns_the_december_families_that_passed_and_a_failed_old_family_leaves_selection(drawn_roles):
+    block = drawn_roles(failed=["orienteering", "tsp"])
+    candidates = [n for n in DECEMBER if n != "orienteering"]
+    assert block == {"gate": "test", "failed": ["orienteering", "tsp"], "candidates": candidates,
+                     **open_tasks.drawn(20261222, candidates)}
+    assert (len(block["blind"]), len(block["selection"])) == (11, 6)  # round(2 * 17 / 3) blind
+    roles = open_tasks.roles()
+    assert {n: roles[n] for n in block["blind"]} == dict.fromkeys(block["blind"], "blind")
+    assert open_tasks.families("selection") == sorted(set(SELECTION + block["selection"]) - {"tsp"})
+    assert open_tasks.unassigned() == ["orienteering", "tsp"]  # reached by name, listed nowhere
+    with pytest.raises(SystemExit, match="recorded already"):
+        draw.record("again", dict.fromkeys(DECEMBER + SELECTION, True))
+
+
+def test_the_draw_needs_a_verdict_on_every_gated_family_and_a_committed_gate_result(tmp_path, monkeypatch):
+    with pytest.raises(SystemExit, match="no verdict on \\['tsp'\\]"):
+        draw.record("partial", {n: True for n in DECEMBER + SELECTION if n != "tsp"})
+    monkeypatch.chdir(tmp_path)  # a repository whose gate result is not committed
+    subprocess.run(["git", "init", "-q"], check=True)
+    (tmp_path / "docs" / "gate").mkdir(parents=True)
+    (tmp_path / "docs" / "gate" / "g.yaml").write_text("families: {}\n")
+    with pytest.raises(SystemExit, match="commit it first"):
+        draw.main(["g"])
+
+
+@pytest.mark.parametrize("old, new", [
+    ("training: [bandwidth, bin-packing,", "training: [bandwidth, blackbox, bin-packing,"),  # a family with two roles
+    ("training: [bandwidth, bin-packing,", "training: [bandwidth, no-such-family, bin-packing,"),  # not registered
+    ("training: [bandwidth, bin-packing,", "training: [bin-packing,"),  # a registered family left out
+    ("  seed: 20261222\n", "  seed: 20261222\n  blind: [tsp]\n"),  # a draw recorded in part
 ])
-def test_a_draw_file_that_does_not_record_its_draw_is_refused(tmp_path, monkeypatch, file, old, new):
-    text = getattr(open_tasks, file).read_text()
+def test_a_roles_file_that_does_not_hold_together_is_refused(tmp_path, monkeypatch, old, new):
+    text = open_tasks.ROLES_FILE.read_text()
     assert old in text
     (tmp_path / "tampered.yaml").write_text(text.replace(old, new))
-    monkeypatch.setattr(open_tasks, file, tmp_path / "tampered.yaml")
+    monkeypatch.setattr(open_tasks, "ROLES_FILE", tmp_path / "tampered.yaml")
     open_tasks.roles.cache_clear()
     try:
-        with pytest.raises(RuntimeError, match="not the seeded draw"):
+        with pytest.raises(RuntimeError):
             open_tasks.roles()
     finally:
         monkeypatch.undo()
         open_tasks.roles.cache_clear()
 
 
+@pytest.mark.parametrize("change", ["seed", "blind", "candidates", "failed"])
+def test_a_recorded_draw_that_is_not_the_seeded_draw_is_refused(drawn_roles, change):
+    block = drawn_roles(failed=["orienteering"])
+    text = open_tasks.ROLES_FILE.read_text()
+    old = {"seed": "seed: 20261222", "blind": f"blind: [{block['blind'][0]},",
+           "candidates": "candidates: [circle-packing, ", "failed": "failed: [orienteering]"}[change]
+    new = {"seed": "seed: 20261223", "blind": f"blind: [{block['selection'][0]},",
+           "candidates": "candidates: [", "failed": "failed: []"}[change]
+    assert old in text
+    open_tasks.ROLES_FILE.write_text(text.replace(old, new))
+    open_tasks.roles.cache_clear()
+    with pytest.raises(RuntimeError, match="not the seeded draw"):
+        open_tasks.roles()
+
+
 @pytest.mark.parametrize("name", BLIND)
-def test_every_entry_point_refuses_a_blind_family(name, monkeypatch):
+def test_every_entry_point_refuses_a_blind_family(name, drawn_roles):
+    drawn_roles()
     with pytest.raises(open_tasks.Blind):
         open_tasks.family(name)
     with pytest.raises(open_tasks.Blind):
@@ -99,10 +139,13 @@ def test_every_entry_point_refuses_a_blind_family(name, monkeypatch):
         selftest.main(["--blind", "--run", "x"])
 
 
-def test_two_seals_open_the_blind_families_and_only_a_receipt_lets_a_candidate_run(monkeypatch, tmp_path):
+def test_two_seals_open_the_blind_families_and_only_a_receipt_lets_a_candidate_run(monkeypatch, tmp_path,
+                                                                                  drawn_roles):
     """A blind evaluation's receipt opens everything; the self-test's seal opens a blind family's code and problems
     but no candidate program; both hold for one process and for the builders they are handed to."""
     monkeypatch.setattr(open_tasks, "_UNSEALED", None)  # restored when the test ends
+    drawn_roles()
+    name = BLIND[0]
     from evotaste.method import phases
 
     row = "| 2026-12-05T00:00:00+00:00 | run | rev | 00ff | base, a@4 | 8 | 0/1 | tsp |"
@@ -120,22 +163,22 @@ def test_two_seals_open_the_blind_families_and_only_a_receipt_lets_a_candidate_r
         with pytest.raises(open_tasks.Blind):
             open_tasks.unseal(forged)
         with pytest.raises(open_tasks.Blind):
-            open_tasks.family("tsp")
-    problem = {"id": "tsp/x", "family": "tsp", "instances": [], "anchors": [], "time_limit_s": 2, "memory_mb": 1024}
-    candidate = "def tour(points, seed):\n    return list(range(len(points)))\n"
+            open_tasks.family(name)
+    problem = {"id": f"{name}/x", "family": name, "instances": [], "anchors": [], "time_limit_s": 2, "memory_mb": 1024}
+    candidate = "def f(*args):\n    return []\n"
 
     def candidates_refused():
-        tsp = open_tasks.family("tsp")
-        for run in (lambda: harness.evaluate([(tsp, problem, candidate)]),
+        fam = open_tasks.family(name)
+        for run in (lambda: harness.evaluate([(fam, problem, candidate)]),
                     lambda: harness.score_attempts([(problem, f"```python\n{candidate}```", "stop")]),
-                    lambda: phases.measure([(tsp, problem, candidate, None)])):
+                    lambda: phases.measure([(fam, problem, candidate, None)])):
             with pytest.raises(open_tasks.Blind, match="no candidate program runs on a blind family"):
                 run()
 
     # the self-test's seal: the family's code, its problems' builders, its own reference programs; no candidate
     open_tasks.unseal(open_tasks.REFERENCES)
-    assert open_tasks.family("tsp").function == "tour" and open_tasks.families("blind") == BLIND
-    assert open_tasks.families() == OPEN  # never among the families a run trains or probes on
+    assert open_tasks.family(name).name == name and open_tasks.families("blind") == BLIND
+    assert not set(BLIND) & set(open_tasks.families())  # never among the families a run trains or probes on
     candidates_refused()
     assert harness.references([]) == []  # the runner that takes no program text is the one way to run anything
     with problems.builders() as pool:  # the processes that build problems are sealed unless handed the seal
@@ -144,7 +187,7 @@ def test_two_seals_open_the_blind_families_and_only_a_receipt_lets_a_candidate_r
     with problems.builders(open_tasks.REFERENCES) as pool:
         assert pool.submit(open_tasks.families, "blind").result() == BLIND
         with pytest.raises(open_tasks.Blind):
-            pool.submit(open_tasks.candidates, ["tsp"]).result()
+            pool.submit(open_tasks.candidates, [name]).result()
     # a blind evaluation's receipt: candidates too, and it is not traded for less
     receipt = open_tasks.Receipt(row + "\n")
     open_tasks.unseal(receipt)
@@ -191,7 +234,7 @@ def test_the_stream_is_deterministic_in_equal_family_shares_and_never_draws_a_fi
 def test_the_fixed_set_holds_every_fixed_setting_of_every_registered_family():
     jobs = problems.fixed_jobs(1)
     assert [j[0] for j in jobs] == [f"{name}/{s}" for name in OPEN for s in open_tasks.family(name).settings]
-    assert len(jobs) == 144 and problems.fixed_jobs(2) != jobs and problems.fixed_jobs(1) == jobs
+    assert len(jobs) == 192 and problems.fixed_jobs(2) != jobs and problems.fixed_jobs(1) == jobs
 
 
 def test_a_run_s_problems_are_built_once_and_read_from_its_directory(tmp_path, monkeypatch):

@@ -36,7 +36,8 @@ import random
 import sys
 from pathlib import Path
 
-from evotaste.open_tasks import families, family, module, unseal
+from evotaste import open_tasks
+from evotaste.open_tasks import families, family, module
 from evotaste.open_tasks.core import gap, statement, trivial_value
 from evotaste.open_tasks.harness import INSTRUCTION
 from evotaste.records import read_json, read_jsonl_gz, write_json, write_jsonl_gz
@@ -106,10 +107,10 @@ def build(jobs: list[tuple], seal=None, processes: int = WORKERS):
 
 
 def builders(seal=None, processes: int = WORKERS) -> concurrent.futures.ProcessPoolExecutor:
-    """Fresh processes for building problems; with a seal, unsealed like their parent."""
-    unsealed = {} if seal is None else {"initializer": unseal, "initargs": (seal,)}
+    """Fresh processes for building problems, with their parent's roles file and, given a seal, unsealed like it."""
     return concurrent.futures.ProcessPoolExecutor(processes, mp_context=multiprocessing.get_context("spawn"),
-                                                  **unsealed)
+                                                  initializer=open_tasks.inherit,
+                                                  initargs=(open_tasks.ROLES_FILE, seal))
 
 
 def fixed_jobs(seed: int, names: list[str] | None = None) -> list[tuple]:

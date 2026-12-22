@@ -126,12 +126,16 @@ def test_rank_refuses_an_unfinished_population_a_missing_label_and_a_changed_ada
         harvest.rank(run_dir, "final", "early", None)
 
 
+BLIND = open_tasks.draw_pool()[0]  # the one blind family of `blind_family`'s draw
+
+
 @pytest.fixture
-def blind_family(monkeypatch):
-    """One blind family's name with code behind it (another family's), and problems only the stub scorer can
-    score, which depend on the run's fixed seed as the real ones do."""
-    monkeypatch.setattr(open_tasks, "MODULES", {**{n: m for n, m in open_tasks.MODULES.items()
-                                                   if open_tasks.roles()[n] != "blind"}, "tsp": "makespan"})
+def blind_family(monkeypatch, drawn_roles):
+    """One blind family (the draw's only candidate: every other family of the draw failed the gate), with code
+    behind it (another family's), and problems only the stub scorer can score, which depend on the run's fixed seed as
+    the real ones do."""
+    drawn_roles(failed=[n for n in open_tasks.draw_pool() if n != BLIND])
+    monkeypatch.setattr(open_tasks, "MODULES", {**open_tasks.MODULES, BLIND: "makespan"})
     built = []
 
     def build(jobs, receipt=None, **how):
@@ -183,7 +187,8 @@ def test_the_blind_evaluation_refuses_without_a_committed_unmodified_manifest_of
     ledger.write_text("# Blind ledger\n")
     refused(run_dir, "has no table with the columns")
     ledger.write_text(LEDGER)
-    open_tasks.MODULES.pop("tsp")  # (the fixture restores it)
+    open_tasks.ROLES_FILE.write_text((open_tasks.CONFIGS / "family-roles.yaml").read_text())  # no draw recorded
+    open_tasks.roles.cache_clear()
     refused(run_dir, "no blind family is registered")
     assert len(samplers) == served and blind_family == []  # no server, no problem
 
@@ -206,13 +211,13 @@ def test_the_blind_evaluation_opens_the_blind_families_once_for_exactly_the_mani
     assert len(rows) == 1 and rows[0].split(" | ")[1:3] == ["r", "rev"]
     named = [f"{e['member']}@4" for e in manifest["harvest"]["members"]] + [early]  # in the manifest's order
     assert rows[0].split(" | ")[4] == ", ".join(["base", *named])
-    assert rows[0].split(" | ")[5:] == ["2", "0/1", "tsp |"]
+    assert rows[0].split(" | ")[5:] == ["2", "0/1", f"{BLIND} |"]
     # the problems were built at that moment, by that command, into the evaluation's own directory, under its receipt
     (receipt, built), = blind_family
-    assert receipt.line == rows[0] + "\n" and len(built) == 8 and all(b.startswith("tsp/") for b in built)
+    assert receipt.line == rows[0] + "\n" and len(built) == 8 and all(b.startswith(f"{BLIND}/") for b in built)
     out = run_dir / "eval" / "blind"
     assert [p["id"] for p in read_jsonl_gz(out / "problems.jsonl.gz")] == built
-    assert not any("tsp" in p.read_text(errors="ignore") for p in (run_dir / "problems").rglob("*") if p.is_file())
+    assert not any(BLIND in p.read_text(errors="ignore") for p in (run_dir / "problems").rglob("*") if p.is_file())
     summary, records = evaluate.read(run_dir, "blind")
     assert sorted(summary["adapters"]) == sorted(labels) and summary["episodes"] == 2
     assert {r["role"] for r in records} == {"blind"} and len(episode.returned(records)) == len(labels) * 8 * 2
@@ -243,7 +248,7 @@ def test_the_blind_evaluation_opens_the_blind_families_once_for_exactly_the_mani
     assert len(ledger.read_text()[len(LEDGER):].splitlines()) == 2  # nothing is generated: no line is added
     seals = {seal for seal, _ in measured}
     assert seals == {open_tasks.Receipt(rows[0] + "\n")}  # the line of the first opening under this manifest
-    assert any(all(i.startswith("tsp/") for i in ids) for _, ids in measured)  # blind programs on their own problems
+    assert any(all(i.startswith(f"{BLIND}/") for i in ids) for _, ids in measured)  # blind programs on their own problems
     phase_dirs = sorted(p.parent.relative_to(tmp_results / "phases").as_posix()
                         for p in (tmp_results / "phases").rglob("manifest.json"))
     assert phase_dirs == sorted(f"{tag}/{m}@4" for tag in ("blind", "final") for m in "abcw")
@@ -291,7 +296,7 @@ def test_a_run_of_baselines_only_ranks_nothing_and_is_opened_under_the_same_guar
     harvest.blind(v, "0/1", 4, {})
     ledger = (tmp_path / "docs" / "blind-ledger.md").read_text()[len(LEDGER):].splitlines()
     assert len(ledger) == 1 and ledger[0].split(" | ")[1:3] == ["v", "rev"]
-    assert ledger[0].split(" | ")[4:] == ["base, v1@4, v2@4", "2", "0/1", "tsp |"]  # no early harvest
+    assert ledger[0].split(" | ")[4:] == ["base, v1@4, v2@4", "2", "0/1", f"{BLIND} |"]  # no early harvest
     assert sorted(evaluate.read(v, "blind")[0]["adapters"]) == ["base", "v1@4", "v2@4"]
 
     from evotaste.method import phases

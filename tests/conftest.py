@@ -52,6 +52,27 @@ def roots(tmp_path):
         yield
 
 
+@pytest.fixture
+def drawn_roles(tmp_path):
+    """record(failed=()): the roles file's draw recorded in a copy that the registry reads for the rest of the test,
+    every gated family passing but those in `failed`; returns the block the draw added."""
+    from evotaste import open_tasks
+    from evotaste.open_tasks import draw
+
+    original = open_tasks.ROLES_FILE
+    with pytest.MonkeyPatch.context() as mp:
+        def record(failed=()):
+            copy = tmp_path / "family-roles.yaml"
+            copy.write_text(original.read_text())
+            mp.setattr(open_tasks, "ROLES_FILE", copy)
+            open_tasks.roles.cache_clear()
+            data = open_tasks._roles_file()
+            return draw.record("test", {n: n not in failed for n in {*data["draw"]["families"], *data["selection"]}})
+
+        yield record
+    open_tasks.roles.cache_clear()
+
+
 def tiny_base(dtype=torch.float32):
     torch.manual_seed(0)
     cfg = Qwen3Config(vocab_size=VOCAB, hidden_size=48, intermediate_size=96, num_hidden_layers=2,

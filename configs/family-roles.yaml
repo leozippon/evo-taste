@@ -1,0 +1,24 @@
+# The role of every open-task family in the refinement run (docs/design/refinement-run-proposal.md, "Families";
+# docs/dev/OPEN_TASKS_NOTES.md, "Families and roles"). The long run's three draw files, which gave the first 24 families
+# their roles, are at the tag single-attempt-engine-2026-12-21. A registered family that holds no role here is reached
+# by name and listed nowhere: nothing trains, probes, selects or evaluates on it.
+
+training: [bandwidth, bin-packing, flow-shop, generalised-assignment, graph-partition, independent-set, makespan,
+           max-sat, p-median, quadratic-assignment, set-cover, steiner-tree]
+
+# The long run's six selection families and its six blind ones, which its harvest opened and so spent. One that fails
+# the usability gate leaves this role (the draw's `failed`).
+selection: [blackbox, closest-string, colouring, cvrp, facility-location, job-shop, knapsack, linear-ordering, max-cut,
+            strip-packing, tsp, weighted-tardiness]
+
+# The draw of the families written in December (`families`), recorded with its seed before the gate has run. Once the
+# gate result docs/gate/<gate>.yaml is committed, `python -m evotaste.open_tasks.draw <gate>` adds below the gate's
+# name, the gated families that failed (`failed`: no role), the December families that passed (`candidates`), and the
+# draw: order = random.Random(stable_seed("family-roles", seed)).sample(candidates, len(candidates)) under Python 3.12,
+# blind = sorted(order[:round(2n / 3)]), selection = sorted(order[round(2n / 3):]). Never edit this block by hand.
+draw:
+  seed: 20261222
+  families: [circle-packing, common-supersequence, communication-tree, congested-routing, feedback-vertex-set,
+             fixed-charge-transport, graph-drawing, latin-square-completion, layered-crossing, low-autocorrelation,
+             maximum-parsimony, orienteering, pairwise-coverage, project-scheduling, range-assignment,
+             sequence-alignment, target-set-selection, three-index-assignment]
