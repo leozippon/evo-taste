@@ -40,10 +40,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import logging
 import math
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -92,9 +94,9 @@ def order(scores: dict[str, dict[str, float]], families: list[str]) -> list[tupl
 def ranking(run: Run, tag: str, step: int) -> dict:
     """The harvest at `step` from the evaluation `tag`: every member of the run with its last kept adapter at or
     before the step, the members in the order of the harvest rule (`order`) over the selection families with their
-    mean places, and the baselines after them without a rank; each member's place in each family (`places`, in the
-    order of `families`); and, for each selection family left out in turn, the member harvested without it. Without a
-    member to rank, nothing is harvested."""
+    mean places, and the baselines after them without a rank; each ranked member's score and place in each family
+    (`scores`, `places`, in the order of `families`); and, for each selection family left out in turn, the member
+    harvested without it. Without a member to rank, nothing is harvested."""
     summary, records = evaluate.read(run.dir, tag)
     families = sorted({r["family"] for r in records if r["role"] == "selection"})
     if not families:
@@ -125,7 +127,7 @@ def ranking(run: Run, tag: str, step: int) -> dict:
         members and len(families) > 1) else {}
     return {"tag": tag, "step": step, "episodes": summary["episodes"], "families": families,
             "harvested": ranked[0]["member"] if ranked else None, "top3": [e["member"] for e in ranked[:3]],
-            "left_out": left_out,
+            "left_out": left_out, "scores": {e["member"]: [members[e["member"]][f] for f in families] for e in ranked},
             "places": {e["member"]: [by_family[f][e["member"]] for f in families] for e in ranked},
             "members": ranked + baselines}
 
@@ -318,12 +320,19 @@ class Scores:
         return np.median(np.stack([self.draws(self.mean[label]) for label in labels]), axis=0)
 
 
-def best_of(k: int, n: int) -> np.ndarray:
-    """Weights over ranks 1..n: the chance that the member of that rank is the best-ranked of k members drawn at
-    random without replacement. The weighted mean of the members' scores is the exact average, over all subsets of k
-    members, of the score of each subset's best member in the population's ranking. (Ranked by mean place among
-    themselves alone, a subset can order its members otherwise.)"""
-    return np.array([math.comb(n - r, k - 1) for r in range(1, n + 1)]) / math.comb(n, k)
+def family_scores(h: dict) -> dict[str, dict[str, float]]:
+    """member -> selection family -> mean score, of a manifest's harvest `h` (`ranking`)."""
+    return {m: dict(zip(h["families"], scores)) for m, scores in h["scores"].items()}
+
+
+def best_of_four(scores: dict[str, dict[str, float]], members: list[str]) -> list[float]:
+    """Per member of `members`, the share of the subsets of four of them whose own harvest it is: the first of the four
+    by the harvest rule among themselves alone (`order` on their family scores, `scores`). The weighted mean of the
+    members' scores is the exact average, over every subset of four, of the score of the subset's own harvest."""
+    families = sorted(next(iter(scores.values())))
+    subsets = list(itertools.combinations(members, 4))
+    wins = Counter(order({m: scores[m] for m in subset}, families)[0][0] for subset in subsets)
+    return [wins[m] / len(subsets) for m in members]
 
 
 def method_figures(blind: Scores, ranked: list[dict], readings: dict[str, list[dict]]) -> dict:
@@ -365,13 +374,14 @@ def method_figures(blind: Scores, ranked: list[dict], readings: dict[str, list[d
 
 
 def comparisons(blind: Scores, ranked: list[dict], baselines: list[dict], early: str | None, base: dict,
-                readings: dict | None = None) -> dict:
+                scores: dict[str, dict[str, float]], readings: dict | None = None) -> dict:
     """The comparisons on the blind families for one set of ranked members (the population, or a learning-rate
     stratum of it, in rank order): its harvested member against the base model, the median member (the median of the
     members' blind scores), the member chosen by training score and each baseline; the rank correlation of selection
     and blind scores across the members; the share of the harvested member's selection lead, over the base model and
-    over the median member, that it keeps on the blind families; the best of four random members against each
-    baseline; and, with `early`, the harvested member against the early harvest."""
+    over the median member, that it keeps on the blind families; the best of four random members (`best_of_four`, on
+    the members' selection family scores `scores`) against each baseline; and, with `early`, the harvested member
+    against the early harvest."""
     def label(e):
         return f"{e['member']}@{e['step']}"
 
@@ -394,7 +404,7 @@ def comparisons(blind: Scores, ranked: list[dict], baselines: list[dict], early:
         over: {"selection_lead": round(lead, 4), "blind_lead": fig(kept),
                "share": fig(kept / lead) if lead > 0 else None} for over, (lead, kept) in leads.items()}
     if len(ranked) >= 4:
-        mix = sum(w * s[x] for w, x in zip(best_of(4, len(ranked)), labels))
+        mix = sum(w * s[x] for w, x in zip(best_of_four(scores, [e["member"] for e in ranked]), labels))
         out["best_of_four"] = {"score": fig(blind.draws(mix)), "minus_baseline": {
             label(e): fig(blind.draws(mix - s[label(e)])) for e in baselines}}
     if early is not None:
@@ -412,13 +422,15 @@ def against(blind: Scores, other: Scores, manifest: dict) -> dict:
     def label(e):
         return f"{e['member']}@{e['step']}"
 
-    ranked = [label(e) for e in manifest["harvest"]["members"] if e["role"] == "member"]  # in rank order
+    members = [e for e in manifest["harvest"]["members"] if e["role"] == "member"]
+    ranked = [label(e) for e in members]  # in rank order
     to = {"base": other.mean["base"]}
     if ranked:
         to[ranked[0]] = other.mean[ranked[0]]
     to |= {label(e): other.mean[label(e)] for e in manifest["harvest"]["members"] if e["role"] == "baseline"}
     if len(ranked) >= 4:
-        to["best of four"] = sum(w * other.mean[x] for w, x in zip(best_of(4, len(ranked)), ranked))
+        weights = best_of_four(family_scores(manifest["harvest"]), [e["member"] for e in members])
+        to["best of four"] = sum(w * other.mean[x] for w, x in zip(weights, ranked))
     return {"run": manifest["run"], "harvested": ranked[0] if ranked else None,
             "scores": {name: fig(blind.draws(s)) for name, s in to.items()},
             "minus": {x: {name: fig(blind.draws(blind.mean[x] - s)) for name, s in to.items()} for x in blind.labels}}
@@ -433,13 +445,14 @@ def figures(manifest: dict, selection_records: list[dict], blind_records: list[d
     out = {"problems": len(blind.ids), "families": sorted({r["family"] for r in blind_records})}
     if members:  # a run of baselines only has no member to compare
         early = next(e for e in manifest["early"]["members"] if e["member"] == manifest["early"]["harvested"])
+        scores = family_scores(manifest["harvest"])
         out["all"] = comparisons(blind, members, baselines, f"{early['member']}@{early['step']}", manifest["base"],
-                                 readings)
+                                 scores, readings)
         out["by_lr"] = {}
         for lr in sorted({e["lr"] for e in members}):  # each stratum's own harvest, in the population's rank order
             stratum = [e for e in members if e["lr"] == lr]
             out["by_lr"][f"{lr:g}"] = comparisons(blind, stratum, [e for e in baselines if e["lr"] == lr], None,
-                                                  manifest["base"], readings)
+                                                  manifest["base"], scores, readings)
     out["scores"] = {}
     for label in blind.labels:  # every adapter's scores, and what attempts with a sign of introspection change
         on_selection = label in selection.labels

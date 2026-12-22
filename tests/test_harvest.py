@@ -126,6 +126,17 @@ def test_the_harvest_rule_ranks_by_mean_place_over_the_selection_families():
     assert [m for m, _, _ in harvest.order(tied, ["f", "g"])] == ["e", "x", "d"]
 
 
+def test_the_best_of_four_ranks_each_subset_among_its_own_members():
+    scores = {"a": {"f": 0.7, "g": 0.7, "h": 0.3}, "b": {"f": 0.6, "g": 0.9, "h": 0.6},
+              "c": {"f": 0.2, "g": 0.8, "h": 0.9}, "d": {"f": 0.2, "g": 0.3, "h": 0.9},
+              "e": {"f": 0.7, "g": 0.6, "h": 0.8}}
+    population = [m for m, _, _ in harvest.order(scores, ["f", "g", "h"])]
+    assert population == ["b", "c", "e", "a", "d"]
+    # of the five subsets of four, b heads four in the population's order; among a, b, d and e alone, e comes first
+    assert [m for m, _, _ in harvest.order({m: scores[m] for m in "abde"}, ["f", "g", "h"])][0] == "e"
+    assert harvest.best_of_four(scores, population) == [0.6, 0.2, 0.2, 0, 0]
+
+
 def test_rank_refuses_an_unfinished_population_a_missing_label_and_a_changed_adapter(repo, tmp_path, base_model):
     run_dir, _ = repo
     with pytest.raises(SystemExit, match="lacks the base model"):
@@ -398,8 +409,9 @@ def test_the_comparisons_are_what_the_protocol_says():
     ranked = [{"member": f"m{j}", "step": 9, "rank": j + 1, "selection": selection[j], "training": 0.1 * (j % 3),
                "lr": 1e-3 if j % 2 else 5e-4} for j in range(n)]
     baselines = [{"member": "wide", "step": 9, "rank": None, "lr": 5e-4}]
+    scores = {f"m{j}": {"s": selection[j]} for j in range(n)}  # one selection family: the ranking is its order
     blind = harvest.Scores(records_of(blind_scores), 200)
-    c = harvest.comparisons(blind, ranked, baselines, "m3@1", {"selection": 0.3})
+    c = harvest.comparisons(blind, ranked, baselines, "m3@1", {"selection": 0.3}, scores)
     mean = {label: float(np.mean(v)) for label, v in blind_scores.items()}
     members = [mean[f"m{j}@9"] for j in range(n)]
     assert c["harvested"] == "m0@9" and c["chosen_by_training"] == "m2@9"  # the best training score, the better rank
@@ -415,7 +427,7 @@ def test_the_comparisons_are_what_the_protocol_says():
     exact = float(np.mean([members[min(s)] for s in subsets]))  # the best-ranked of a subset is its harvest
     assert c["best_of_four"]["score"]["value"] == pytest.approx(exact, abs=1e-4)
     assert c["best_of_four"]["minus_baseline"]["wide@9"]["value"] == pytest.approx(exact - mean["wide@9"], abs=1e-4)
-    assert harvest.best_of(4, n).sum() == pytest.approx(1) and harvest.best_of(1, 5).tolist() == [0.2] * 5
+    assert sum(harvest.best_of_four(scores, list(scores))) == pytest.approx(1)
     # selection against blind across members, and the share of the selection lead kept
     rho, p = harvest.rank_correlation(selection, members)
     assert c["selection_blind_rank_correlation"] == {"spearman": rho, "permutation_p": p}
@@ -429,7 +441,8 @@ def test_the_comparisons_are_what_the_protocol_says():
     selection_records = [r | {"role": "selection"} for r in records_of(
         {k: v for k, v in blind_scores.items() if k != "m3@1"})]
     manifest = {"base": {"selection": 0.3}, "harvest": {"members": [e | {"role": "member"} for e in ranked] + [
-        e | {"role": "baseline"} for e in baselines]},
+        e | {"role": "baseline"} for e in baselines], "families": ["s"],
+        "scores": {m: [x["s"]] for m, x in scores.items()}},
         "early": {"harvested": "m3", "members": [{"member": "m3", "step": 1}]}}
     fg = harvest.figures(manifest, selection_records, records_of(blind_scores, flagged=[("m0@9", 0), ("m0@9", 1)]), 50)
     assert fg["by_lr"]["0.0005"]["harvested"] == "m0@9" and fg["by_lr"]["0.001"]["harvested"] == "m1@9"
