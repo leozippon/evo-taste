@@ -132,12 +132,14 @@ This keeps one low-priority one-card job per member alive until the member is do
 |---|---|---|
 | `SUCCEEDED` | the worker exited 0: the member is done, or ended by the run's own rules | never submitted again |
 | `FAILED` | the worker exited non-zero, our fault | submitted again, until `--max-failures` failures in a row, then left with a message |
-| `STOPPED` | stopped by the platform, or by our `cancel` | submitted again, unless the ledger records our cancellation |
+| `STOPPED` | stopped by the platform, or by our `cancel` | submitted again, after a wait if the platform stopped it quickly (below), unless the ledger records our cancellation |
 | any other end, or a creation the platform could not make | unknown | left with a message for a person to look at, never retried |
 
 The end states in the table were all seen on our own jobs (see Jobs observed so far below). A low-priority job the platform stops reports `STOPPED` / `Stopped` (status / raw state) with no message, first seen on 22 December. If a stop ever reports another state, the member is left for a look, and the state is added to `ENDS` in `members.py` and here.
 
 With `--stand-in`, each member's job runs `scripts/zenith/standin.sh` instead of the worker. The stand-in prints three step commits and exits 0, and a member whose id ends in `-fails-once` exits 3 on its first job. It exercises jobs, the supervisor and resubmission on the platform without a model.
+
+A stop by the platform after less than 10 minutes of running (from the job's creation to its end, in the platform's list) is a quick stop. After the first quick stop in a row, the member's next job waits 10 minutes from that stop, then 20, 40 and at most 60 minutes after each further one. A job that ran 10 minutes or more, whatever its end, resets the count, and a stop after a longer run is submitted again at once. The supervisor takes the count and the times from the job list and the ledger, so a restarted supervisor keeps the same wait, and it logs each wait once when it starts. On 22 December the platform started a resubmitted job within two minutes and stopped it within two more, so without a wait the supervisors went round a tight loop (see Jobs observed so far).
 
 It submits a job only while fewer than `--max-jobs` jobs of its own members hold or wait for a card, whatever the low-priority share. Another supervisor's jobs do not count, so the cards we hold at most are the sum of the supervisors' `--max-jobs`. A job held beyond the share can be stopped by the platform, but only a waiting job learns from its queue reason that the share has grown, and with the weights cache a stop costs less than an hour. It logs every waiting job's queue reason when it changes, and the share a reason reports.
 
@@ -239,6 +241,17 @@ On 22 December a creation operation was first `CLAIMED`, then `RUNNING` with the
 - "云端调度快照已过期，等待重新采集后调度": the provider's scheduling snapshot has expired, so scheduling waits for it to be read again.
 
 That morning the share was 1 card, briefly 2. We held 2 cards at once, and the platform stopped the second of them, the gate's first census job, 5.5 minutes after it started: `STOPPED` / `Stopped` with no message, during its weights fetch. The queue reasons speak of waiting for reclaimable whole jobs, so a job held beyond the share can be stopped. Stops also come within the share: at 09:08 the platform stopped the gate's shard 0, again `STOPPED` / `Stopped` with no message, 3 minutes after it started and while it was the only card we held. A stop during the weights fetch costs that fetch, up to an hour.
+
+In the afternoon, with the supervisors holding up to two cards each and the queue reporting a share of 2 to 3 cards, every job that ran as our second card beside the pilot's p1 was stopped within minutes, during its weights step, `STOPPED` / `Stopped` with no message. Times are from creation to end, UTC:
+
+| Job | Created | Ended | Ran |
+|---|---|---|---|
+| shard 0 | 13:19:08 | 13:25:15 | 367 s |
+| shard 1 | 13:42:29 | 13:44:15 | 106 s |
+| shard 0 | 13:49:28 | 13:51:09 | 101 s |
+| shard 1 | 13:53:45 | 13:56:18 | 153 s |
+
+Each was submitted again within seconds and created again within two to seven minutes. Our setup machine, a standard instance, ran from 13:31 for the cache fill, and the queue reasons say standard jobs and reserved capacity come first. This led to the wait after quick stops (see Members as jobs).
 
 The pilot's first job (`prepare.sh`, commit `a5362f4`) first failed at its base probe's server start, because one-card jobs were not yet pinned to their card. Run again with the pin, it took 2 h 44 min: the weights 63 min, with 13 connection resets that curl retried; the base probe of 144 episodes 61 min, of which 341 s were the server's start; and the consistency check on one member's untrained first step 32 min, of which 396 s were the server's start, 13 min generation and 12 min the trainer's pass. The trainer uses PyTorch's slower reference convolution, since `causal_conv1d` is not in the lock. Building the run's problems took 18 min on 32 processes: 144 fixed problems in 5 min and 30 stream steps in 13 min.
 

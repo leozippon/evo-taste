@@ -19,6 +19,11 @@ last job ended:
 - stopped by the platform: submitted again; stopped because we cancelled it: left;
 - any other end, or a submission the platform could not create: left with a message for a person to look at.
 
+A stop by the platform after less than QUICK_S of running is a quick stop. After the k-th quick stop in a row, the
+next job waits min(BACKOFF_S * 2**(k-1), BACKOFF_MAX_S) from that stop's end, logged once when the wait starts; a job
+that ran QUICK_S or more, whatever its end, resets the count. The count and the times come from the platform's job
+list and the ledger, so a restarted supervisor keeps the same wait.
+
 Every job it submits runs --revision, a deployed revision, and the ledger records each job's revision: during a run
 whose environment is fixed, its supervisor is always started with that run's revision. A new job is submitted only
 while fewer than N jobs of its own members hold or wait for a card (another supervisor's jobs do not count), whatever
@@ -39,6 +44,7 @@ import time
 import zenith
 
 POLL_S = 60
+QUICK_S, BACKOFF_S, BACKOFF_MAX_S = 600, 600, 3600  # a quick stop, and the waits after quick stops in a row
 SHARE = re.compile(r"份额为 (\d+) 卡")  # the low-priority share in a queue reason, as in "当前份额为 2 卡"
 READ_FAILURES = 10  # polls in a row whose platform calls fail before giving up
 # The end states a job of ours can report (job list `status`), with what they mean. Observed on this account
@@ -68,9 +74,15 @@ def shards(n: int, evaluation: list[str]):
     return [f"shard{i}" for i in range(n)], job_command
 
 
+def ran(job: dict) -> float:
+    """Seconds an ended job of the platform's list existed (its times are in milliseconds)."""
+    return (job["ended_at"] - job["created_at"]) / 1000
+
+
 def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple[str, str]:
     """What a member needs, from its submissions in order: ("wait", why) while its last job is pending or running,
-    ("submit", why) when it needs a job, or a final ("done" | "left", why)."""
+    ("backoff", why) while its next job waits after quick stops, ("submit", why) when it needs a job, or a final
+    ("done" | "left", why)."""
     if not subs:
         return "submit", "no job yet"
     last = subs[-1]
@@ -86,7 +98,19 @@ def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple
     if end == "done":
         return "done", why
     if end == "stopped":
-        return ("left", why + ", cancelled by us") if last.get("cancelled") else ("submit", why + ", by the platform")
+        if last.get("cancelled"):
+            return "left", why + ", cancelled by us"
+        quick = 0
+        for s in reversed(subs):  # quick stops by the platform in a row
+            j = jobs.get(s.get("job"))
+            if j is None or j.get("status") != "STOPPED" or s.get("cancelled") or ran(j) >= QUICK_S:
+                break
+            quick += 1
+        until = job["ended_at"] / 1000 + min(BACKOFF_S * 2 ** (quick - 1), BACKOFF_MAX_S) if quick else 0
+        if time.time() < until:
+            return "backoff", (f"{why}, by the platform after {ran(job):.0f} s, quick stop {quick} in a row: next job "
+                               f"at {time.strftime('%H:%M:%S UTC', time.gmtime(until))}")
+        return "submit", why + ", by the platform"
     if end == "failed":
         failures = 0
         for s in reversed(subs):  # failures in a row, back to the last job that did not fail
@@ -103,7 +127,7 @@ def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple
 def supervise(run: str, members: list[str], revision: str, max_jobs: int, max_failures: int, envs: dict[str, str],
               job_command=command) -> int:
     names = {job_name(run, m): m for m in members}
-    final, failed_reads, share, reasons = {}, 0, None, {}
+    final, failed_reads, share, reasons, backoffs = {}, 0, None, {}, {}
     while True:
         try:
             zenith.settle()
@@ -130,6 +154,9 @@ def supervise(run: str, members: list[str], revision: str, max_jobs: int, max_fa
                 if need in ("done", "left"):
                     final[member] = (need, why)
                     say(f"{member}: {need}: {why}")
+                elif need == "backoff" and backoffs.get(member) != why:
+                    backoffs[member] = why
+                    say(f"{member}: waits: {why}")
                 elif need == "submit" and len(held) < max_jobs:
                     job = zenith.submit_job(name, 1, revision, job_command(run, member), envs)
                     held.append(name)

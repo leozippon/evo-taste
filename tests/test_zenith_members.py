@@ -18,13 +18,15 @@ NEW, OLD = (subprocess.run(["git", "-C", str(REPO), "rev-parse", r], capture_out
 
 
 class Platform:
-    def __init__(self, ends: dict[str, list[str]]):
+    def __init__(self, ends: dict[str, list]):
+        """`ends`: per member, how its jobs end in turn: a status after one poll of running, or (status, polls)."""
         self.ends = {m: list(e) for m, e in ends.items()}
         self.receipts, self.ops, self.jobs = {}, {}, {}
         self.foreign = {"id": "f" * 25, "name": "another-project", "status": "RUNNING", "ended_at": None}
         self.peak = 0
         self.touched = []  # mutating calls
         self.reason, self.queue_polls = None, 1  # a waiting submission's queue reason, and polls it waits
+        self.now, self.sent = 1_800_000_000.0, []  # the clock (seconds), and when each job was submitted
 
     def api(self, method, path, body=None, key=None):
         if method == "POST":
@@ -35,6 +37,7 @@ class Platform:
             if key not in self.receipts:  # a replay with the same key gets the same receipt
                 job = f"{len(self.receipts):025d}"
                 self.receipts[key] = job
+                self.sent.append(self.now)
                 self.ops[job] = {"state": "RUNNING", "name": body["name"], "polls": 0}
             return {"operation_id": self.receipts[key]}
         if path.startswith("/pt/api/operations/"):
@@ -44,15 +47,21 @@ class Platform:
             return {"jobs": [*self.jobs.values(), self.foreign]}
         raise AssertionError(f"unexpected call {method} {path}")
 
-    def tick(self, _seconds):
+    def tick(self, seconds):
+        self.now += seconds
         for job, op in self.ops.items():
             if op["state"] == "RUNNING":
                 op["polls"] += 1
                 if op["polls"] >= self.queue_polls:  # created after queue_polls polls in the queue
                     op["state"] = "SUCCEEDED"
-                    self.jobs[job] = {"id": job, "name": op["name"], "status": "RUNNING", "ended_at": None}
+                    self.jobs[job] = {"id": job, "name": op["name"], "status": "RUNNING", "ended_at": None,
+                                      "created_at": self.now * 1000}
             elif (j := self.jobs[job])["ended_at"] is None:
-                j.update(status=self.ends[op["name"].rsplit("-", 1)[1]].pop(0), raw_state="x", ended_at=1)
+                ends = self.ends[op["name"].rsplit("-", 1)[1]]
+                status, polls = ends[0] if isinstance(ends[0], tuple) else (ends[0], 1)
+                if self.now - j["created_at"] / 1000 >= polls * seconds:
+                    ends.pop(0)
+                    j.update(status=status, raw_state="x", ended_at=self.now * 1000)
         self.peak = max(self.peak, sum(j["ended_at"] is None for j in self.jobs.values())
                         + sum(op["state"] == "RUNNING" for op in self.ops.values()))
 
@@ -64,6 +73,7 @@ def platform(tmp_path, monkeypatch):
         monkeypatch.setattr(zenith, "LEDGER", tmp_path / "ledger.jsonl")
         monkeypatch.setattr(zenith, "api", p.api)
         monkeypatch.setattr(members.time, "sleep", p.tick)
+        monkeypatch.setattr(members.time, "time", lambda: p.now)
         for rev in (OLD, NEW):
             zenith.record({"event": "deploy", "revision": rev})
         return p
@@ -83,6 +93,25 @@ def test_members_are_resubmitted_after_a_stop_and_left_after_our_failures_or_an_
     assert "2 of 4 members done" in out
     assert "m01: job" in out and "2 failures in a row, our fault" in out
     assert "m02: job" in out and "an end state this tool does not know" in out
+
+
+def test_quick_stops_in_a_row_wait_10_then_20_minutes_and_a_long_run_resets_the_count(platform, capsys):
+    p = platform({"m00": ["STOPPED", "STOPPED", ("STOPPED", 11), "STOPPED", "SUCCEEDED"]})
+    assert members.supervise("r", ["m00"], NEW, 1, 1, {}) == 0
+    ended = sorted(j["ended_at"] / 1000 for j in p.jobs.values())
+    assert [s - e for e, s in zip(ended, p.sent[1:])] == [600, 1200, 0, 600]  # the third ran 11 minutes
+    assert capsys.readouterr().out.count("m00: waits: ") == 3  # once per wait
+
+
+def test_a_restarted_supervisor_keeps_the_wait_after_a_quick_stop(platform, capsys):
+    p = platform({"m00": ["STOPPED", "SUCCEEDED"]})
+    zenith.submit_job("evotaste-r-m00", 1, NEW, ["true"])  # an earlier supervisor's job, stopped after a minute
+    for _ in range(2 + 5):
+        p.tick(60)
+    assert members.supervise("r", ["m00"], NEW, 1, 1, {}) == 0
+    stop = next(j["ended_at"] / 1000 for j in p.jobs.values() if j["status"] == "STOPPED")
+    assert p.sent[1] - stop == 600
+    assert "quick stop 1 in a row: next job at" in capsys.readouterr().out
 
 
 def test_a_submission_whose_answer_was_lost_is_sent_again_and_never_becomes_a_second_job(platform):
