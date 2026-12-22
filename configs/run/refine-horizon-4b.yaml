@@ -1,0 +1,26 @@
+# The horizon pilot on the 4B: the training pilot's twin (configs/run/refine-pilot-4b.yaml) at the length and the probe
+# spacing planned for the long run, on the same training stream and fixed problems. In 30 steps both of the twin's
+# members at 1e-4 rose and then fell below their start, and both at 5e-5 were still rising. This run shows whether
+# 5e-5 and 2.5e-5 hold up over 150 steps, which is what the long run's one learning rate is chosen on. Exploratory:
+# no selection, no harvest, and its members are not carried into the long run. Schema: evotaste/config.py.
+name: refine-horizon-4b
+model: Qwen3-4B-Instruct-2507
+seed: 2028              # the training stream
+fixed_seed: 20261129    # the fixed problems of probes and evaluation, shared with the census
+episode:
+  turns: 4
+  max_tokens: 6144
+  context: 32768
+  system: Reason step by step, then give your final answer in exactly the form the problem asks for.
+training:
+  steps: 150
+  problems: 12          # problems per step, one of each training family
+  episodes: 2           # episodes of each problem
+  lr: 5.0e-5
+  keep: [25, 50, 75, 100, 125, 150]   # the adapters kept for evaluation
+probes: {every: 25, episodes: 2, settings: 4}
+members:
+  - {id: h1, seed: 511}
+  - {id: h2, seed: 512, overrides: {lr: 2.5e-5}}
+  - {id: h3, seed: 513}
+  - {id: h4, seed: 514, overrides: {lr: 2.5e-5}}
