@@ -239,7 +239,37 @@ Both supervisors were restarted at `88f1c7a` at 13:17 UTC with two jobs each. Me
 - **Restructure** (`28f8626`). A cancel is written to the ledger before it is sent, and a job we cancelled leaves its member whatever its end, unless it succeeded. Each supervisor settles only its own members' submissions. The cap counts the members that hold a job, wait in the queue or wait after quick stops. A refused pre-check sets one member aside. Failed reads of the platform never end the supervision: after ten in a row it polls every five minutes. The ledger's format is unchanged. The Zenith tests pass (46), and so do the audit's demonstrations with its sixty random runs. Both supervisors were restarted on it at 14:49 UTC and came to the same picture as before.
 - **My mistake.** While clearing finished scratch on the Compute side I removed `/tmp/zen` as left over from 21 December. It was also the folder the platform's operating scripts, watchers and event logs lived in. No job, supervisor, ledger or result was affected, and the setup machine was already stopped. The developer recovered the two live logs from the running watchers, wrote the scripts again in `logs/zenith/ops/` and restarted the watchers. I read the rewritten copy-back script, which also removes a finished member's checkpoint on the platform after its copy here matches by hash. The session scripts now go under version control in `scripts/zenith/`, and nothing that is needed stays under `/tmp`. The cause was acting on an old note of mine that the folder could go, without checking what was in it and who used it.
 
+## The twin's two members at the lower rate, finished
+
+Members p1 and p2 of the 4B, both at 5e-5, finished their 30 steps without a stop. The two members at 1e-4 are at steps 18 and 15. This is the run report on what exists, read before the other two are done.
+
+| | p1 | p2 |
+|---|---|---|
+| Training families, probe at step 0, 15, 30 | 0.485, 0.500, 0.515 | 0.463, 0.519, 0.524 |
+| Change by step 30, paired by problem (standard error) | +0.030 (0.018) | +0.061 (0.022) |
+| Selection families, probe at step 0, 30 | 0.488, 0.506 | 0.462, 0.513 |
+| Answers that are a running program at turn 1, step 0 and 30 | 62%, 76% | 64%, 74% |
+| The same at turn 4 | 77%, 87% | 70%, 82% |
+| Episodes that return the given program, step 0 and 30 | 27%, 26% | 28%, 20% |
+| Lines of the last program kept in a revision | 50%, 63% | 52%, 57% |
+| Mean gain of a revision | +0.031, +0.039 | +0.034, +0.040 |
+| Minutes per step | 13 to 14, alone on a card | 20 to 21, on a shared card |
+
+- **The 4B learns in this environment at 5e-5.** Both members gain on the training families, and about as much on the selection families they never trained on. That is small after 30 steps, and one of the two changes is within two standard errors of zero.
+- **What they learn first is again programs that run.** The share of running programs rises at every turn. A revision's mean gain rises only from 0.03 to 0.04, so a turn is still worth little more than it was untrained.
+- **Two lineages, already apart.** On the selection families 34% of p2's programs have an improvement phase against 16% of p1's (lineages' share of the variation 0.19, p 0.001). They started from the same model at about 20%. p2 also writes longer answers, about 2,300 tokens against 1,700.
+- **At 1e-4, one member is degrading and one is not.** Member p3's answers grew from 1,700 to 3,700 tokens in 18 steps. At its step-15 probe 63% of its first turns are cut off at the token limit, 28% of them are a running program where 65% were, and its training score is 0.025 below its start. Member p4, at the same rate, has the steepest rise in step reward of the four and answers of ordinary length.
+- **A degrading member is expensive.** p3's probe at step 15 took 3 hours where the others took about 45 minutes, and its steps take 26 minutes of episodes against 8 to 12. Its score is far from the failure rule, which is about collapse into the given program. In a long run such a member would take several times its share of the cards. That goes to the check-in.
+
+## No job had used the weights cache
+
+Member p1's restarted job on Zenith fetched all 79 files beside a full cache, and no job had written a cache log. The requests did carry the cache budget, in the field the platform offers for a job's environment, and the ledger shows it there. The job's command never saw it. Nothing in our job scripts drops it. Jobs did run with the card setting "0" that travels in the same field, so the platform either sets that one itself or passes only some names.
+
+A job's settings now go on its command line (`5187ab3`), with a test that runs such a command and checks what arrives. The engine's code is unchanged, so members resume across the revisions as before. It is being deployed, and the supervisors restarted on it. The three jobs already in the queue keep the old revision until they are next resubmitted.
+
+The earlier entry's statement that a job found the cache full and had nothing to top up was an inference from a missing log, and it was wrong: that job never looked at the cache.
+
 ## Work under way
 
-- On Zenith: members p1 and p2 running, the gate's two shards in their waits, p3 and p4 after them.
-- On local cards: the pilot's twin on the 4B, and behind it the gate's census on the 4B.
+- On Zenith: member p2 running at step 3, member p1 at step 8 and both of the gate's shards in the queue, p3 and p4 after them. The queue's share has been one card since the afternoon.
+- On local cards: the twin's two members at 1e-4, and the gate's census on the 4B.
