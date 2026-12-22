@@ -297,7 +297,24 @@ Member p4 of the 4B, at 1e-4, finished its 30 steps. Member p3, at the same rate
 
 `configs/run/refine-horizon-4b.yaml` trains the 4B for 150 steps, the length planned for the long run, with probes every 25 steps, on the twin's training stream and fixed problems. Two members are at 5e-5 and two at 2.5e-5. It is exploratory: nothing is selected or harvested and no member is carried into the long run. It runs on local cards 0, 1 and 3 as they come free, the first member from now, the second when the gate's census ends and the third when p3 ends, and it stops when the long run needs the cards. At 13 minutes a step a member at 5e-5 reaches step 60 in about 14 hours, which is the first reading of what follows the rise.
 
+## The gate read on the 4B
+
+The census on the untrained 4B ended without a failed step: 30 families, 4 fixed problems, 8 episodes, 960 episodes in 3 hours 40 minutes on one shared card. Its report is `docs/gate/usability-gate-4b.yaml`, committed before any draw reads it.
+
+| | Pass | Fail |
+|---|---|---|
+| The eighteen December families | 11 | 7 |
+| The twelve selection families | 8 | 4 |
+
+- **December families that fail.** Five because the model's episodes end at the given program more than three times in four: circle-packing, congested-routing, maximum-parsimony, project-scheduling and sequence-alignment. Two because the scores of different episodes lie too close together: graph-drawing and orienteering.
+- **Selection families that fail.** Job-shop and strip-packing end at the given program. Closest-string and weighted-tardiness miss the spread by a hair, at 0.048 and 0.049 against 0.05.
+- **What a draw on this gate would give.** Two thirds of eleven December families blind, so seven blind and four for selection, and twelve selection families with the eight older ones that pass. The long run had six blind families.
+- **Invalid results.** In seven families more than half of all turns give an invalid result, four of them December families. An independent audit is reading those records to tell a weak model on a sound problem from a fault in the family. No language model runs for it.
+
+No draw is made before the check-in, and the draw uses the gate of the model that is trained.
+
 ## Work under way
 
 - On Zenith: all four members and one of the gate's shards running, the other shard in the queue. Members p1 and p2 are at steps 11 and 7.
-- On local cards: the twin's member p3, the gate's census on the 4B, and the horizon pilot.
+- On local cards: the twin's member p3 and the horizon pilot, which is being prepared.
+- An audit of the invalid results in the 4B's gate.
