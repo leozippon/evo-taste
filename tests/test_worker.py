@@ -397,7 +397,7 @@ def test_the_run_report_reads_phases_once_and_tabulates_every_committed_probe(tr
             assert (r["phase"], r["effect"]) in ((True, "working"), (False, None))
     monkeypatch.setattr(run_report.phases, "measure", None)  # a second call measures nothing
     assert run_report.readings(trained_run, tmp_path) == readings
-    lines = run_report.table(trained_run, readings).splitlines()
+    lines = run_report.table(trained_run, readings, run_report.probe_records(trained_run)).splitlines()
 
     def section(title: str) -> list[str]:  # a table's rows: from two lines below its title to the next blank line
         rest = lines[next(i for i, line in enumerate(lines) if line.startswith(title)) + 2:]
@@ -479,7 +479,15 @@ def test_the_trajectory_gives_the_lineages_share_of_each_feature_by_step_role_an
     habits = {"a": "works", "b": "never", "c": "works", "d": "inert", "w": "never"}
     found = {(m, step): probe(h, step) for m, h in habits.items() for step in (0, 2)} | {("base", None): probe("", 0)}
     found[("a", 2)][0] = found[("a", 2)][0] | {"phase": None}  # a reading that does not say: left out
-    lines = run_report.trajectory(run_dir, found).splitlines()[2:]
+
+    def answers(habit, step):
+        """At step 2, on two turns of each training problem: a revision keeps much of the last program or little,
+        as the member's habit says, and the time used depends on the turn alone."""
+        return [{"problem": f"t/{k}", "role": "training", "turn": t, "gain": None, "on_counting": None,
+                 "recovers": None, "kept": .9 if habit == "works" else .1, "time": .1 * t}
+                for k in range(12) for t in (1, 2)] if step == 2 else []
+    revised = {(m, step): answers(h, step) for m, h in habits.items() for step in (0, 2)}
+    lines = run_report.trajectory(run_dir, found, revised).splitlines()[2:]
     rows = {tuple(line.split()[:2] + [line[16:30].strip(), line[30:55].strip()]): line.split()[-4:] for line in lines}
     # at step 0 nothing varies on the training families; on the selection families the problem alone decides, so
     # nothing is left within problems for lineages to share
@@ -500,6 +508,10 @@ def test_the_trajectory_gives_the_lineages_share_of_each_feature_by_step_role_an
     assert ("2", "training", "lr 0.0005", "has a phase") not in rows  # c and d both have one: nothing varies
     assert row("2", "training", "lr 0.0005", "has a working phase")[:3] == (24, 0.5, 1.0)
     assert ("2", "training", "all members", "kind: local search") in rows
+    # a revision's reading is read within a problem's turn: a and c against b and d; the turn alone leaves nothing
+    n, share, icc, p = row("2", "training", "all members", "revision: kept")
+    assert (n, share) == (96, 0.5) and icc > 0.99 and p < 0.01
+    assert rows[("2", "training", "all members", "revision: time")][2:] == ["nan", "nan"]
 
 
 def test_describe_gives_a_job_the_model_the_horizon_and_each_member_s_progress(tmp_path, capsys):

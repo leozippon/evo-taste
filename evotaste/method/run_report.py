@@ -29,7 +29,8 @@
    improvement phase and the share of those whose phase works, by role; and at every probe step, for each mechanical
    feature that varies there, how much of its variation lies between lineages (the intraclass correlation of the
    members on values centred by problem, with its p against member labels shuffled within problems,
-   stats.between_lineages), by role, over the members of the population and within each learning-rate stratum.
+   stats.between_lineages), by role, over the members of the population and within each learning-rate stratum. The
+   five readings of section 6 are features too, read on every answer they apply to and centred by problem and turn.
 
 A probe's episodes are read by the program they return (episode.returned), one per episode, but for the outcomes by
 turn, which read every answer. The instrument's readings are made once per probe and kept under DIR/readings-<version>/
@@ -264,10 +265,14 @@ def method(found: dict) -> list[str]:
     return lines
 
 
-def table(run_dir: Path, found: dict) -> str:
-    """Sections 1 to 6 and the first part of 7."""
+def probe_records(run_dir: Path) -> dict[tuple[str, int | None], tuple[list[dict], dict]]:
+    """(member or "base", step) -> (records, summary) of every committed probe, the base model's first."""
+    return {(member, step): (read_jsonl_gz(path), summary) for member, step, path, summary in probe_files(run_dir)}
+
+
+def table(run_dir: Path, found: dict, probes: dict) -> str:
+    """Sections 1 to 6 and the first part of 7, from the readings and the probes (probe_records)."""
     turns = config.load(run_dir / "config.yaml").episode.turns
-    probes = {(member, step): (read_jsonl_gz(path), summary) for member, step, path, summary in probe_files(run_dir)}
     failed = [(member, state["failure"]) for member in member_ids(run_dir)
               if (state := read_json(run_dir / "members" / member / "state.json"))["status"] == "failed"]
     lines = [*cost(run_dir), "", *signal(run_dir, probes), "", *holding(probes, turns), "", *change(run_dir, probes),
@@ -277,23 +282,35 @@ def table(run_dir: Path, found: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def trajectory(run_dir: Path, found: dict) -> str:
-    """Per probe step, role, group of members and mechanical feature: the lineages' share of the variation."""
+def trajectory(run_dir: Path, found: dict, revised: dict) -> str:
+    """Per probe step, role, group of members and mechanical feature: the lineages' share of the variation. The
+    features are those of the method readings `found` of a probe's valid returned programs, within problems, and the
+    readings of every answer `revised` (refine.revisions, by member and step) that they apply to, within a problem's
+    turn."""
     cfg = config.load(run_dir / "config.yaml")
     rate = {m.id: cfg.training_of(m).lr for m in cfg.members if m.role == "member"}
     groups = {"all members": set(rate)}
     if len(set(rate.values())) > 1:
         groups |= {f"lr {lr:g}": {m for m, x in rate.items() if x == lr} for lr in sorted(set(rate.values()))}
     lines = ["Variation between lineages at each probe step (icc: the lineages' share of a feature's variation within "
-             "problems; p against member labels shuffled within problems):",
+             "problems, or for a revision's reading within a problem's turn; p against member labels shuffled there):",
              f"{'step':>4s}  {'role':9s} {'members':13s} {'feature':24s} {'n':>5s} {'share':>6s} {'icc':>7s} {'p':>6s}"]
     for step in sorted({s for _, s in found if s is not None}):
         for role in ROLES:
             for name, ids in groups.items():
-                rows = [(member, r["problem"], f) for member in sorted(ids) for r in found.get((member, step), [])
-                        if r["role"] == role and (f := phases.features(r)) is not None]
-                for feature in (rows[0][2] if rows else ()):
-                    share = between_lineages(*zip(*[(m, p, f[feature]) for m, p, f in rows]))
+                values: dict[str, list] = {}  # feature -> (member, problem or problem's turn, value)
+                for member in sorted(ids):
+                    for r in found.get((member, step), []):
+                        if r["role"] == role and (f := phases.features(r)) is not None:
+                            for feature, v in f.items():
+                                values.setdefault(feature, []).append((member, r["problem"], v))
+                    for x in revised.get((member, step), []):
+                        for k in refine.READINGS:
+                            if x["role"] == role and x[k] is not None:
+                                values.setdefault(f"revision: {k.replace('_', ' ')}", []).append(
+                                    (member, f"{x['problem']} turn {x['turn']}", x[k]))
+                for feature, rows in values.items():
+                    share = between_lineages(*zip(*rows))
                     if share is not None:
                         lines.append(f"{step:4d}  {role:9s} {name:13s} {feature:24s} {share['attempts']:5d} "
                                      f"{share['share']:6.2f} {share['lineages_icc']:7.3f} "
@@ -307,8 +324,9 @@ def main(argv=None) -> None:
     ap.add_argument("--out", type=Path, help="output directory (default results/<name>/run-report)")
     args = ap.parse_args(argv)
     out = args.out or paths.results() / args.run_dir.name / "run-report"
-    found = readings(args.run_dir, out)
-    text = table(args.run_dir, found) + "\n" + trajectory(args.run_dir, found)
+    found, probes = readings(args.run_dir, out), probe_records(args.run_dir)
+    text = table(args.run_dir, found, probes) + "\n" + trajectory(
+        args.run_dir, found, {k: refine.revisions(records) for k, (records, _) in probes.items()})
     out.mkdir(parents=True, exist_ok=True)
     (out / "report.txt").write_text(text)
     print(text, end="")
