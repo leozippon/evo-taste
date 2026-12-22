@@ -333,6 +333,10 @@ A commit writes the new checkpoint of 2.8 GB before the old one goes, so every c
 
 The weights cache is therefore halved to 5 GiB and the supervisors pass the smaller budget, so that a later job start does not fill it up again. A restart then takes about ten minutes longer than with the full third of the model cached. The platform has not stopped a member since 18:30 UTC. A finished member's last checkpoint is copied here, verified and removed there as before.
 
+The session ran from 23:45 to 23:53 UTC. No job was copying from the cache at the time. Removing its largest file (6.0 GB) left 4.40 GiB in 25 files, and free space went from 7.70 to 13.30 GiB. With the budget of 5 the next job start adds one more file of 0.36 GiB and then nothing.
+
+Our 30.3 GiB before the removal were: the four members' checkpoints at 2.80 GB each and one kept adapter of 0.47 GB, the cache at 10.7 GB, the Python environment at 9.9 GB, and under 0.2 GB for everything else. Nothing half-written was found.
+
 ## Work under way
 
 - On Zenith: all four members running, p1 in its probe at step 15, p2 at step 10, p3 and p4 at step 2. One of the gate's two shards has finished and the other is evaluating.
