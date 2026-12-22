@@ -9,6 +9,7 @@ Internal notes on the task environment as it now is: the families and their role
 | `configs/family-roles.yaml` | every family's role, and the seeded draw of the families written in late December |
 | `evotaste/open_tasks/__init__.py` | roles, the registry of families, the blind refusal and its one exception |
 | `evotaste/open_tasks/draw.py` | the draw's command, from a committed gate result |
+| `evotaste/gate.py`, `configs/run/usability-gate.yaml` | the usability gate: its measures and report, and the census run it judges |
 | `evotaste/open_tasks/core.py` | the family interface, strict validity helpers, pieces of generators that families share, answers up to relabelling, the score map, the reference programs, the statement |
 | `evotaste/open_tasks/<family>.py` | one module per family: `FAMILY` (generator, fixed settings, validity check and objective, reference value, statement parts, what the method instruments need) and `draw`, a setting from the family's ranges (every training family has it) |
 | `evotaste/open_tasks/programs/<family>/` | each family's reference programs: `trivial.py`, `standard.py`, `strong.py`, `invalid.py` |
@@ -34,6 +35,8 @@ All commands run from the repository root after `source scripts/env.sh`.
 | Its report (no GPU) | `python -m evotaste.method.report configs/comparison/<name>.yaml [--labels FILE ...] [--boot 1000]` |
 | Refinement census (one card) | `CUDA_VISIBLE_DEVICES=<g> python -m evotaste.evaluate run <name> --adapters base --episodes 8 --tag T` |
 | How an adapter refines in an evaluation (no GPU) | `python -m evotaste.refine report <name> --tag T [--adapter base]` |
+| Usability gate: problems (no GPU), episodes (one card per shard), report (no GPU) | `python -m evotaste.worker prepare usability-gate`, then `python -m evotaste.evaluate run usability-gate --adapters base --episodes 8 [--shard i/n]`, then `python -m evotaste.gate report usability-gate` |
+| The draw (no GPU) | `python -m evotaste.open_tasks.draw usability-gate`, once the gate's report is committed |
 
 ## Families and roles
 
@@ -48,6 +51,19 @@ Every family's role comes from one committed file, `configs/family-roles.yaml`, 
 Training families feed the training stream and the fixed problems; selection families the fixed problems only; blind families nothing but the blind evaluation of a harvest. Until the draw is recorded no family is blind, and the eighteen have no role: `module(name)` and `family(name)` reach them by name, `families()` and `roles()` never list them (`open_tasks.unassigned()` does).
 
 **The draw.** Once the usability gate's result is committed (`docs/gate/<gate>.yaml`, below), `python -m evotaste.open_tasks.draw <gate>` takes as candidates the eighteen that passed, orders them by one sample of their sorted names, `random.Random(stable_seed("family-roles", seed)).sample(names, len(names))` under Python 3.12, makes the first round(2n/3) blind and the rest selection (`open_tasks.drawn`), and adds to the file's draw the gate's name, the gated families that failed, the candidates, and the blind and selection families. A family of the eighteen that failed gets no role, and an old selection family that failed leaves its role. `roles()` refuses a file whose recorded draw is not the seeded draw of the families that passed, one that names a family twice or names an unregistered one, and one that leaves a registered family out. The draw refuses a gate result that is not committed as it is, one without a verdict on every gated family, and a draw already recorded.
+
+**The usability gate** (`evotaste.gate`; the proposal's "Families", step 2) runs before the draw. It is the census run `configs/run/usability-gate.yaml`: the untrained 27B's episodes on the eighteen and on the twelve selection families, four fixed problems of each (the seeded choice a probe of the same fixed seed takes), eight episodes of each problem under the refinement run's episode settings, played by the evaluation stage (`docs/dev/ENGINE_NOTES.md`, "Census runs") and judged by `gate report`, which writes `docs/gate/<gate>.yaml`. That file holds what was played and, per family, the measures below and whether it passes; the same records give the same bytes. An episode's score is the hidden reward of the program it returns.
+
+| Measure | Definition | Passes at |
+|---|---|---|
+| at the given program | share of episodes whose score is at most 0.31 (the given program's 0.3 plus 0.01). A score test, not a turn test: an episode that counts a later program scoring no better also ends here | at most 0.75 |
+| turn 0 | share of episodes that return the given program itself | no threshold |
+| at the top | share of episodes whose score is at least 0.98, within 0.02 of the reference | at most 0.50 |
+| spread | one pooled sample standard deviation per family, over all its episodes' scores less their problem's mean, divisor N − 1 with N the family's episodes (32), not a mean of per-problem deviations | at least 0.05 |
+| flat | over every program of turns 1 to 4 of every episode, returned or not, the given program excluded, that is valid (a hidden reward above 0, not the record's `valid` flag): the pooled share within 0.02 of its problem's most common score. A problem's most common score is the most frequent of its valid rewards rounded to 0.01, a tie going to the lowest; the test uses the unrounded reward. A family without a valid program has no figure and fails | at most 0.75 |
+| invalid | share of turns 1 to 4 without a valid program | no threshold |
+
+The tolerances (0.01, 0.02, 0.02, two decimals) and the thresholds are named constants of `evotaste.gate`, and the report refuses an evaluation that is not the base model's eight episodes of four problems per family, the shape they were set on. These measures reproduce every figure of the calibration, the 27B's census `base-seeded-6144` of the long run's eighteen training and selection families at two decimals, when its records are read under that census's own rule for the returned program (the latest on ties). The proposal's other condition, that a family's reference programs land where they should on the platform, is the self-test's.
 
 **The blind line.** Nothing is generated, built, loaded, scored or self-tested for a blind family. Every entry point reaches a family through `open_tasks.family(name)`, `open_tasks.module(name)` or `open_tasks.families(role)`, which raise `Blind` for one, although its code is registered; the builder, the stream's draw, the scorer and the self-test all go through them, and a test tries each with every blind family.
 
@@ -95,12 +111,12 @@ The sixteen families written in December (their modules' docstrings give the ins
 | facility-location (selection) | `serve(opening, costs, seed)`: facility per customer | Euclidean, opening costs from a range | facility 0 / greedy opening / greedy, then open-close-swap descent |
 | job-shop (selection) | `schedule(jobs, seed)`: start per operation | as Taillard's | index order, each as early as possible / the best cheap schedule, then critical-path exchanges / that, then tabu search |
 | linear-ordering (selection) | `order(matrix, seed)`: row order | random matrices with or without a hidden order | given order / best insertion / insertion, then iterated local search |
-| closest-string (blind) | `closest(strings, alphabet, seed)`: a string | uniform random strings over 4 or 20 letters | the first string / consensus / consensus, then iterated local search |
-| colouring (blind) | `colour(n, edges, seed)`: colour per vertex | random graphs | own colours / DSATUR / DSATUR, then tabu search for one colour fewer |
-| cvrp (blind) | `routes(points, demands, capacity, seed)`: list of routes | as Uchoa et al.'s X set | a vehicle each / sweep / savings, then ruin and recreate |
-| strip-packing (blind) | `place(width, rectangles, seed)`: corner per rectangle | random integer rectangles | rows in given order / first fit decreasing height / best fit on the skyline, then search over orders |
-| tsp (blind) | `tour(points, seed)`: point order | uniform and clustered integer points | given order / nearest neighbour / nearest neighbour, then 2-opt and Or-opt |
-| weighted-tardiness (blind) | `sequence(durations, due, weights, seed)`: job order | as the OR-Library sets | given order / apparent tardiness cost / best ATC, then iterated local search |
+| closest-string (selection, spent blind) | `closest(strings, alphabet, seed)`: a string | uniform random strings over 4 or 20 letters | the first string / consensus / consensus, then iterated local search |
+| colouring (selection, spent blind) | `colour(n, edges, seed)`: colour per vertex | random graphs | own colours / DSATUR / DSATUR, then tabu search for one colour fewer |
+| cvrp (selection, spent blind) | `routes(points, demands, capacity, seed)`: list of routes | as Uchoa et al.'s X set | a vehicle each / sweep / savings, then ruin and recreate |
+| strip-packing (selection, spent blind) | `place(width, rectangles, seed)`: corner per rectangle | random integer rectangles | rows in given order / first fit decreasing height / best fit on the skyline, then search over orders |
+| tsp (selection, spent blind) | `tour(points, seed)`: point order | uniform and clustered integer points | given order / nearest neighbour / nearest neighbour, then 2-opt and Or-opt |
+| weighted-tardiness (selection, spent blind) | `sequence(durations, due, weights, seed)`: job order | as the OR-Library sets | given order / apparent tardiness cost / best ATC, then iterated local search |
 
 Each family has eight fixed settings (`SETTINGS` in its module, with the reasons for what was left out). They were chosen on development seeds so that the standard program lands in its band: the common shapes on which it is optimal or hopeless were left out.
 

@@ -1,0 +1,45 @@
+# The usability gate of the families (docs/design/refinement-run-proposal.md, "Families", step 2; evotaste.gate):
+# the untrained 27B's episodes on the eighteen families written in late December and the twelve selection families,
+# four fixed problems of each (the settings a probe of this fixed seed takes), eight episodes of each problem, under
+# the episode settings of the refinement run. A census run: no members, no training. Schema: evotaste/config.py.
+name: usability-gate
+model: Qwen3.8-27B-FP8
+fixed_seed: 20261129    # the fixed problems of the pilot and the census
+episode:
+  turns: 4
+  max_tokens: 6144
+  context: 32768
+  system: Reason step by step, then give your final answer in exactly the form the problem asks for.
+census:
+  settings: 4
+  families:
+    - circle-packing
+    - common-supersequence
+    - communication-tree
+    - congested-routing
+    - feedback-vertex-set
+    - fixed-charge-transport
+    - graph-drawing
+    - latin-square-completion
+    - layered-crossing
+    - low-autocorrelation
+    - maximum-parsimony
+    - orienteering
+    - pairwise-coverage
+    - project-scheduling
+    - range-assignment
+    - sequence-alignment
+    - target-set-selection
+    - three-index-assignment
+    - blackbox
+    - closest-string
+    - colouring
+    - cvrp
+    - facility-location
+    - job-shop
+    - knapsack
+    - linear-ordering
+    - max-cut
+    - strip-packing
+    - tsp
+    - weighted-tardiness

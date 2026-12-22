@@ -238,7 +238,7 @@ def test_the_fixed_set_holds_every_fixed_setting_of_every_registered_family():
 
 
 def test_a_run_s_problems_are_built_once_and_read_from_its_directory(tmp_path, monkeypatch):
-    monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2))  # two cheap ones
+    monkeypatch.setattr(problems, "fixed_jobs", lambda seed, *choice: problems.stream_jobs(seed, 0, 2))  # two cheap
     monkeypatch.setattr(problems, "WORKERS", 2)
     monkeypatch.setattr(problems, "families", lambda role=None: ["bin-packing", "makespan"])  # planted optima: cheap
     problems.prepare(tmp_path, 5, 7, 2, 3)  # two steps of three problems

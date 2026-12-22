@@ -100,6 +100,8 @@ def ranking(run: Run, tag: str, step: int) -> dict:
 
 def rank(run_dir: Path, tag: str, early_tag: str | None, step: int | None) -> None:
     run = Run(run_dir)
+    if run.cfg.census is not None:
+        raise SystemExit(f"{run.dir} is a census run: it has no members to harvest")
     ranks = any(m.role == "member" for m in run.cfg.members)
     if ranks and early_tag is None:
         raise SystemExit("the run has members to rank: name the evaluation of its early harvest (--early-tag)")

@@ -168,8 +168,8 @@ def play(tokenizer, sampler, model: str, jobs: list[tuple[dict, int]], settings,
     for p, e in jobs:
         hidden, prac = first[p["id"]]
         told = feedback(prac, hidden["program"], p, [prac["reward"]], settings.max_tokens)
-        records.append([{"problem": p["id"], "family": p["family"], "role": roles()[p["family"]], "episode": e,
-                         "turn": 0, "text": given(p), "prompt_tokens": None, "completion_tokens": 0,
+        records.append([{"problem": p["id"], "family": p["family"], "role": roles().get(p["family"]),
+                         "episode": e, "turn": 0, "text": given(p), "prompt_tokens": None, "completion_tokens": 0,
                          "finish_reason": "stop", "logprob": 0.0, **hidden, "practice": prac, "feedback": told,
                          "counts": 0}])
         messages.append([{"role": "system", "content": settings.system},
@@ -186,8 +186,8 @@ def play(tokenizer, sampler, model: str, jobs: list[tuple[dict, int]], settings,
                                                                  _scored([(p, s) for (p, _), s in zip(jobs, samples)]))):
             scores = [r["practice"]["reward"] for r in records[k]] + [prac["reward"]]
             told = feedback(prac, hidden["program"], p, scores, settings.max_tokens)
-            records[k].append({"problem": p["id"], "family": p["family"], "role": roles()[p["family"]], "episode": e,
-                               "turn": t, "text": s.text, "prompt_tokens": len(ids),
+            records[k].append({"problem": p["id"], "family": p["family"], "role": roles().get(p["family"]),
+                               "episode": e, "turn": t, "text": s.text, "prompt_tokens": len(ids),
                                "completion_tokens": len(s.token_ids), "finish_reason": s.finish_reason,
                                "logprob": s.logprob, **hidden, "practice": prac, "feedback": told,
                                "counts": counts(scores)})
@@ -230,8 +230,9 @@ def summary(records: list[dict]) -> dict:
     every score, so that writing a program that runs is not mistaken for solving better."""
     episodes, answers = returned(records), [r for r in records if r["turn"] > 0]
 
-    def by(key: str, what: str) -> dict:
-        return {x: _mean(r[what] for r in episodes if r[key] == x) for x in sorted({r[key] for r in episodes})}
+    def by(key: str, what: str) -> dict:  # (a family without a role, which only a census plays, is in no role's)
+        return {x: _mean(r[what] for r in episodes if r[key] == x)
+                for x in sorted({r[key] for r in episodes} - {None})}
 
     return {"episodes": len(episodes), "score": _mean(r["reward"] for r in episodes),
             "valid": _mean(r["valid"] for r in episodes), "score_by_role": by("role", "reward"),

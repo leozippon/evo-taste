@@ -27,7 +27,7 @@ def workdir(tmp_path, monkeypatch, base_model):
     """A repository root with a models file, a run config, and stand-ins for the tokenizer, the problem builder (two
     fixed problems; problems that only the stub scorer can score), the scorer and the server."""
     monkeypatch.chdir(tmp_path)
-    for cached in (problems.fixed, problems.probe, problems.stream):  # keyed by the relative path runs/r
+    for cached in (problems._fixed, problems.probe, problems.stream):  # keyed by the relative path runs/r
         cached.cache_clear()
     (tmp_path / "configs").mkdir()
     (tmp_path / "configs" / "models.yaml").write_text(yaml.safe_dump({"tiny": TINY_PROFILE}))
@@ -37,7 +37,7 @@ def workdir(tmp_path, monkeypatch, base_model):
     (tmp_path / "models" / "tiny" / "config.json").write_text("{}")
     monkeypatch.setattr(worker, "Run", engine_fakes.FakeRun)
     monkeypatch.setattr(worker, "revision", lambda name: "rev")
-    monkeypatch.setattr(problems, "fixed_jobs", lambda seed: problems.stream_jobs(seed, 0, 2))
+    monkeypatch.setattr(problems, "fixed_jobs", lambda seed, *choice: problems.stream_jobs(seed, 0, 2))
     monkeypatch.setattr(problems, "build", lambda jobs, **how: (engine_fakes.stub_problem(j[0], j[1]) for j in jobs))
     monkeypatch.setattr(episode, "score_attempts", engine_fakes.stub_scores)
     served = []  # the label of every server started, and "trainer" for every policy loaded, in order
@@ -123,8 +123,8 @@ def test_probes_use_a_recorded_choice_of_fixed_settings_and_evaluation_uses_them
                                                                                     monkeypatch):
     tmp_path, _ = workdir
     families = ("makespan", "set-cover", "knapsack")  # four fixed settings of each
-    monkeypatch.setattr(problems, "fixed_jobs", lambda seed: [(f"{f}/s{i}", f, f"s{i}", {}, "t", ()) for f in families
-                                                              for i in range(4)])
+    monkeypatch.setattr(problems, "fixed_jobs", lambda seed, *choice: [(f"{f}/s{i}", f, f"s{i}", {}, "t", ())
+                                                                       for f in families for i in range(4)])
     config = {**CONFIG, "probes": {**CONFIG["probes"], "settings": 2}}
     (tmp_path / "configs" / "run" / "r.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
     worker.prepare("r", {})
@@ -155,7 +155,7 @@ def test_probes_use_a_recorded_choice_of_fixed_settings_and_evaluation_uses_them
         others.add(tuple(read_json(problems.probe_path(run_dir))["problems"]))
     assert len(others) > 1 and all(len(o) == 6 for o in others)
     problems.probe_path(run_dir).unlink()
-    with pytest.raises(ValueError, match="probes.settings is 5, but makespan has 4 fixed problems"):
+    with pytest.raises(ValueError, match="5 fixed settings of makespan asked for; it has 4"):
         problems.choose_probe(run_dir, 5, 5)
     problems.probe.cache_clear()
     with pytest.raises(RuntimeError, match="records which fixed problems the probes use"):

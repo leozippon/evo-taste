@@ -12,7 +12,9 @@ member's files, describe a run, or record a prepared run's move to later code.
 A run is named: its directory is <name>/ under the runs root (evotaste.paths).
 
 Run from the repository root with the GPU pinned by CUDA_VISIBLE_DEVICES: `prepare` needs one (for the base model's
-probe; the run's problems are built on CPU before it is used), and so does `run`. `prepare` builds the fixed problems
+probe; the run's problems are built on CPU before it is used), and so does `run`. A census run (config.Census) has
+no members, stream or probe: `prepare` builds its fixed problems on CPU alone, and `evaluate run --adapters base` plays
+them. `prepare` builds the fixed problems
 and the whole training stream, or with --stream-steps its first N steps; `stream` builds the rest, or up to step N,
 and may run while members train. A member that reaches a step that is not built stops with an error. After each
 committed step `run` prints one line, `member <id> committed step <T> of <N>`, on standard output. `check` plays the
@@ -53,7 +55,8 @@ def run_server(run: Run, overrides: dict, label: str) -> Server:
     settings = dataclasses.replace(run.cfg.server, **overrides)
     log.info("server settings (footprint and speed only, never results): %s%s", dataclasses.asdict(settings),
              f"; set at launch: {sorted(overrides)}" if overrides else "")
-    return Server(paths.model(run.cfg.model), run.cfg.model, settings, run.cfg.lora.rank,
+    rank = None if run.cfg.census is not None else run.cfg.lora.rank  # a census serves no adapter
+    return Server(paths.model(run.cfg.model), run.cfg.model, settings, rank,
                   paths.logs() / run.cfg.name / f"vllm-{label}-{os.getpid()}.log",
                   max_model_len=run.cfg.episode.context, extra_args=run.cfg.profile.server_args)
 
@@ -91,6 +94,8 @@ def build_stream(run: Run, steps: int | None, builders: int) -> None:
     """Build what the run's problems lack up to step `steps` of the training stream (default: all of it), `builders`
     processes at a time."""
     cfg = run.cfg
+    if cfg.census is not None:
+        raise SystemExit(f"{run.dir} is a census run: it has no training stream")
     if steps is not None and not 0 <= steps <= cfg.training.steps:
         raise SystemExit(f"the run has {cfg.training.steps} steps; {steps} asked for")
     if builders < 1:
@@ -105,9 +110,14 @@ def prepare(name: str, overrides: dict, stream_steps: int | None = None, builder
     """Freeze the config, build the run's problems on CPU (the fixed set and the training stream, or its first
     `stream_steps` steps), record which fixed problems the probes use, and record the base model's episodes on those
     (member.probe): every member's reference. The base probe's summary is written last and marks the run as prepared;
-    a prepare that was interrupted continues where it stopped."""
+    a prepare that was interrupted continues where it stopped. A census run's is its fixed problems alone (no GPU)."""
     run = Run(freeze(name))
     cfg = run.cfg
+    if cfg.census is not None:
+        problems.prepare_fixed(run.dir, cfg.fixed_seed, cfg.census.families and list(cfg.census.families),
+                               cfg.census.settings, builders)
+        log.info("census run %s prepared: %d fixed problems", run.dir, len(run.fixed))
+        return
     build_stream(run, stream_steps, builders)
     problems.choose_probe(run.dir, cfg.fixed_seed, cfg.probes.settings)
     if not (run.dir / "base" / "probe_summary.json").exists():
@@ -165,8 +175,8 @@ def adopt(run_dir: Path, reason: str) -> None:
 
 def describe(name: str) -> dict:
     """What a job needs to know about a run, from its frozen config once it is prepared and from its source config
-    before: the model's name, the horizon (steps of a member's course) and every member with its step and whether it
-    is done (its course completed), ended (failed) or still to run."""
+    before: the model's name, the horizon (steps of a member's course, 0 for a census run) and every member with its
+    step and whether it is done (its course completed), ended (failed) or still to run."""
     run_dir = paths.run(name)
     frozen = run_dir / "config.yaml"
     cfg = config.load(frozen if frozen.exists() else config.RUN_CONFIGS / f"{name}.yaml")
@@ -176,7 +186,8 @@ def describe(name: str) -> dict:
         s = load_state(run_dir, m.id)
         members.append({"id": m.id, "status": "to run" if s is None else status.get(s.status, "to run"),
                         "step": 0 if s is None else s.step})
-    return {"run": cfg.name, "model": cfg.model, "steps": cfg.training.steps, "members": members}
+    return {"run": cfg.name, "model": cfg.model, "steps": 0 if cfg.training is None else cfg.training.steps,
+            "members": members}
 
 
 # -- run -----------------------------------------------------------------------------------------------------------

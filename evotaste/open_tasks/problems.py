@@ -10,7 +10,9 @@ with their anchors, what an episode's feedback reports on) and the limits of a r
   fixed set   every fixed setting (FAMILY.settings) of every registered training and selection family, with
               instances from the run's `fixed_seed`: the same problems for every run with that seed. Evaluation
               uses all of it; probes all of it or, if the run says so, a seeded choice of settings per family
-              (`choose_probe`), recorded in the run when it is prepared
+              (`choose_probe`), recorded in the run when it is prepared. A census run's fixed set is that of the
+              families it names, all their fixed settings or the same seeded choice; a family without a role is
+              reached there by name, and a blind family is refused when the set is built and whenever it is read
   stream      problem j of step t is of training family F[(t * per_step + j) mod |F|] (families in equal shares, F
               sorted, per_step the run's problems per step), with a setting drawn from the family's ranges (its
               module's `draw`), redrawn while it is one of the fixed settings, and fresh instances, all from seeds of
@@ -113,11 +115,23 @@ def builders(seal=None, processes: int = WORKERS) -> concurrent.futures.ProcessP
                                                   initargs=(open_tasks.ROLES_FILE, seal))
 
 
-def fixed_jobs(seed: int, names: list[str] | None = None) -> list[tuple]:
+def choose(fixed_seed: int, name: str, ids: list[str], n: int) -> list[str]:
+    """A seeded choice of n of a family's fixed problems (by id), the same for a run's probes and a census."""
+    if n > len(ids):
+        raise ValueError(f"{n} fixed settings of {name} asked for; it has {len(ids)}")
+    return random.Random(stable_seed("open-tasks-probe", fixed_seed, name)).sample(sorted(ids), n)
+
+
+def fixed_jobs(seed: int, names: list[str] | None = None, settings: int | None = None) -> list[tuple]:
     """The build jobs of the fixed set: every fixed setting of the families `names` (default: every registered
-    training and selection family)."""
-    return [(f"{name}/{setting}", name, setting, params, "open-tasks", (seed, name, setting))
-            for name in (families() if names is None else names) for setting, params in family(name).settings.items()]
+    training and selection family), or `settings` of each (`choose`)."""
+    jobs = []
+    for name in families() if names is None else names:
+        ids = {f"{name}/{setting}": (setting, params) for setting, params in family(name).settings.items()}
+        chosen = set(ids if settings is None else choose(seed, name, list(ids), settings))
+        jobs += [(uid, name, setting, params, "open-tasks", (seed, name, setting))
+                 for uid, (setting, params) in ids.items() if uid in chosen]
+    return jobs
 
 
 def draw_setting(name: str, rng: random.Random) -> dict:
@@ -156,14 +170,20 @@ def step_path(run_dir: Path, step: int) -> Path:
     return Path(run_dir) / DIR / "stream" / f"step_{step:06d}.jsonl.gz"
 
 
-def prepare(run_dir: Path, fixed_seed: int, stream_seed: int, steps: int, per_step: int,
-            processes: int = WORKERS) -> None:
-    """Build what the run directory lacks: the fixed set, and the problems of each of the first `steps` steps (a
-    file per step, written atomically when complete). Existing files are the run's problems and are kept."""
+def prepare_fixed(run_dir: Path, fixed_seed: int, names: list[str] | None = None, settings: int | None = None,
+                  processes: int = WORKERS) -> None:
+    """Build the run's fixed set (`fixed_jobs`) unless it has one, which is the run's and is kept."""
     if not fixed_path(run_dir).exists():
-        jobs = fixed_jobs(fixed_seed)
+        jobs = fixed_jobs(fixed_seed, names, settings)
         log.info("building the fixed set: %d problems of %d families", len(jobs), len({j[1] for j in jobs}))
         write_jsonl_gz(fixed_path(run_dir), list(build(jobs, processes=processes)))
+
+
+def prepare(run_dir: Path, fixed_seed: int, stream_seed: int, steps: int, per_step: int,
+            processes: int = WORKERS) -> None:
+    """Build what a training run's directory lacks: the fixed set, and the problems of each of the first `steps` steps
+    (a file per step, written atomically when complete). Existing files are the run's problems and are kept."""
+    prepare_fixed(run_dir, fixed_seed, processes=processes)
     todo = [t for t in range(steps) if not step_path(run_dir, t).exists()]
     if not todo:
         return
@@ -174,9 +194,19 @@ def prepare(run_dir: Path, fixed_seed: int, stream_seed: int, steps: int, per_st
         log.info("training stream step %d written", t)
 
 
-@functools.lru_cache(maxsize=1)
 def fixed(run_dir: Path) -> tuple[dict, ...]:
-    """The run's fixed set, in order."""
+    """The run's fixed set, in order. Refused if it holds problems of a family that has become blind since it was
+    built (a census run prepared before the draw)."""
+    out = _fixed(run_dir)
+    blind = sorted({p["family"] for p in out if open_tasks.roles().get(p["family"]) == "blind"})
+    if blind:
+        raise open_tasks.Blind(f"{fixed_path(run_dir)} holds problems of the blind families {', '.join(blind)}: "
+                               "nothing may be run on them")
+    return out
+
+
+@functools.lru_cache(maxsize=1)
+def _fixed(run_dir: Path) -> tuple[dict, ...]:
     path = fixed_path(run_dir)
     if not path.exists():
         raise RuntimeError(f"{path} is missing: `worker prepare` builds a run's problems")
@@ -193,10 +223,7 @@ def choose_probe(run_dir: Path, fixed_seed: int, settings: int | None) -> None:
         by_family.setdefault(p["family"], []).append(p["id"])
     chosen = set()
     for name, ids in by_family.items():
-        if settings is not None and settings > len(ids):
-            raise ValueError(f"probes.settings is {settings}, but {name} has {len(ids)} fixed problems")
-        chosen |= set(ids if settings is None else
-                      random.Random(stable_seed("open-tasks-probe", fixed_seed, name)).sample(sorted(ids), settings))
+        chosen |= set(ids if settings is None else choose(fixed_seed, name, ids, settings))
     write_json(probe_path(run_dir), {"settings": settings,
                                      "problems": [p["id"] for p in fixed(run_dir) if p["id"] in chosen]})
 

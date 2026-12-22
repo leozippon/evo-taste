@@ -14,6 +14,7 @@ Internal notes on the training engine as it now is: how a run is prepared, train
 | `evotaste/sampler.py` | the vLLM server, seeded generation, adapter versions |
 | `evotaste/evaluate.py` | evaluation of adapters on the fixed problems, by episodes |
 | `evotaste/refine.py` | the report on how one adapter's episodes in an evaluation refine their programs |
+| `evotaste/gate.py` | the usability gate of families: its measures on a census run's evaluation, and its report |
 | `evotaste/harvest.py` | the harvest: the ranking and its manifest, the guarded evaluation on the blind families, method read on its attempts, the report |
 | `evotaste/stages.py` | resumable stages: a manifest and chunk files (evaluation, the judge) |
 | `evotaste/prompts.py`, `seeds.py`, `records.py`, `cli.py` | the prompt, seeds, file helpers, logging and the code's revision |
@@ -27,7 +28,7 @@ All commands run from the repository root after `source scripts/env.sh`, with th
 
 | Step | Command | Cards |
 |---|---|---|
-| Prepare a run | `python -m evotaste.worker prepare <name> [--stream-steps N] [--builders N] [server overrides]` | one, after the problems are built on CPU |
+| Prepare a run | `python -m evotaste.worker prepare <name> [--stream-steps N] [--builders N] [server overrides]` | one, after the problems are built on CPU; none for a census run |
 | Build the training stream further | `python -m evotaste.worker stream <name> [--steps N] [--builders N]` | none |
 | Run or resume a member | `python -m evotaste.worker run <name> --member <id> [server overrides]` | one |
 | List a member's committed files by class | `python -m evotaste.worker files <name> --member <id>` | none |
@@ -35,6 +36,7 @@ All commands run from the repository root after `source scripts/env.sh`, with th
 | Describe a run for job tooling | `python -m evotaste.worker describe <name>` | none |
 | Evaluate | `python -m evotaste.evaluate run <name> --adapters base,m00@300,population@300 --episodes 8 [--shard i/n] [--tag T] [--chunk 8] [server overrides]` | one per shard |
 | How an adapter refines its programs in an evaluation | `python -m evotaste.refine report <name> --tag T [--adapter base]` | none |
+| Judge the usability gate's evaluation | `python -m evotaste.gate report <gate> [--tag x8]` | none |
 | A run at a glance | `python -m evotaste.method.run_report <name>` | none |
 | Rank the members and write the harvest manifest | `python -m evotaste.harvest rank <name> --tag T [--early-tag E] [--step S]` | none |
 | Evaluate the committed manifest's adapters on the blind families | `python -m evotaste.harvest blind <name> [--shard i/n] [--chunk 32] [server overrides]` | one per shard |
@@ -43,7 +45,7 @@ All commands run from the repository root after `source scripts/env.sh`, with th
 
 One process advances one member. After each committed step `run` prints exactly one line on standard output, `member <id> committed step <T> of <N>`, flushed; nothing else prints that form. It exits normally when the member is done or has failed by the run's rules (after the probe of the last step, or at the failure), and with an error for anything else; starting it again resumes the member. `files` prints the member's committed files by class as JSON (On-disk layout).
 
-`describe` prints one line of JSON and nothing else: the run's name, its model's name (also its directory in the model store), the horizon `steps`, and every member with its committed step and its status, `done` (its course is complete), `ended` (it failed) or `to run`. It reads the frozen config once the run is prepared and the source config `configs/run/<name>.yaml` before, so the job that prepares a run can learn which model to fetch.
+`describe` prints one line of JSON and nothing else: the run's name, its model's name (also its directory in the model store), the horizon `steps` (0 for a census run), and every member with its committed step and its status, `done` (its course is complete), `ended` (it failed) or `to run`. It reads the frozen config once the run is prepared and the source config `configs/run/<name>.yaml` before, so the job that prepares a run can learn which model to fetch.
 
 Server overrides are `--kv-cache SIZE`, `--max-loras N` and `--gpu-memory-utilization F`: they replace the run's server settings for one process and change memory footprint and speed, never results. Resuming is the same `run` command again. The method comparison's commands are in `docs/dev/OPEN_TASKS_NOTES.md`.
 
@@ -61,20 +63,23 @@ A run config is YAML; unknown keys, missing required keys and wrongly typed valu
 |---|---|---|
 | `name` | required | the run's name, the same as its config's file name: its directories under the runs, logs and results roots |
 | `model` | required | the name of a model profile in `configs/models.yaml` |
-| `seed` | required | the training stream |
+| `seed` | required in a training run | the training stream |
 | `fixed_seed` | required | the fixed problems of probes and evaluation; runs with one fixed seed share them |
 | `episode.turns`, `.max_tokens`, `.context`, `.system` | required | an episode's turns, the token limit of an answer, the server's context, and the system sentence (`docs/dev/OPEN_TASKS_NOTES.md`, "Episodes"); sampling is always at temperature 1, top-p 1 |
-| `training.steps`, `.problems`, `.episodes`, `.lr` | required | updates, problems per step (the same for every member), episodes of each problem (at least 2), learning rate |
-| `training.keep` | required | the steps after which the adapter is kept for evaluation, increasing, from 1 to `steps` |
-| `probes.every`, `.episodes` | required | probe every E steps and after the last step, by this many episodes of each probe problem |
+| `training.steps`, `.problems`, `.episodes`, `.lr` | required in a training run | updates, problems per step (the same for every member), episodes of each problem (at least 2), learning rate |
+| `training.keep` | required in a training run | the steps after which the adapter is kept for evaluation, increasing, from 1 to `steps` |
+| `probes.every`, `.episodes` | required in a training run | probe every E steps and after the last step, by this many episodes of each probe problem |
 | `probes.settings` | all | how many of each family's fixed settings a probe uses; evaluation always uses all |
-| `members` | required | list of `{id, seed, role?, overrides?}` |
+| `members` | required in a training run | list of `{id, seed, role?, overrides?}` |
+| `census.families`, `.settings` | every training and selection family, every fixed setting | a census run's fixed problems (Census runs) |
 | `server.*` | the profile's | `kv_cache`, `gpu_memory_utilization`, `max_num_seqs`, `max_num_batched_tokens`, `max_loras` |
 | `lora.rank`, `.alpha` | 32, 64 | LoRA on every module the profile's `lora_targets` names |
 | `trainer.token_budget`, `.shared_prefix` | the profile's | padded tokens per micro-batch, and whether rows with the same prompt share one copy of it |
 | `trainer.grad_checkpointing`, `.max_grad_norm`, `.weight_decay` | true, 1.0, 0.0 | AdamW (betas 0.9/0.999, eps 1e-8) with gradient clipping |
 
 A member id uses letters, digits, `_` and `-`, and is not `base` or `population`. `seed` gives the LoRA initialisation and every sampling seed; seeds must be distinct within a run, since two members with one seed would share their initialisation and draw with common random numbers. `overrides` gives one member its own learning rate (`lr`), and nothing else: a second learning rate is `overrides: {lr: 2.5e-5}`. `role` is `member` (the default: of the population, ranked by the harvest) or `baseline` (trained, probed and evaluated like a member, listed apart and never ranked). Nothing else distinguishes members: every member takes the same steps of the same problems.
+
+**Census runs.** A run with a `census` block and none of `seed`, `training`, `probes`, `members`, `lora` and `trainer` is a census run: a set of fixed problems on which `evaluate run --adapters base` plays the served model's episodes, with no member and no trainer. Its fixed problems are every fixed setting of `census.families` (default: every training and selection family), or `census.settings` of each, the seeded choice a probe of the same fixed seed takes (`problems.choose`). A family without a role is reached there by name. `prepare` builds the problems on CPU and starts no server, `stream` refuses the run, `describe` gives it the horizon 0 and no member, and its server has no adapter support. Its model's profile needs only the server's keys. The usability gate is one (`configs/run/usability-gate.yaml`; `docs/dev/OPEN_TASKS_NOTES.md`, "Families and roles"), and so is a census of another served model. A blind family is refused when a census is built and whenever a fixed set that holds its problems is read, so a census prepared before the draw cannot play a family the draw made blind.
 
 A run cannot be extended or changed after it is prepared: the population is the set of members started. The long-horizon run of the protocol was `configs/run/long-1.yaml`, kept at the tag `single-attempt-engine-2026-12-21`.
 
@@ -84,7 +89,7 @@ A run cannot be extended or changed after it is prepared: the population is the 
 
 The engine supports two models on purpose. The long-horizon run trained the 4B on one card. The 27B in 8-bit storage is the model of the next run on 80 GB cards; on this machine it is the judge of the method comparison. Every member runs on one card of its own, where its server and its trainer take turns (A step on its card, below), so a profile's server settings are those of the card alone. Nothing in the engine is there for the 27B alone but the profile keys `loader`, `allocator`, `adapter_prefix` and `packed_rows` and `evotaste/fp8.py`.
 
-Everything that depends on the base model is one entry of `configs/models.yaml`, selected by the run's `model`; the engine refuses a model without one. The model's name is also the name of its directory in the model store (`EVOTASTE_MODELS`, below) and the name the server gives the base model. Nothing is fetched from a hub: a directory without a model stops the command, and `scripts/env.sh` puts the Hugging Face libraries offline.
+Everything that depends on the base model is one entry of `configs/models.yaml`, selected by the run's `model`; the engine refuses a model without one. A model that is only served (in a census run, as the judge) needs `thinking_switch`, `server_args` and `server` alone; the trainer's keys, `lora_targets` to `check` in the table below with `allocator` optional, are given all together or not at all, and a training run needs them. The model's name is also the name of its directory in the model store (`EVOTASTE_MODELS`, below) and the name the server gives the base model. Nothing is fetched from a hub: a directory without a model stops the command, and `scripts/env.sh` puts the Hugging Face libraries offline.
 
 | Key | Meaning |
 |---|---|
@@ -164,7 +169,7 @@ The member owns its card, so running out of GPU memory there is a defect: it sto
 
 ## Evaluation
 
-`evaluate run` evaluates adapters named as `base`, a member (its last kept adapter), `<member>@<step>` (the adapter kept at a step `training.keep` names) or `population@S` (every member's and baseline's last kept adapter at or before step S, so that a member that failed earlier takes part with what it has; a member without any kept adapter stops the command), each playing `--episodes` episodes of every fixed problem under the run's episode settings, from the given program as in training. Turn t of episode e is drawn with seed `stable_seed("eval", adapter content hash or "base", problem id, e, t)`, the same in every shard and under any label of the same adapter. The base model is the adapter-free member: its evaluation is the reference of every comparison, and its evaluation by eight episodes is the refinement census (`docs/dev/OPEN_TASKS_NOTES.md`, "The refinement census"). A reader of an evaluation's scores reads each episode's returned program (`episode.returned`), so an adapter's score is the mean reward of its episodes.
+`evaluate run` evaluates adapters named as `base`, a member (its last kept adapter), `<member>@<step>` (the adapter kept at a step `training.keep` names) or `population@S` (every member's and baseline's last kept adapter at or before step S, so that a member that failed earlier takes part with what it has; a member without any kept adapter stops the command), each playing `--episodes` episodes of every fixed problem under the run's episode settings, from the given program as in training. Turn t of episode e is drawn with seed `stable_seed("eval", adapter content hash or "base", problem id, e, t)`, the same in every shard and under any label of the same adapter. The base model is the adapter-free member: its evaluation is the reference of every comparison, and its evaluation by eight episodes is the refinement census (`docs/dev/OPEN_TASKS_NOTES.md`, "The refinement census"). A reader of an evaluation's scores reads each episode's returned program (`episode.returned`), so an adapter's score is the mean reward of its episodes. A census run is evaluated the same way with `base` alone (Run configuration, "Census runs"); the records of a family without a role have the role null, and the summary's figures by role leave it out.
 
 An evaluation is a stage (`evotaste/stages.py`) under `runs/<name>/eval/<tag>/` (default tag `x<episodes>`): its jobs are the (adapter, problem) pairs in order, in chunks of `--chunk` pairs (default 8), each chunk played through all its episodes' turns. Two chunks are in flight, and a chunk is written atomically once all its episodes are played and scored. A killed evaluation therefore loses at most the chunks in flight, the same command resumes it, and `--shard i/n` takes the chunks whose index is i mod n. The manifest holds the SHA-256 of the problems, the scoring version, every adapter's content hash, the number of episodes and the run's `episode` block (turns, token limit, context, system sentence and the words of the episode): a tag is one such grid, and anything else under the same tag is refused. The process that finds every chunk present writes `summary.json`. The tag `blind` is the blind evaluation's and is refused here.
 

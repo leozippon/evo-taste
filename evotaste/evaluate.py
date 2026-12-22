@@ -8,7 +8,8 @@ alone (its last kept adapter) or `population@<step>` (every member's last kept a
 a member that failed earlier takes part with what it has). Every adapter plays `episodes` episodes of every problem,
 under the run's episode settings; turn t of episode e of a problem is drawn with seed stable_seed("eval", the adapter's
 hash or "base", the problem's id, e, t), the same in every shard and under any label of the same adapter. The census of
-the base model is `--adapters base --episodes 8`, and `evotaste.refine` reports on it.
+the base model is `--adapters base --episodes 8`, and `evotaste.refine` reports on it. A census run (config.Census) is
+evaluated the same way, with the base model alone: that is how the usability gate (evotaste.gate) plays its families.
 
 An evaluation is a stage (evotaste.stages) in runs/<name>/eval/<tag>/: its jobs are the (adapter, problem) pairs,
 played chunk by chunk through all their turns, so a killed evaluation loses the chunks in flight and the same command
@@ -89,8 +90,8 @@ def evaluate(run: Run, out: Path, tasks: list[dict], tasks_sha256: str, labels: 
              chunk: int, overrides: dict, **more) -> None:
     """The evaluation stage `out`: every adapter of `labels` plays `episodes` episodes of every problem of `tasks`.
     `more` joins the stage's settings."""
-    if episodes < 1 or chunk < 1:
-        raise SystemExit("episodes and chunk must be at least 1")
+    if episodes < 1 or chunk < 1 or not labels:
+        raise SystemExit("episodes and chunk must be at least 1, and an adapter must be named")
     paths = {label: resolve_adapter(run, label) for label in labels}
     hashes = {label: None if path is None else adapter_sha256(path) for label, path in paths.items()}
     settings = {"run": run.cfg.name, "problems_sha256": tasks_sha256, "scoring": SCORING, "adapters": hashes,

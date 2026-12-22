@@ -86,9 +86,13 @@ def test_refusals(change, match):
 
 
 def test_a_config_needs_every_required_key():
-    for key in ("name", "model", "seed", "fixed_seed", "episode", "training", "probes", "members"):
+    for key in ("name", "model", "fixed_seed", "episode"):
         data = {k: v for k, v in BASE.items() if k != key}
         with pytest.raises(ValueError, match="missing required keys"):
+            config.parse(data)
+    for key in config.TRAINING_KEYS:
+        data = {k: v for k, v in BASE.items() if k != key}
+        with pytest.raises(ValueError, match=f"a training run gives .* missing .'{key}'."):
             config.parse(data)
     for section, keys in (("episode", ("turns", "max_tokens", "context", "system")),
                           ("training", ("episodes", "lr", "keep")), ("probes", ("every", "episodes"))):
@@ -118,6 +122,28 @@ def test_model_profiles():
                        ({"check": {"token_mean_abs": 0, "seq_abs_per_token": 0.1}}, "absolute limits")):
         with pytest.raises(ValueError, match=match):
             config.parse_profile({**TINY_PROFILE, **bad}, "p")
+
+
+SERVED = {k: TINY_PROFILE[k] for k in ("thinking_switch", "server_args", "server")}  # a profile without a trainer
+CENSUS = {"name": "g", "model": "tiny", "fixed_seed": 1, "profile": SERVED, "episode": EPISODE,
+          "census": {"families": ["makespan", "circle-packing"], "settings": 4}}
+
+
+def test_a_census_run_has_no_members_and_its_model_needs_no_trainer():
+    cfg = config.parse(copy.deepcopy(CENSUS))
+    assert cfg.census == config.Census(("makespan", "circle-packing"), 4) and cfg.members == ()
+    assert cfg.training is None and not cfg.profile.trains and cfg.server == config.Server(**SERVED["server"])
+    assert config.parse({**CENSUS, "census": {}}).census == config.Census()  # every family, every fixed setting
+    for key, value in [*((k, BASE[k]) for k in config.TRAINING_KEYS), ("lora", {"rank": 8}), ("trainer", {})]:
+        with pytest.raises(ValueError, match=f"a census run has no members .* gives .'{key}'."):
+            config.parse({**CENSUS, key: value})
+    for census in ({"settings": 0}, {"families": []}, {"families": ["makespan", "makespan"]}):
+        with pytest.raises(ValueError, match="config.census"):
+            config.parse({**CENSUS, "census": census})
+    with pytest.raises(ValueError, match="a training run needs the trainer's settings"):
+        config.parse({**BASE, "profile": SERVED})
+    with pytest.raises(ValueError, match=r"given all together or not at all; missing \['check'\]"):
+        config.parse_profile({k: v for k, v in TINY_PROFILE.items() if k != "check"}, "p")
 
 
 def test_weights_are_a_directory_of_the_model_store_and_nothing_is_fetched(tmp_path, monkeypatch):
