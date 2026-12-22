@@ -109,3 +109,26 @@ def test_a_job_that_is_not_ours_is_never_cancelled(monkeypatch, tmp_path):
     with pytest.raises(SystemExit, match="not one of ours"):
         zenith.cancel("f" * 25)
     assert [m for m, _ in calls] == ["GET"]
+
+
+def test_an_evaluation_runs_as_shards_kept_alive_like_members(platform):
+    platform({"shard0": ["STOPPED", "SUCCEEDED"], "shard1": ["FAILED", "SUCCEEDED"]})
+    with pytest.raises(SystemExit) as end:
+        members.main(["gate", "--shards", "2", "--revision", NEW, "--max-jobs", "2", "--",
+                      "--adapters", "base", "--episodes", "8"])
+    assert end.value.code == 0
+    sent = sorted((s["name"], s["revision"], s["body"]["entrypoint"].split("/job.sh ")[1])
+                  for s in zenith.submissions().values())
+    assert sent == [(f"evotaste-gate-shard{i}", NEW, "bash scripts/zenith/engine.sh gate python -m evotaste.evaluate "
+                     f"run gate --adapters base --episodes 8 --shard {i}/2") for i in (0, 1) for _ in range(2)]
+
+
+@pytest.mark.parametrize("argv", (["gate", "--shards", "2", "--revision", "r", "--max-jobs", "1"],
+                                  ["gate", "--shards", "2", "--revision", "r", "--max-jobs", "1", "--", "--episodes",
+                                   "8", "--shard", "0/2"],
+                                  ["gate", "--members", "m00", "--revision", "r", "--max-jobs", "1", "--", "x"],
+                                  ["gate", "--members", "m00", "--shards", "2", "--revision", "r", "--max-jobs", "1"]))
+def test_a_shard_without_the_evaluation_or_with_its_own_shard_and_mixed_units_are_refused(argv):
+    with pytest.raises(SystemExit) as end:
+        members.main(argv)
+    assert end.value.code == 2

@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Keep one low-priority one-card job per member of a run on Zenith until every member is done.
+"""Keep one low-priority one-card job per member of a run, or per shard of an evaluation, on Zenith until every one
+is done.
 
   python3 scripts/zenith/members.py RUN --members m00,m01,... --revision REV --max-jobs N [--max-failures K]
                                     [--env NAME=VALUE]... [--stand-in]
+  python3 scripts/zenith/members.py RUN --shards N --revision REV --max-jobs N [--max-failures K]
+                                    [--env NAME=VALUE]... -- EVALUATION-ARGS...
 
 Member M of run RUN is the job `evotaste-RUN-M`, which runs `python -m evotaste.worker run RUN --member M` through
-scripts/zenith/engine.sh, or with --stand-in a harmless stand-in that needs no model (scripts/zenith/standin.sh). One OS
-process reads the platform's job list every POLL_S seconds and acts on how each member's last job ended:
+scripts/zenith/engine.sh, or with --stand-in a harmless stand-in that needs no model (scripts/zenith/standin.sh). With
+--shards, shard i is the job `evotaste-RUN-shard<i>`, which runs `python -m evotaste.evaluate run RUN EVALUATION-ARGS
+--shard i/N` through engine.sh; an evaluation resumes by chunks, so a shard is kept alive the way a member is. Below,
+a member is either. One OS process reads the platform's job list every POLL_S seconds and acts on how each member's
+last job ended:
 
 - done (the worker exited 0: the member is done or ended by the run's own rules): never submitted again;
 - failed (the worker exited non-zero, our fault): submitted again, until K failures in a row, then left with a message;
@@ -47,6 +53,14 @@ def command(run: str, member: str) -> list[str]:
 
 def stand_in(run: str, member: str) -> list[str]:
     return ["bash", "scripts/zenith/standin.sh", run, member]
+
+
+def shards(n: int, evaluation: list[str]):
+    """The members of an evaluation in `n` shards and their job command."""
+    def job_command(run: str, member: str) -> list[str]:
+        return ["bash", "scripts/zenith/engine.sh", run, "python", "-m", "evotaste.evaluate", "run", run, *evaluation,
+                "--shard", f"{member.removeprefix('shard')}/{n}"]
+    return [f"shard{i}" for i in range(n)], job_command
 
 
 def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple[str, str]:
@@ -126,20 +140,32 @@ def say(text: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
+    cut = argv.index("--") if "--" in argv else len(argv)  # the evaluation's arguments follow the first --
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("run")
-    ap.add_argument("--members", required=True, help="comma-separated member ids")
+    units = ap.add_mutually_exclusive_group(required=True)
+    units.add_argument("--members", help="comma-separated member ids")
+    units.add_argument("--shards", type=int, help="shards of the evaluation whose arguments follow --")
     ap.add_argument("--revision", required=True, help="the deployed revision of members without a job yet")
     ap.add_argument("--max-jobs", type=int, required=True, help="jobs of ours that may hold or wait for a card at once")
     ap.add_argument("--max-failures", type=int, default=3, help="failures in a row of one member before it is left")
     ap.add_argument("--env", action="append", default=[], type=zenith.env_setting, help="NAME=VALUE set in each job")
     ap.add_argument("--stand-in", action="store_true", help="run scripts/zenith/standin.sh instead of the worker")
-    args = ap.parse_args(argv)
-    members = [m for m in args.members.split(",") if m]
-    if not members or args.max_jobs < 1 or args.max_failures < 1:
-        ap.error("--members, --max-jobs and --max-failures must be given and positive")
+    args, evaluation = ap.parse_args(argv[:cut]), argv[cut + 1:]
+    if args.shards is not None:
+        if args.shards < 1 or not evaluation or args.stand_in or any(a.startswith("--shard") for a in evaluation):
+            ap.error("--shards needs a positive count and the evaluation's arguments after --, without --shard (each "
+                     "job gets its own) and without --stand-in")
+        members, job_command = shards(args.shards, evaluation)
+    else:
+        members, job_command = [m for m in args.members.split(",") if m], stand_in if args.stand_in else command
+        if not members or evaluation:
+            ap.error("--members needs member ids, and no arguments after --")
+    if args.max_jobs < 1 or args.max_failures < 1:
+        ap.error("--max-jobs and --max-failures must be positive")
     sys.exit(supervise(args.run, members, zenith.deployed(args.revision), args.max_jobs, args.max_failures,
-                       dict(args.env), stand_in if args.stand_in else command))
+                       dict(args.env), job_command))
 
 
 if __name__ == "__main__":

@@ -112,9 +112,10 @@ A low-priority submission first waits in the platform's own queue, where it is n
 
 ```
 python3 scripts/zenith/members.py RUN --members m00,m01,... --revision REV --max-jobs N [--max-failures 3] [--env NAME=VALUE]...
+python3 scripts/zenith/members.py RUN --shards N --revision REV --max-jobs N [--max-failures 3] [--env NAME=VALUE]... -- EVALUATION-ARGS...
 ```
 
-This keeps one low-priority one-card job per member alive until the member is done. Member M is the job `evotaste-RUN-M`, running `python -m evotaste.worker run RUN --member M` through `engine.sh`. Every job of a member runs the revision of its first job, also when it is resubmitted and when a newer revision has been deployed since. `--revision` is the revision of members without a job yet. It is one OS process that reads the platform's job list every minute, so it is run in the background and waited for. A new job is submitted only while fewer than `--max-jobs` jobs of ours, of any run, hold or wait for a card. It acts on how each member's last job ended:
+This keeps one low-priority one-card job per member alive until the member is done. Member M is the job `evotaste-RUN-M`, running `python -m evotaste.worker run RUN --member M` through `engine.sh`. Every job of a member runs the revision of its first job, also when it is resubmitted and when a newer revision has been deployed since. `--revision` is the revision of members without a job yet. With `--shards N`, the members are the shards of an evaluation: shard i is the job `evotaste-RUN-shard<i>`, running `python -m evotaste.evaluate run RUN EVALUATION-ARGS --shard i/N` through `engine.sh`. An evaluation resumes by chunks, so a stopped or failed shard is submitted again like a member. It is one OS process that reads the platform's job list every minute, so it is run in the background and waited for. A new job is submitted only while fewer than `--max-jobs` jobs of ours, of any run, hold or wait for a card. It acts on how each member's last job ended:
 
 | Job status | Meaning | What happens |
 |---|---|---|
@@ -251,6 +252,7 @@ The server and the trainer cannot share one 80 GB card. With the server at the p
 4. Submit a single job with `zenith.py submit NAME --revision REV --max-jobs N -- COMMAND...` (for example `bash scripts/zenith/smoke.sh`). Follow it with `wait`, `logs` and `show`, and read its output in `<home>/jobs/` through a machine.
 5. Start a run with its first job: `zenith.py submit prepare-RUN --revision REV --max-jobs N -- bash scripts/zenith/engine.sh RUN bash scripts/zenith/prepare.sh RUN MEMBER`. It fetches the weights, prepares the run, and measures the consistency check on MEMBER's untrained first step. The check's measures appear as a `summary: check` line in the job's log, and the whole check stays in `check.json` in the job's output.
 6. Train a run's members with `members.py RUN --members ... --revision REV --max-jobs N`, as a background process on the Compute side. The platform's job log shows each member's step commits.
+   A census run such as the usability gate starts with `zenith.py submit census-RUN --revision REV --max-jobs 1 -- bash scripts/zenith/engine.sh RUN bash scripts/zenith/census.sh RUN`. It fetches the weights, since the run's tokenizer is read, builds the problems and runs the self-test's reference programs on exactly the families those problems hold. Its shards start only after it has succeeded: `members.py RUN --shards 2 --revision REV --max-jobs 2 -- --adapters base --episodes 8`.
 7. With the machine running, `export.py RUN --members ... --revision REV --prune` brings the records, probes and kept adapters to the Compute side and frees personal storage.
 8. Cancel any job that hangs with `zenith.py cancel ID`.
 
