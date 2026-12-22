@@ -20,7 +20,8 @@ compare() {  # compare THERE HERE PATHS OUT: SHA-256 lists of the files under PA
 }
 
 storage() {  # storage OUT: du of every top-level directory of personal storage and of ours, and the quota's free space
-    dev bash -lc "du -sb $(dirname "$ZHOME")/*/ $ZHOME/*" > "$1"
+    # two runs of du: within one, a directory already counted under its parent is not listed again
+    dev bash -lc "du -sb $ZHOME/*; du -sb $(dirname "$ZHOME")/*/" > "$1"
     cat "$1"
     awk -v quota="$QUOTA_GIB" -v floor="$FLOOR_GIB" '$2 ~ /\/$/ {used += $1} END {free = quota - used / 2^30
         printf "storage: used %.2f GiB, free %.2f GiB of %d%s\n", used / 2^30, free, quota,
