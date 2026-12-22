@@ -215,7 +215,16 @@ Free space went from 16.8 to 26.0 GiB. The 27B needs 28.8 GiB and the members' s
 
 With a cheaper start, the supervisors will no longer hold back at the share the queue reports. That cap was right while a stop cost an hour, but with nothing waiting in the queue a supervisor never learns that the share has grown. They will keep two members and the gate's two shards submitted, and the platform starts them when it has room.
 
+## The weights cache and the supervisors' new rules, deployed
+
+- **Cache** (`cec4b49`). With a budget in its request, a job's weights step first copies what the cache on personal storage holds into its memory-backed copy, then fetches the rest and verifies every file as before. After that it adds verified files to the cache in the background, largest first, within the budget. A file is in the cache only after it has been written aside and renamed, one job at a time fills it, and a cached file that fails its hash is fetched again and leaves the cache. The budget is 10 GiB for now: about a third of the model, with room left for the members' states.
+- **A supervisor's own jobs** (`19ba90f`, `88f1c7a`). A supervisor holds up to its `--max-jobs` of its own jobs, whatever share the queue reports.
+- **One revision per start** (`aab2fbb`). Every job a supervisor submits runs the revision it was started with, and the ledger records each job's. A member no longer keeps the revision of its first job. In a run whose environment is fixed, the supervisor is always started with that run's revision. The engine's training and evaluation code is the same at the three revisions in play, `892d2fa`, `1422172` and `88f1c7a`.
+- **Finished members.** A member's last checkpoint is copied here and compared by hash before it is removed on the platform, so a member can still be trained further and the third and fourth member have room.
+
+Both supervisors were restarted at `88f1c7a` at 13:17 UTC with two jobs each. Member p1 runs on, and p3 and the gate's two shards wait in the queue, which reported a share of two cards a minute later.
+
 ## Work under way
 
-- On Zenith: the gate's two shards and members p1 and p3, one card at a time.
+- On Zenith: member p1 running, p3 and the gate's two shards in the queue, p2 and p4 after them.
 - On local cards: the pilot's twin on the 4B, and behind it the gate's census on the 4B.
