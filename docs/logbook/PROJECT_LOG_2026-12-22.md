@@ -197,6 +197,24 @@ Two things for the main run's cost came out of the server's log. For 44% of the 
 
 Every member also replays the untrained model's probe at its own step 0, 45 to 55 minutes each. Four such probes give the noise between probes. Sixteen more in a long run would add little, so the long run could take the run's one probe of the untrained model as every member's step 0. That is a point for the check-in.
 
+## Room on Zenith's storage for the weights
+
+The user allowed a clean-up of the personal storage on Zenith: old, unused model weights of other projects that had not been touched for a while, to free about 30 GiB so that the 27B can stay on disk. The user also asked to keep pushing with low-priority jobs.
+
+A survey of names, sizes and times, with no file of another project opened, found weights in the two routing directories only.
+
+| Weights | Size | Written | Last read | Kept or removed |
+|---|---|---|---|---|
+| `routing-stage1/models/specialist`, two partial download files | 9.15 GiB | 9 December | never since | removed |
+| `routing-stage0-20261209/models/specialist` | 15.26 GiB | 9 December | 21 December | kept |
+| `routing-stage0-20261209/models/gate` | 3.78 GiB | 9 December | 21 December | kept |
+
+The two partial files were removed at 12:57 UTC, each after a check that it was a regular file with the size and times the survey had recorded. The other two directories were read by the routing project's jobs the day before, so they do not meet the user's condition, and the user has been asked about them. The other projects' remaining large files are data, not weights.
+
+Free space went from 16.8 to 26.0 GiB. The 27B needs 28.8 GiB and the members' states need about 12, so the whole model does not fit yet. Until it does, a job start will copy from a cache on disk whatever part of the model the cache holds, fetch the rest, and verify every file as before. The cache is filled by the jobs themselves within a budget of 12 GiB, which should cut a start from about 70 to about 40 minutes. The same mechanism holds the whole model once there is room.
+
+With a cheaper start, the supervisors will no longer hold back at the share the queue reports. That cap was right while a stop cost an hour, but with nothing waiting in the queue a supervisor never learns that the share has grown. They will keep two members and the gate's two shards submitted, and the platform starts them when it has room.
+
 ## Work under way
 
 - On Zenith: the gate's two shards and members p1 and p3, one card at a time.
