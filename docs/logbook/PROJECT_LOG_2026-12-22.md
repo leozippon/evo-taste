@@ -171,6 +171,32 @@ Member p1 took the free place in the queue 25 seconds later, and the shard is su
 
 What this means for a run there: one card at a time, a stop possible at any moment, and about an hour of fetching the weights after every start because they have no place to stay. A member loses at most the step it was in, so the pilot can live with it. A population of the 27B cannot, unless the share grows and the weights get a place on a disk.
 
+## The 27B's first step on Zenith
+
+Member p1 started 2 minutes after its submission, fetched the weights in 70 minutes and committed its first step at 11:59 UTC.
+
+- A step takes about 39 minutes: 6 to start the server, 15 for the episodes, 3 for the check and 14 for the update. The pilot's first condition, at most 60 card-minutes per member and step, is met. The proposal's estimate was 40.
+- The update's peak is 54.8 GiB on the 80 GB card, with 60 of the step's 96 rows trained and 188,264 tokens. No memory warning.
+- The step's check is at 0.013 per token against 0.03.
+- The member's own probe at step 0 took 55 minutes and scores 0.715 on the training families, where the run's probe of the same untrained model scored 0.696. That difference is the noise between two probes.
+
+At 39 minutes a step, sixteen members for 150 steps come to 1,560 card-hours, as estimated.
+
+## The twin at its first probe
+
+Member p1 of the twin (5e-5) reached step 15 on the card this project holds alone.
+
+- Cost: 8 to 10 minutes a step there, and 17 to 27 on the two cards that other users' jobs share. The update's peak is 15 GiB.
+- Probe: the training score went from 0.485 at the member's step 0 to 0.500, +0.015 with a standard error of 0.016 over the 48 problems. Not yet apart from noise.
+- Steps: the training reward rises by 0.038 per ten steps for p1 (standard error 0.015) and by 0.026 for p2 (0.014).
+- Revisions: p1 keeps 60% of the lines of its last program where it kept 50%, and after an invalid result 37% of its next answers run where 25% did.
+- The share of episodes that return the given program is unchanged at 27%. No member has failed.
+- Answers: p1's stay near 1,300 tokens. p2's grew from 1,200 to 2,600 and p3's, at the higher rate, from 1,700 to 3,300. Longer answers are what makes their steps slower.
+
+Two things for the main run's cost came out of the server's log. For 44% of the time requests wait because the cache of the conversations is full. A larger cache would let more run at once, but the tokens per second hardly rise with the number of running requests, since every token is computed against the whole of its long conversation. So neither a larger cache nor one server shared by several members would shorten a step by much, and the engine stays as it is.
+
+Every member also replays the untrained model's probe at its own step 0, 45 to 55 minutes each. Four such probes give the noise between probes. Sixteen more in a long run would add little, so the long run could take the run's one probe of the untrained model as every member's step 0. That is a point for the check-in.
+
 ## Work under way
 
 - On Zenith: the gate's two shards and members p1 and p3, one card at a time.
