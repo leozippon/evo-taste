@@ -29,9 +29,9 @@ A CUDA 13 build of torch sees the GPU only with the image's forward-compatibilit
 | `jobs/<time>-<host>/` | a job's standard output and error and exit status, and `engine.log` | `scripts/zenith/job.sh`, `engine.sh` |
 | `runs/`, `results/`, `logs/` | the engine's runs, results and logs (`EVOTASTE_RUNS`, `EVOTASTE_RESULTS`, `EVOTASTE_LOGS`) | the engine |
 
-On 21 December the project held 9.4 GiB (10,054,860,177 bytes): the environment 9.23 GiB, the interpreter 0.10 GiB, uv 0.04 GiB and the code 2 MB. Most of the environment is the lock's CUDA stack: the NVIDIA libraries 3.5 GiB, torch 1.1 GiB, Triton 0.9 GiB, FlashInfer 0.6 GiB, vLLM 0.5 GiB and CUTLASS DSL 0.5 GiB. Its compiled bytecode is 0.53 GiB. Removing it would save that much, but every new container would then compile the code again at each import. The account's other projects used 76,454,729,216 bytes (71.2 GiB) at 14:05 UTC that day. That leaves 19.4 GiB of the 100 GiB quota if their use has not changed since.
+On 21 December the project held 9.4 GiB (10,054,860,177 bytes): the environment 9.23 GiB, the interpreter 0.10 GiB, uv 0.04 GiB and the code 2 MB. A deployed revision takes about 3 MB. Most of the environment is the lock's CUDA stack: the NVIDIA libraries 3.5 GiB, torch 1.1 GiB, Triton 0.9 GiB, FlashInfer 0.6 GiB, vLLM 0.5 GiB and CUTLASS DSL 0.5 GiB. Its compiled bytecode is 0.53 GiB. Removing it would save that much, but every new container would then compile the code again at each import. The account's other projects used 76,454,729,216 bytes (71.2 GiB) at 14:05 UTC that day. That leaves 19.4 GiB of the 100 GiB quota if their use has not changed since. On 22 December, after the switch to one directory per revision, the project held 10,056,173,197 bytes. `df` on the mount shows the whole shared file system (4.5 PB), not the quota, so free space is known only from the other projects' `du`, which only the user may run.
 
-That budget holds no 27B weights (28.8 GiB, see Weights). One member's resumable state is 2.8 GB (adapter 0.93, optimizer 1.87), so about five members' states (13 GiB) plus run outputs and logs is the practical limit.
+That budget holds no 27B weights (28.8 GiB, see Weights). A member of the 27B holds 2.8 GB of resumable state (adapter 0.93, optimizer 1.87), its kept bf16 adapters about 0.47 GB each, and its records tens of MB, until they are exported. While a step commits, its new checkpoint stands beside the old one, so a member briefly needs 2.8 GB more. About five members (13 GiB of states) plus run outputs and logs is the practical limit.
 
 ## Environment
 
@@ -198,6 +198,7 @@ Queue waits of one-card low-priority jobs, from submission to the job's first st
 | stand-in `m00` | 21:05:57 | about 3 min |
 | stand-in `m01-fails-once`, first job | 21:12:21 | about 9 min |
 | stand-in `m01-fails-once`, second job | 21:25:02 | about 2 min |
+| machine comparison (22 December) | 02:49:13 | 2 min |
 
 In the evening, the queue reasons gave the low-priority share of the zone as 2 or 3 cards, changing from minute to minute:
 
@@ -206,6 +207,14 @@ In the evening, the queue reasons gave the low-priority share of the zone as 2 o
 - "低优任务在本资源区的当前份额为 2 卡，等待核验超额任务或出现空闲资源": the current share is 2 cards, waiting for over-quota jobs to be checked or for idle capacity.
 
 The share is the zone's, for every low-priority job, not ours alone. Two of our jobs ran at once that evening.
+
+On 22 December a creation operation was first `CLAIMED`, then `RUNNING` with these queue reasons:
+
+- "已进入平台队列，等待派发，尚未提交到云端": in the platform's queue, waiting to be dispatched, not yet sent to the provider.
+- "云端任务清单在分页期间发生变化，等待重新采集后调度": the provider's job list changed while it was being read page by page, so scheduling waits for it to be read again.
+- "同队列优先保障标准任务和预留容量，低优任务等待调度": the queue serves standard jobs and reserved capacity first, and low-priority jobs wait.
+
+The machine comparison of 22 December (`compare.sh`, commit `628f7c6`, every family with a role on that day and the six blind ones through the self-test's seal) ran 20 minutes and ended `SUCCEEDED`. The reference values and the reference programs' statuses, values and scores of 336 problems of 42 families were identical on the Xeon and the Compute side: 12 training, 6 selection, 18 without a role and 6 blind, 13,440 numbers. It built in 786 s and scored in 349 s on 32 processes. The job then removed both files.
 
 The interface does not say what happens to a low-priority job that is stopped for capacity (API 4.25.0, `openapi.json`, read without testing). The description of `createTrainingJob` says only that the low-priority class "follow[s] the console on Volcengine" (zone 5's provider), and that no native `queue_id`, `priority`, `preemptible`, `flavor_id` or storage overrides are accepted. `CreateTrainingJobRequest` has no restart or retry field, and `max_runtime_seconds` was removed. `TrainingJob.status` is a free string ("last observed unified status") beside the provider's `raw_state` and `state_message`, with no list of values. The wrapper's `compute wait` (`~/compute/lib/wait.py`) counts `stopped`, `preempted`, `killed` and `terminated` as failed ends, and `recovering` and `restarting` as still active. So a job cannot be given a restart policy, and a stopped job must be taken as ended. Whatever it did not save to personal storage is lost, and it is submitted again to resume.
 
