@@ -99,7 +99,7 @@ To use another copy without a code change, a job's request sets `EVOTASTE_MODELS
 
 ## Jobs
 
-`scripts/zenith/zenith.py` drives jobs from the Compute side. Its `body()` is the one definition of a job's request: a name starting `evotaste-`, the entrypoint `bash <home>/code/<revision>/scripts/zenith/job.sh COMMAND...`, zone 5, the preset image, `execution_class: low_priority`, one replica and the published datasets disk (`/public-dataset`, read-only). Storage fields are left out, because the explicit mount flags are refused for API tokens, and the platform's default then mounts personal storage. `envs` carries the settings a submission gives with `--env`. No `project_id` is sent, so the job is personal and free.
+`scripts/zenith/zenith.py` drives jobs from the Compute side. Its `body()` is the one definition of a job's request: a name starting `evotaste-`, the entrypoint `bash <home>/code/<revision>/scripts/zenith/job.sh COMMAND...`, zone 5, the preset image, `execution_class: low_priority`, one replica and the published datasets disk (`/public-dataset`, read-only). Storage fields are left out, because the explicit mount flags are refused for API tokens, and the platform's default then mounts personal storage. The settings a submission gives with `--env` go on the entrypoint as `env NAME=VALUE... bash ...`, because the request's `envs` field accepted `ZENITH_MODEL_CACHE_GIB=10` but the job's command never saw it. On 22 December p2's job at `88f1c7a` verified its weights at 15:12 UTC and never started the top-up (no `cache.log`), and p1's job at 18:10 fetched all 79 files while the 26 cached files were in place. No `project_id` is sent, so the job is personal and free.
 
 ```
 python3 scripts/zenith/zenith.py deploy [COMMIT]

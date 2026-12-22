@@ -65,11 +65,14 @@ def code(revision: str) -> str:
 
 
 def body(name: str, revision: str, command: list[str], envs: dict[str, str] | None = None) -> dict:
-    """The one definition of a job's request: the command runs in the deployed tree of `revision`. `envs` are set in
-    the job before job.sh sources env.sh, which keeps them where it has a default (for example the model location)."""
-    return {"name": name, "entrypoint": f"bash {code(revision)}/scripts/zenith/job.sh {shlex.join(command)}",
+    """The one definition of a job's request: the command runs in the deployed tree of `revision`. `envs` are set by
+    `env` on the entrypoint, before job.sh sources env.sh, which keeps them where it has a default (for example the
+    model location). The request's own `envs` field is not used: a setting sent there did not reach a job's command
+    (docs/dev/ZENITH_NOTES.md)."""
+    settings = shlex.join(["env", *(f"{k}={v}" for k, v in envs.items())]) + " " if envs else ""
+    return {"name": name, "entrypoint": f"{settings}bash {code(revision)}/scripts/zenith/job.sh {shlex.join(command)}",
             "resource_zone": ZONE, "image_id": IMAGE, "execution_class": "low_priority", "replicas": 1,
-            "mount_disk_ids": DATASETS, **({"envs": envs} if envs else {})}
+            "mount_disk_ids": DATASETS}
 
 
 def record(event: dict) -> None:
