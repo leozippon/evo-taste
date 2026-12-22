@@ -2,12 +2,14 @@
 whole graph, a vertex becoming active once at least its threshold of neighbours are (the deterministic linear
 threshold model of social influence, Kempe, Kleinberg and Tardos's, in Chen's minimum target set form).
 
-Instances are random graphs, uniform or by preferential attachment, every vertex with at least one neighbour, with
-thresholds of half the neighbours (a majority process) and integer costs. A set works exactly when the vertices can be
-put in an order in which every vertex outside the set has at least its threshold of neighbours before it, so the
-problem is one over orders; an integer program needs ordering variables with weak big-M links. No optimum is known; the
-reference value is the strong program's on the host with REFERENCE_EFFORT times its search (its rounds extend the
-candidate-sized run, so it is never worse than the strong program itself).
+Instances are uniform random graphs, every vertex with at least one neighbour, with thresholds of half the neighbours
+(a majority process) and integer costs. Graphs by preferential attachment and random geometric graphs were tried and
+left out: on them a program that starts every vertex and drops vertices one at a time, dearest first, while the rest
+still activates every vertex reached R on three instances in eight of some setting. A set works exactly when the
+vertices can be put in an order in which every vertex outside the set has at least its threshold of neighbours before
+it, so the problem is one over orders; an integer program needs ordering variables with weak big-M links. No optimum is
+known; the reference value is the strong program's on the host with REFERENCE_EFFORT times its search (its rounds
+extend the candidate-sized run, so it is never worse than the strong program itself).
 """
 
 from __future__ import annotations
@@ -47,22 +49,9 @@ def generate(p: dict, seed: int) -> dict:
     rng = random.Random(seed)
     n, degree = p["n"], p["degree"]
     pairs = set()
-    if p["graph"] == "uniform":
-        while len(pairs) < round(n * degree / 2):
-            u, v = rng.sample(range(n), 2)
-            pairs.add((min(u, v), max(u, v)))
-    else:  # preferential attachment: each new vertex joins degree / 2 earlier ones, chosen by their degree; no vertex
-        # is left alone
-        ends = list(range(degree // 2 + 1))
-        pairs = {(u, v) for u in ends for v in ends if u < v}
-        ends = [u for pair in pairs for u in pair]
-        for v in range(degree // 2 + 1, n):
-            targets = set()
-            while len(targets) < degree // 2:
-                targets.add(rng.choice(ends))
-            for u in sorted(targets):
-                pairs.add((u, v))
-                ends += [u, v]
+    while len(pairs) < round(n * degree / 2):
+        u, v = rng.sample(range(n), 2)
+        pairs.add((min(u, v), max(u, v)))
     has = [0] * n
     for u, v in pairs:
         has[u] += 1
@@ -86,15 +75,9 @@ def generate(p: dict, seed: int) -> dict:
 
 
 def describe(p: dict) -> str:
-    k = p["degree"] // 2
-    if p["graph"] == "uniform":
-        graph = (f"{round(p['n'] * p['degree'] / 2)} edges, each a pair of distinct vertices drawn uniformly without "
-                 f"repetition; a vertex left without neighbours is joined to a random other one")
-    else:
-        graph = (f"edges by preferential attachment: starting from {k + 1} vertices all joined to each other, the "
-                 f"others are added one at a time, each joined to {k} earlier ones drawn with probability in "
-                 f"proportion to their number of neighbours")
-    return (f"Each graph has {p['n']} vertices and {graph}. The vertices are numbered at random. Each threshold is "
+    return (f"Each graph has {p['n']} vertices and {round(p['n'] * p['degree'] / 2)} edges, each a pair of distinct "
+            f"vertices drawn uniformly without repetition; a vertex left without neighbours is joined to a random "
+            f"other one. The vertices are numbered at random. Each threshold is "
             f"half the vertex's number of neighbours, rounded up, and each cost is drawn uniformly from the integers 1 "
             f"to {p['cost']}.")
 
@@ -105,14 +88,14 @@ def reference(instance: dict, seed: int) -> float:
 
 SETTINGS = {  # on graphs of 200 vertices or fewer the strong program reaches its longer run on most instances; with
     # thresholds drawn per vertex, or equal costs, the standard program comes close to it
-    "n250-uniform-d8-c100": {"n": 250, "graph": "uniform", "degree": 8, "cost": 100},
-    "n300-uniform-d6-c100": {"n": 300, "graph": "uniform", "degree": 6, "cost": 100},
-    "n300-attach-d6-c10": {"n": 300, "graph": "attach", "degree": 6, "cost": 10},
-    "n400-attach-d4-c10": {"n": 400, "graph": "attach", "degree": 4, "cost": 10},
-    "n400-uniform-d6-c10": {"n": 400, "graph": "uniform", "degree": 6, "cost": 10},
-    "n500-uniform-d8-c100": {"n": 500, "graph": "uniform", "degree": 8, "cost": 100},
-    "n500-attach-d6-c100": {"n": 500, "graph": "attach", "degree": 6, "cost": 100},
-    "n600-attach-d4-c100": {"n": 600, "graph": "attach", "degree": 4, "cost": 100},
+    "n250-uniform-d8-c100": {"n": 250, "degree": 8, "cost": 100},
+    "n300-uniform-d6-c100": {"n": 300, "degree": 6, "cost": 100},
+    "n350-uniform-d8-c10": {"n": 350, "degree": 8, "cost": 10},
+    "n400-uniform-d6-c10": {"n": 400, "degree": 6, "cost": 10},
+    "n450-uniform-d6-c100": {"n": 450, "degree": 6, "cost": 100},
+    "n500-uniform-d8-c100": {"n": 500, "degree": 8, "cost": 100},
+    "n600-uniform-d6-c100": {"n": 600, "degree": 6, "cost": 100},
+    "n600-uniform-d8-c10": {"n": 600, "degree": 8, "cost": 10},
 }
 
 FAMILY = Family(
@@ -136,5 +119,5 @@ FAMILY = Family(
             "active neighbours and vertex 3 one, enough for both. `[1]` costs 1: vertices 0 and 2 have their one "
             "active neighbour, and then vertex 3 has vertex 2. `[3]` is not valid: vertex 2 becomes active, but "
             "vertex 1 never has two active neighbours, so vertices 1 and 0 stay inactive.",
-    sense="min", relative=True, epsilon=0.25, settings=SETTINGS, describe=describe, generate=generate, value=value,
+    sense="min", relative=True, epsilon=0.1, settings=SETTINGS, describe=describe, generate=generate, value=value,
     reference=reference, canonical=chosen)
