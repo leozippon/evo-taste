@@ -2,6 +2,7 @@
 poll, runs for one, and ends as the member's script says."""
 
 import json
+import random
 import subprocess
 import sys
 from pathlib import Path
@@ -49,6 +50,7 @@ class Platform:
 
     def tick(self, seconds):
         self.now += seconds
+        assert self.now < 1_800_000_000 + 30 * 86400, "the supervisor never finished"
         for job, op in self.ops.items():
             if op["state"] == "RUNNING":
                 op["polls"] += 1
@@ -131,6 +133,66 @@ def test_a_submission_whose_answer_was_lost_is_sent_again_and_never_becomes_a_se
     assert list(p.receipts) == ["evotaste-r-m00-1"]
 
 
+@pytest.mark.parametrize("end", ("STOPPED", "FAILED"))
+def test_a_job_we_cancelled_is_never_submitted_again_even_if_the_cancel_s_answer_was_lost(platform, monkeypatch, end):
+    p = platform({"m00": [("SUCCEEDED", 30)]})
+    job = zenith.submit_job("evotaste-r-m00", 1, NEW, ["true"])
+    p.tick(60)
+
+    def api(method, path, body=None, key=None):
+        if path.endswith(f"/by-id/{job}"):
+            return {"job": {"name": "evotaste-r-m00"}}
+        if path.endswith(f"/by-id/{job}/cancel"):  # the platform ends the job, and its answer is lost
+            p.jobs[job].update(status=end, raw_state="x", ended_at=p.now * 1000)
+            raise zenith.PlatformError("answer lost")
+        return p.api(method, path, body, key)
+    monkeypatch.setattr(zenith, "api", api)
+    with pytest.raises(zenith.PlatformError):
+        zenith.cancel(job)
+    assert members.supervise("r", ["m00"], NEW, 1, 3, {}) == 1
+    assert len(zenith.submissions()) == 1
+
+
+def test_a_supervisor_sends_again_only_its_own_members_submissions(platform, monkeypatch):
+    p = platform({"m00": ["SUCCEEDED"]})
+    zenith.record({"event": "submit", "key": "evotaste-gate-shard0-1", "name": "evotaste-gate-shard0", "revision": NEW,
+                   "offering": zenith.OFFERINGS[1], "body": zenith.body("evotaste-gate-shard0", NEW, ["true"])})
+
+    def api(method, path, body=None, key=None):  # another supervisor's, which the platform might keep refusing
+        assert key != "evotaste-gate-shard0-1", "sent another supervisor's submission"
+        return p.api(method, path, body, key)
+    monkeypatch.setattr(zenith, "api", api)
+    assert members.supervise("r", ["m00"], NEW, 1, 1, {}) == 0
+
+
+def test_a_member_the_pre_check_refuses_is_left_and_the_others_carry_on(platform, monkeypatch, capsys):
+    p = platform({"m00": ["SUCCEEDED"], "m01": ["SUCCEEDED"]})
+    monkeypatch.setattr(zenith, "api", lambda method, path, body=None, key=None: {"decision": "denied"} if (
+        path.endswith("/precheck") and body["name"] == "evotaste-r-m00") else p.api(method, path, body, key))
+    assert members.supervise("r", ["m00", "m01"], NEW, 1, 1, {}) == 1
+    assert [s["name"] for s in zenith.submissions().values()] == ["evotaste-r-m01"]
+    assert 'm00: left: pre-check refused evotaste-r-m00: {"decision": "denied"}' in capsys.readouterr().out
+
+
+def test_failed_reads_submit_nothing_slow_the_polls_down_and_never_end_the_supervision(platform, monkeypatch, capsys):
+    p = platform({"m00": ["SUCCEEDED"]})
+    start, failing = p.now, iter(range(25))
+
+    def api(method, path, body=None, key=None):  # the first 25 reads of the job list fail
+        if path.startswith("/pt/api/ai/jobs?") and next(failing, None) is not None:
+            raise zenith.PlatformError("maintenance")
+        return p.api(method, path, body, key)
+    monkeypatch.setattr(zenith, "api", api)
+    assert members.supervise("r", ["m00"], NEW, 1, 1, {}) == 0
+    assert p.sent == [start + 9 * 60 + 16 * 300]  # a minute apart, then five minutes from the tenth failure on
+    out = [line.split(" UTC ", 1)[1] for line in capsys.readouterr().out.splitlines()]
+    assert [line for line in out if line.startswith("platform call")] == [  # the first, the switch, an hour on, the end
+        "platform call failed (poll 1 in a row), next poll in 60 s: maintenance",
+        "platform call failed (poll 10 in a row), next poll in 300 s: maintenance",
+        "platform call failed (poll 22 in a row), next poll in 300 s: maintenance",
+        "platform calls work again after 25 failed polls"]
+
+
 def test_every_job_runs_the_revision_the_supervisor_is_given_and_only_deployed_revisions_run(platform):
     platform({"m00": ["STOPPED", "FAILED", "SUCCEEDED"], "m01": ["SUCCEEDED"]})
     zenith.submit_job("evotaste-r-m00", 1, OLD, ["true"])  # m00's first job ran the older revision
@@ -194,3 +256,42 @@ def test_max_jobs_alone_caps_the_jobs_and_the_queue_s_reasons_and_share_are_logg
     assert p.peak == 2  # --max-jobs 2, whatever the share of 1 card
     out = capsys.readouterr().out
     assert (f"m00: queue: {reason}" in out) == ("the queue reports a share of 1 cards" in out) == (reason is not None)
+
+
+class Crash(BaseException):
+    """The supervisor's process dies."""
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_random_ends_and_crashes_keep_one_job_per_member_the_cap_and_the_order(platform, monkeypatch, seed):
+    """Random ends, quick and long stops, and crashes before or after a submission reaches the platform."""
+    rng, names, max_jobs, placed = random.Random(seed), [f"evotaste-r-m0{i}" for i in range(4)], 2, []
+    p = platform({n[-3:]: [rng.choice(["SUCCEEDED", "FAILED", "STOPPED", ("STOPPED", 12), ("FAILED", 12)])
+                           for _ in range(6)] + ["SUCCEEDED"] for n in names})
+    p.queue_polls = rng.choice([1, 2])
+
+    def check():
+        subs = {n: [s for s in zenith.submissions().values() if s["name"] == n] for n in names}
+        for n in names:
+            assert sum(j["name"] == n and j["ended_at"] is None for j in p.jobs.values()) + sum(
+                op["name"] == n and op["state"] == "RUNNING" for op in p.ops.values()) <= 1, f"{n} has two jobs"
+        assert sum(members.verdict(subs[n], p.jobs, 3)[0] in ("wait", "backoff") for n in names) <= max_jobs
+        placed.extend(n for n in names if subs[n] and n not in placed)
+        assert placed == sorted(placed), "members placed out of order"
+
+    def api(method, path, body=None, key=None):
+        if method == "POST" and path.endswith("/jobs") and rng.random() < 0.3:
+            if rng.random() < 0.5:
+                p.api(method, path, body, key)  # the platform took it, and the answer is lost with the process
+            raise Crash()
+        return p.api(method, path, body, key)
+    monkeypatch.setattr(zenith, "api", api)
+    monkeypatch.setattr(members.time, "sleep", lambda seconds: (p.tick(seconds), check()))
+    for _ in range(200):
+        try:
+            members.supervise("r", [n[-3:] for n in names], NEW, max_jobs, 3, {})
+            break
+        except Crash:
+            check()
+    else:
+        raise AssertionError("never finished")

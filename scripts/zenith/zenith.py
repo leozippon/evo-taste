@@ -12,8 +12,9 @@ deploy needs ZGCA_INSTANCE (the running machine). Each revision has a directory 
 started with when another revision is deployed. Only low-priority jobs in zone 5 without a project, of at most two
 GPUs, and at most --max-jobs of ours holding or waiting for a card at once. Every deploy and every submission, with its
 revision, is written to the ledger (logs/zenith/ledger.jsonl), a submission before it is sent, so that one whose
-answer was lost is sent again with the same idempotency key and never becomes a second job. Only jobs whose name
-starts with `evotaste-` are ever cancelled.
+answer was lost is sent again with the same idempotency key and never becomes a second job. A cancel is written there
+before it is sent too, so that a cancel whose answer was lost still keeps members.py from submitting its member again.
+Only jobs whose name starts with `evotaste-` are ever cancelled.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Container
 from pathlib import Path
 
 HOME = "/personal_fast_storage/evo-taste"  # everything of the project on the platform
@@ -42,6 +44,10 @@ PENDING = ("CLAIMED", "RUNNING")  # states of a creation operation that has not 
 
 class PlatformError(RuntimeError):
     """A call to the platform failed."""
+
+
+class Refused(RuntimeError):
+    """The platform's pre-check refused a job."""
 
 
 def api(method: str, path: str, body: dict | None = None, key: str | None = None) -> dict:
@@ -76,8 +82,8 @@ def record(event: dict) -> None:
 
 def submissions() -> dict[str, dict]:
     """The ledger's submissions by idempotency key, in order: name, revision, offering, body, and `job` (the job's ID)
-    once the platform's receipt came, `created` once its creation operation settled, `cancelled` once we cancelled
-    it."""
+    once the platform's receipt came, `created` once its creation operation settled, `cancelled` once we asked the
+    platform to cancel it."""
     subs, by_job = {}, {}
     for e in events():
         if e["event"] == "submit":
@@ -125,7 +131,7 @@ def submit_job(name: str, gpus: int, revision: str, command: list[str], envs: di
     request, offering = body(name, revision, command, envs), OFFERINGS[gpus]
     check = api("POST", f"/pt/api/compute-offerings/{offering}/jobs/precheck", request)
     if check.get("decision") != "allowed":
-        raise SystemExit(f"pre-check refused {name}: {json.dumps(check, ensure_ascii=False)}")
+        raise Refused(f"pre-check refused {name}: {json.dumps(check, ensure_ascii=False)}")
     key = f"{name}-{secrets.token_hex(6)}"[-128:]
     record({"event": "submit", "key": key, "name": name, "revision": revision, "offering": offering, "body": request})
     return receive(key)
@@ -142,13 +148,21 @@ def our_jobs() -> dict[str, dict]:
         page += 1
 
 
-def settle() -> None:
-    """Send again every recorded submission without a receipt, and record each creation that has settled since."""
+def settle(names: Container[str]) -> dict[str, dict]:
+    """Send again every recorded submission of a job named in `names` that has no receipt, and record each of their
+    creations that has settled since; the creation operations still pending, by job name."""
+    pending = {}
     for key, s in submissions().items():
+        if s["name"] not in names:
+            continue
         if "job" not in s:
             receive(key)
-        elif "created" not in s and (state := operation(s["job"])["state"]) not in PENDING:
-            record({"event": "created", "job": s["job"], "state": state})
+        elif "created" not in s:
+            if (op := operation(s["job"]))["state"] in PENDING:
+                pending[s["name"]] = op
+            else:
+                record({"event": "created", "job": s["job"], "state": op["state"]})
+    return pending
 
 
 def active(jobs: dict[str, dict]) -> list[str]:
@@ -179,7 +193,7 @@ def deploy(commit: str) -> None:
 
 
 def submit(name: str, gpus: int, revision: str, command: list[str], envs: dict[str, str], max_jobs: int) -> None:
-    settle()
+    settle({s["name"] for s in submissions().values()})  # every job of ours counts, so every submission is settled
     if len(held := active(our_jobs())) >= max_jobs:
         sys.exit(f"{len(held)} jobs of ours hold or wait for a card, at most {max_jobs} allowed: {held}")
     print(f"job {submit_job(PREFIX + name, gpus, revision, command, envs)}")  # its creation operation's ID
@@ -199,13 +213,13 @@ def revisions() -> dict[str, list[str]]:
 
 
 def cancel(job: str) -> dict:
-    """Ask the platform to stop one of our jobs; any job whose name lacks our prefix is refused."""
+    """Ask the platform to stop one of our jobs, recorded before it is sent; any job whose name lacks our prefix is
+    refused."""
     name = api("GET", f"/pt/api/ai/jobs/by-id/{job}")["job"]["name"]
     if not name.startswith(PREFIX):
         raise SystemExit(f"{job} is {name!r}, not one of ours: not cancelled")
-    reply = api("POST", f"/pt/api/ai/jobs/by-id/{job}/cancel", key=f"{PREFIX}cancel-{job}")
     record({"event": "cancelled", "job": job})
-    return reply
+    return api("POST", f"/pt/api/ai/jobs/by-id/{job}/cancel", key=f"{PREFIX}cancel-{job}")
 
 
 def operation(job: str) -> dict:
@@ -275,7 +289,7 @@ def main() -> None:
             wait(args.id)
         elif args.cmd == "cancel":
             print(json.dumps(cancel(args.id)))
-    except PlatformError as e:
+    except (PlatformError, Refused) as e:
         sys.exit(str(e))
 
 

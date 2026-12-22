@@ -15,23 +15,31 @@ a member is either. One OS process reads the platform's job list every POLL_S se
 last job ended:
 
 - done (the worker exited 0: the member is done or ended by the run's own rules): never submitted again;
+- cancelled by us (zenith.py cancel), whatever else its end: left;
 - failed (the worker exited non-zero, our fault): submitted again, until K failures in a row, then left with a message;
-- stopped by the platform: submitted again; stopped because we cancelled it: left;
+- stopped by the platform: submitted again;
 - any other end, or a submission the platform could not create: left with a message for a person to look at.
+
+A member whose submission the platform's pre-check refuses is left with the refusal until the supervisor is started
+again, and the others carry on.
 
 A stop by the platform after less than QUICK_S of running is a quick stop. After the k-th quick stop in a row, the
 next job waits min(BACKOFF_S * 2**(k-1), BACKOFF_MAX_S) from that stop's end, logged once when the wait starts; a job
 that ran QUICK_S or more, whatever its end, resets the count. The count and the times come from the platform's job
 list and the ledger, so a restarted supervisor keeps the same wait.
 
-Every job it submits runs --revision, a deployed revision, and the ledger records each job's revision: during a run
-whose environment is fixed, its supervisor is always started with that run's revision. A new job is submitted only
-while fewer than N jobs of its own members hold or wait for a card (another supervisor's jobs do not count), whatever
+Members are placed in the order given, and a new job is submitted only while fewer than N of its own members have a
+job that holds or waits for a card, or wait after quick stops (another supervisor's members do not count), whatever
 the low-priority share: a job held beyond the share can be stopped by the platform, but only jobs that wait show that
 the share has grown. Every waiting job's queue reason is logged when it changes, and so is the share a reason reports.
+Every job it submits runs --revision, a deployed revision, and the ledger records each job's revision: during a run
+whose environment is fixed, its supervisor is always started with that run's revision.
+
 Everything it knows comes from the platform and the ledger of zenith.py, so it can be stopped and started again at
-any time. It exits when
-no member has anything left to wait for: 0 when all are done, else 1 with each other member's reason.
+any time. A poll ends at its first failed call to the platform, so nothing is submitted on a failed read, and failed
+calls never end the supervision: polls go on every SLOW_POLL_S seconds once READ_FAILURES in a row have failed, and
+the failures are logged at the first, at that switch, every hour while they last, and when they end. It exits when no
+member has anything left to wait for: 0 when all are done, else 1 with each other member's reason.
 """
 
 from __future__ import annotations
@@ -43,10 +51,9 @@ import time
 
 import zenith
 
-POLL_S = 60
+POLL_S, SLOW_POLL_S, READ_FAILURES = 60, 300, 10  # polls, and polls once READ_FAILURES in a row have failed
 QUICK_S, BACKOFF_S, BACKOFF_MAX_S = 600, 600, 3600  # a quick stop, and the waits after quick stops in a row
 SHARE = re.compile(r"份额为 (\d+) 卡")  # the low-priority share in a queue reason, as in "当前份额为 2 卡"
-READ_FAILURES = 10  # polls in a row whose platform calls fail before giving up
 # The end states a job of ours can report (job list `status`), with what they mean. Observed on this account
 # (status / raw_state): SUCCEEDED / Completed, FAILED / Failed on our jobs that exited non-zero, and STOPPED / Stopped,
 # with no message, on our low-priority job the platform stopped on 22 December 2026 while we held more cards than the
@@ -80,7 +87,7 @@ def ran(job: dict) -> float:
 
 
 def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple[str, str]:
-    """What a member needs, from its submissions in order: ("wait", why) while its last job is pending or running,
+    """What a member needs, from its submissions in order: ("wait", why) while its last job holds or waits for a card,
     ("backoff", why) while its next job waits after quick stops, ("submit", why) when it needs a job, or a final
     ("done" | "left", why)."""
     if not subs:
@@ -97,9 +104,9 @@ def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple
     why = f"job {job['id']} ended {job['status']} ({job.get('raw_state')}: {job.get('state_message')})"
     if end == "done":
         return "done", why
+    if last.get("cancelled"):
+        return "left", why + ", cancelled by us"
     if end == "stopped":
-        if last.get("cancelled"):
-            return "left", why + ", cancelled by us"
         quick = 0
         for s in reversed(subs):  # quick stops by the platform in a row
             j = jobs.get(s.get("job"))
@@ -127,55 +134,54 @@ def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple
 def supervise(run: str, members: list[str], revision: str, max_jobs: int, max_failures: int, envs: dict[str, str],
               job_command=command) -> int:
     names = {job_name(run, m): m for m in members}
-    final, failed_reads, share, reasons, backoffs = {}, 0, None, {}, {}
+    final, failures, share, reasons, backoffs = {}, 0, None, {}, {}
     while True:
         try:
-            zenith.settle()
+            pending = zenith.settle(names)
             jobs = zenith.our_jobs()
-            held = [n for n in zenith.active(jobs) if n in names]
+            for name, op in pending.items():  # the queue's reasons for those still waiting to be created
+                if (reason := op.get("queue_reason")) and reason != reasons.get(name):
+                    reasons[name] = reason
+                    say(f"{names[name]}: queue: {reason}")
+                    if (m := SHARE.search(reason)) and int(m[1]) != share:
+                        share = int(m[1])
+                        say(f"the queue reports a share of {share} cards")
             subs = {n: [] for n in names}
             for s in zenith.submissions().values():
                 if s["name"] in subs:
                     subs[s["name"]].append(s)
-            for name, member in names.items():  # the queue's reasons for those still waiting to be created
-                last = subs[name][-1] if subs[name] else {}
-                if "job" in last and "created" not in last:
-                    reason = zenith.operation(last["job"]).get("queue_reason")
-                    if reason and reason != reasons.get(member):
-                        reasons[member] = reason
-                        say(f"{member}: queue: {reason}")
-                        if (m := SHARE.search(reason)) and int(m[1]) != share:
-                            share = int(m[1])
-                            say(f"the queue reports a share of {share} cards")
-            for name, member in names.items():
-                if member in final:
-                    continue
-                need, why = verdict(subs[name], jobs, max_failures)
+            needs = {n: verdict(subs[n], jobs, max_failures) for n, m in names.items() if m not in final}
+            held = sum(need in ("wait", "backoff") for need, _ in needs.values())
+            for name, (need, why) in needs.items():
+                member = names[name]
                 if need in ("done", "left"):
                     final[member] = (need, why)
                     say(f"{member}: {need}: {why}")
-                elif need == "backoff":
-                    held.append(name)  # it keeps its place: the next member in order does not start meanwhile
-                    if backoffs.get(member) != why:
-                        backoffs[member] = why
-                        say(f"{member}: waits: {why}")
-                elif need == "submit" and len(held) < max_jobs:
-                    job = zenith.submit_job(name, 1, revision, job_command(run, member), envs)
-                    held.append(name)
-                    say(f"{member}: submitted job {job} of revision {revision[:12]} ({why})")
-            failed_reads = 0
+                elif need == "backoff" and backoffs.get(member) != why:
+                    backoffs[member] = why
+                    say(f"{member}: waits: {why}")
+                elif need == "submit" and held < max_jobs:
+                    try:
+                        job = zenith.submit_job(name, 1, revision, job_command(run, member), envs)
+                        held += 1
+                        say(f"{member}: submitted job {job} of revision {revision[:12]} ({why})")
+                    except zenith.Refused as e:
+                        final[member] = ("left", str(e))
+                        say(f"{member}: left: {e}")
+            if failures:
+                say(f"platform calls work again after {failures} failed polls")
+            failures = 0
         except zenith.PlatformError as e:
-            failed_reads += 1
-            say(f"platform call failed ({failed_reads} of {READ_FAILURES}): {e}")
-            if failed_reads >= READ_FAILURES:
-                say("giving up; start again to continue where this stopped")
-                return 1
+            failures += 1
+            if failures == 1 or failures >= READ_FAILURES and (failures - READ_FAILURES) % (3600 // SLOW_POLL_S) == 0:
+                say(f"platform call failed (poll {failures} in a row), next poll in "
+                    f"{SLOW_POLL_S if failures >= READ_FAILURES else POLL_S} s: {e}")
         if len(final) == len(names):
             left = {m: why for m, (need, why) in final.items() if need != "done"}
             say(f"{len(names) - len(left)} of {len(names)} members done" + "".join(
                 f"\n  {m}: {why}" for m, why in left.items()))
             return 1 if left else 0
-        time.sleep(POLL_S)
+        time.sleep(SLOW_POLL_S if failures >= READ_FAILURES else POLL_S)
 
 
 def say(text: str) -> None:
@@ -191,7 +197,8 @@ def main(argv: list[str] | None = None) -> None:
     units.add_argument("--members", help="comma-separated member ids")
     units.add_argument("--shards", type=int, help="shards of the evaluation whose arguments follow --")
     ap.add_argument("--revision", required=True, help="the deployed revision of members without a job yet")
-    ap.add_argument("--max-jobs", type=int, required=True, help="jobs of ours that may hold or wait for a card at once")
+    ap.add_argument("--max-jobs", type=int, required=True,
+                    help="members that may hold or wait for a card, or wait after quick stops, at once")
     ap.add_argument("--max-failures", type=int, default=3, help="failures in a row of one member before it is left")
     ap.add_argument("--env", action="append", default=[], type=zenith.env_setting, help="NAME=VALUE set in each job")
     ap.add_argument("--stand-in", action="store_true", help="run scripts/zenith/standin.sh instead of the worker")
