@@ -309,7 +309,9 @@ The census on the untrained 4B ended without a failed step: 30 families, 4 fixed
 - **December families that fail.** Five because the model's episodes end at the given program more than three times in four: circle-packing, congested-routing, maximum-parsimony, project-scheduling and sequence-alignment. Two because the scores of different episodes lie too close together: graph-drawing and orienteering.
 - **Selection families that fail.** Job-shop and strip-packing end at the given program. Closest-string and weighted-tardiness miss the spread by a hair, at 0.048 and 0.049 against 0.05.
 - **What a draw on this gate would give.** Two thirds of eleven December families blind, so seven blind and four for selection, and twelve selection families with the eight older ones that pass. The long run had six blind families.
-- **Invalid results.** In seven families more than half of all turns give an invalid result, four of them December families. An independent audit is reading those records to tell a weak model on a sound problem from a fault in the family. No language model runs for it.
+- **Turns without a valid result.** In seven families more than half of all turns give no valid result, four of them December families: maximum-parsimony, project-scheduling, sequence-alignment and feedback-vertex-set, and the older job-shop, strip-packing and tsp. An independent audit read those records, with ten to sixteen failed programs per family, to tell a weak model on a sound problem from a fault in the family. It ran no language model.
+- **The audit's verdict: all seven families are sound.** A program written by hand from each statement alone is valid on every instance of the 28 fixed problems and scores between 0.43 and 0.81, well inside the time limit. Every reference program is valid and none is late. The feedback after a practice run gives the validator's reason every time. The failures are the model's own: it indexes a tree with a subtree, its repair loops leave a resource overloaded, it removes one vertex per component where cycles remain, it starts an operation at its predecessor's start, it recomputes a whole tour for every move and runs out of time.
+- **A name corrected.** The reading I had called invalid results counts every turn without a valid result: cut off, no program, crash, late or invalid. The gate's report now calls it `no_valid_result`. In tsp, for example, 56% of turns are late and few are invalid.
 
 No draw is made before the check-in, and the draw uses the gate of the model that is trained.
 
@@ -317,4 +319,3 @@ No draw is made before the check-in, and the draw uses the gate of the model tha
 
 - On Zenith: all four members and one of the gate's shards running, the other shard in the queue. Members p1 and p2 are at steps 11 and 7.
 - On local cards: the twin's member p3 and the horizon pilot, which is being prepared.
-- An audit of the invalid results in the 4B's gate.

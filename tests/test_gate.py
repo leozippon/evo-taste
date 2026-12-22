@@ -35,7 +35,7 @@ def test_the_measures_follow_their_definitions():
     m = gate.measures(records)
     assert list(m) == ["f", "g", "h"]
     f = m["f"]
-    assert (f["at_given"], f["turn_0"], f["top"], f["invalid"]) == (0.5, 0.25, 0.25, 5 / 16)
+    assert (f["at_given"], f["turn_0"], f["top"], f["no_valid_result"]) == (0.5, 0.25, 0.25, 5 / 16)
     # one pooled deviation over the scores less their problem's mean (0.305 and 0.94), divisor N - 1 = 3: not the mean
     # of the two problems' deviations (0.032), nor N - 2 in the divisor (0.040)
     assert f["spread"] == pytest.approx(math.sqrt((2 * 0.005 ** 2 + 2 * 0.04 ** 2) / 3)) == pytest.approx(0.0329, 1e-3)
@@ -46,7 +46,7 @@ def test_the_measures_follow_their_definitions():
     assert f["pass"] is False  # its spread is below 0.05
     g = m["g"]
     assert (g["at_given"], g["top"], g["flat"], g["pass"]) == (0, 0, 0.5, True) and g["spread"] > gate.SPREAD_MIN
-    assert m["h"] == {"at_given": 1, "turn_0": 1, "top": 0, "spread": 0, "flat": None, "invalid": 1, "pass": False}
+    assert m["h"] == {"at_given": 1, "turn_0": 1, "top": 0, "spread": 0, "flat": None, "no_valid_result": 1, "pass": False}
 
 
 SERVED = {k: TINY_PROFILE[k] for k in ("thinking_switch", "server_args", "server")}  # a model that is only served

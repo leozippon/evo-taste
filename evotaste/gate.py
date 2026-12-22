@@ -21,7 +21,8 @@ The report gives per family the measures below and whether the family passes; it
             decimals (0.01), a tie going to the lowest, and a program is at it when its unrounded reward is within
             FLAT_MARGIN (0.02) of it. Pooled: the family's programs at their problem's most common score over its valid
             programs. A family without a valid program has no figure and fails
-  invalid   share of turns 1 to 4 without a valid program (no threshold)
+  no_valid_result  share of turns 1 to 4 whose answer gives no valid result: cut off, no program, crash, late
+            or an invalid result (no threshold)
 
 A family passes when at_given <= AT_GIVEN_MAX, top <= TOP_MAX, spread >= SPREAD_MIN and flat <= FLAT_MAX. The
 thresholds were set on the 27B's census of the long run's training and selection families, at EPISODES episodes of
@@ -75,7 +76,7 @@ def measures(records: list[dict]) -> dict[str, dict]:
              "top": _share(r["reward"] >= 1 - TOP_MARGIN - SLACK for r in returned),
              "spread": math.sqrt(sum((r["reward"] - means[r["problem"]]) ** 2 for r in returned) / (len(returned) - 1)),
              "flat": common / len(valid) if valid else None,
-             "invalid": 1 - len(valid) / len(programs)}
+             "no_valid_result": 1 - len(valid) / len(programs)}
         m["pass"] = (m["at_given"] <= AT_GIVEN_MAX and m["top"] <= TOP_MAX and m["spread"] >= SPREAD_MIN
                      and m["flat"] is not None and m["flat"] <= FLAT_MAX)
         out[name] = m
