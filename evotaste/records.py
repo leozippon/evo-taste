@@ -46,9 +46,13 @@ def read_jsonl_gz(path: Path) -> list[dict]:
 
 
 def append_jsonl(path: Path, record) -> None:
+    """Append one JSON line and flush it to disk before returning: a member's history line must be on disk before the
+    state that names its step is written, even if the machine goes down between the two."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as f:
         f.write(json.dumps(record) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def read_jsonl(path: Path) -> list[dict]:

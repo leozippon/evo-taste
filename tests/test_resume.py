@@ -4,7 +4,9 @@ checkpoint that is not what was committed is refused."""
 
 import errno
 import json
+import os
 import time
+from pathlib import Path
 
 import pytest
 import torch
@@ -258,3 +260,16 @@ def test_revision_keeps_the_diff_of_uncommitted_code_and_a_deployed_tree_names_i
     assert "working tree dirty" in caplog.text and "a.py" in caplog.text
     patch = next((tmp_path / "logs" / "r").glob("uncommitted-*.patch"))
     assert b"+x = 2" in patch.read_bytes() and patch.name[12:24] in caplog.text
+
+
+def test_an_appended_history_line_is_flushed_to_disk_before_the_append_returns(tmp_path, monkeypatch):
+    """Commit appends the history line, then writes the state that names its step: a machine that goes down between
+    the two must not leave a state whose history line never reached the disk."""
+    synced, real = [], os.fsync
+
+    def fsync(fd):
+        synced.append(Path(os.readlink(f"/proc/self/fd/{fd}")).name)
+        real(fd)
+    monkeypatch.setattr(records.os, "fsync", fsync)
+    records.append_jsonl(tmp_path / "history.jsonl", {"step": 0})
+    assert synced == ["history.jsonl"] and records.read_jsonl(tmp_path / "history.jsonl") == [{"step": 0}]

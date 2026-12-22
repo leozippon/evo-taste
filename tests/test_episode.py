@@ -294,11 +294,18 @@ def test_the_hidden_scores_never_reach_a_prompt(run_dir, monkeypatch):
             return out
         return score
 
+    def changed(r):  # every hidden figure: the reward, the status, and each instance's value and score
+        return {**r, "reward": 1 - r["reward"], "status": "late",
+                "instances": [{**x, "value": None if x["value"] is None else 3 * x["value"] + 1, "score": 1 - x["score"]}
+                              for x in r["instances"]]}
+
+    elsewhere = [{**p, "anchors": [[3 * t + 1, 3 * r + 1] for t, r in p["anchors"]]} for p in probed]  # trivial, ref
     prompts = []
-    for hidden in (lambda r: r, lambda r: {**r, "reward": 1 - r["reward"], "status": "late"}):
+    for hidden, problems_played in ((lambda r: r, probed), (changed, elsewhere)):
         monkeypatch.setattr(episode, "score_attempts", scorer(hidden))
-        sampler = Scripted(probed)
-        episode.play(TextTokenizer(), sampler, "m", [(p, e) for p in probed for e in range(3)], SETTINGS, seed)
+        sampler = Scripted(problems_played)
+        episode.play(TextTokenizer(), sampler, "m", [(p, e) for p in problems_played for e in range(3)], SETTINGS,
+                     seed)
         prompts.append([r.prompt for r in sampler.requests])
     assert len(prompts[0]) == 18 and prompts[0] == prompts[1]
 
