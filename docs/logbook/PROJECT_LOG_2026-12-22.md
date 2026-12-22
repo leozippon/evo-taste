@@ -163,6 +163,14 @@ A step's cost is not yet known. Starting the server took 6.6 minutes, the episod
 
 Members p1 (1e-4) and p3 (2e-4) are submitted at `1422172`, one per learning rate. With a share of one card they and the gate's second shard take the card in whatever order the supervisors submit. p2 and p4 wait: at a share of one card each member takes most of a day, and whether the second member per rate is worth two more days is decided at the first probes.
 
+## A second stop on Zenith, within the share
+
+The gate's first shard waited 42 minutes, started at 09:05 UTC and was stopped by the platform three minutes later, during its fetch of the weights. It was the only card this account held, and the reported share was one. So a low-priority job can be stopped at any time, also within the share. The first stop, at 04:13, had come while two cards were held against a share of one.
+
+Member p1 took the free place in the queue 25 seconds later, and the shard is submitted again when the share allows. That order is kept: whether the 27B learns in this environment is what the check-in needs most from Zenith.
+
+What this means for a run there: one card at a time, a stop possible at any moment, and about an hour of fetching the weights after every start because they have no place to stay. A member loses at most the step it was in, so the pilot can live with it. A population of the 27B cannot, unless the share grows and the weights get a place on a disk.
+
 ## Work under way
 
 - On Zenith: the gate's two shards and members p1 and p3, one card at a time.
