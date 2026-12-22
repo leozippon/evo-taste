@@ -137,7 +137,7 @@ The census's 120 problems are built on local CPUs now. Its 960 episodes start on
 
 ## The pilot's first job on Zenith: the untrained 27B and its check on long rows
 
-The job ended after 2 h 44 min: 22 minutes in the queue before it, 63 minutes for the weights, 61 for the untrained model's probe, and 26 for the consistency check.
+The job waited 22 minutes in the queue and then ran for 2 h 44 min: 63 minutes for the weights, 64 for the untrained model's probe with its server start, and 35 for the consistency check with its own.
 
 The check compares what the trainer computes for an answer's tokens with what the server reported when it sampled them, on the rows of one step: 96 rows, 242,736 tokens, the longest answers at the limit of 6,144 tokens. The mean difference per token is 0.011 against a limit of 0.03, and per sequence and token 0.0006 against 0.003. The limits were set in November on rows of at most 4,096 tokens and hold on rows two and a half times as long. The worst single row is at 0.028, an answer cut off at the token limit. The limits stay as they are.
 
