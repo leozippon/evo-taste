@@ -88,12 +88,16 @@ With `ZENITH_MODEL_CACHE_GIB` in a job's request, `<home>/models-cache/MODEL/` k
 - Once `ensure` has succeeded, `engine.sh` starts `weights.py top-up MODEL` beside the work, with its output in `cache.log` of the job's output directory. It adds files of the verified copy to the cache, largest first, while the cache stays within the budget. Each file is written aside and renamed, so a job stopped midway leaves no partial file in the cache.
 - One job at a time tops up, holding the lock directory `.lock` in the cache, and a job that finds the lock skips the top-up. A lock that has not been refreshed for an hour belongs to a stopped job and is taken over, and its holder removes what a stopped job left aside.
 
-Jobs request a budget of 10 GiB for now, which leaves room for the members' states. With a budget of 31 GiB the cache holds the whole model. On 22 December the setup machine filled the cache at commit `88f1c7a` through `ensure` and `top-up` with that budget:
+Jobs request a budget of 10.5 GiB, which leaves room for the members' states. With a budget of 31 GiB the cache holds the whole model. On 22 December the setup machine filled the cache at commit `88f1c7a` through `ensure` and `top-up` with a budget of 10 GiB:
 
 - The fetch of all 79 files took 62.5 min, and curl retried 11 connection resets.
 - The top-up took 9.7 s for 26 files, 10,729,940,378 bytes (9.99 GiB), about 1.1 GB/s into GPFS. It writes without fsync, so a file that reads back wrong later is caught by the seed's hash check.
-- The cache holds `outside.safetensors` (6.0 GB), `mtp.safetensors`, 11 of the 64 layer files and the 13 small files, so a job fetches the other 18.8 GiB.
+- The cache then held `outside.safetensors` (6.0 GB), `mtp.safetensors`, 11 of the 64 layer files and the 13 small files, so a job fetched the other 18.8 GiB.
 - All 26 cached files read back with the manifest's SHA-256 in 10.4 s.
+
+On 23 December `outside.safetensors` was removed from the cache to free space and jobs ran with a budget of 5 GiB, and a top-up added one layer file. At 10.5 GiB the next top-up adds `outside.safetensors` back (10.35 GiB of files), and nothing else fits.
+
+The fetch is limited by the platform's download rate, not by the tool. On 23 December, on the setup machine, 30 s of byte ranges of `outside.safetensors` gave 4.1 MB/s with one connection and 12.4 to 12.6 MB/s in total with 8, 16 or 32 connections. The tool's eight connections already reach that limit. A large file fetched last runs alone on one connection and slows the whole fetch. Jobs fetched the 52 layer files the cache lacked (20.2 GB) in 32 to 40 min on 22 December. Without `outside.safetensors` in the cache (25.8 GB to fetch), they took 56 to 64 min, because that file, last in alphabetical order, ran alone at about 4 MB/s at the end.
 
 To use another copy without a code change, a job's request sets `EVOTASTE_MODELS` and `ZENITH_MODEL_SOURCE=none` (`--env` of `zenith.py submit` and `members.py`).
 
