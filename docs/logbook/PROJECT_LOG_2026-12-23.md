@@ -44,3 +44,15 @@ Two runs on the 4B repeat the twin's two members at 1e-4 under the same seeds, s
 - `refine-positive-4b`, members pos3 and pos4. If their answers do not grow, the negative weights are what makes them grow. This is also the candidate for the rule of the long run: a member that only learns from its own better attempts.
 
 The positive run started on card 2 at 22:35 host time. That card belongs to another project between 14:40 and 17:10, so its chain stops a member at 14:25 and starts it again at 17:15. The permuted run starts on card 3 when the twin's last member ends. The start of the horizon pilot's third member on that card was cancelled for it. The launcher for such chains is `scripts/local/chain.sh`.
+
+## The twin's last member ended without its final probe
+
+The 4B twin's p3, the member that bloated at 1e-4, committed step 30 and then died in its probe at step 30 after 3 hours 49 minutes, on a request that waited more than the client's two hours for its answer. With answers near the limit a conversation reaches 20,000 tokens and more, and the server on a shared local card then holds only about five conversations at a time, at about 150 tokens per second. The member stays at step 30 with that probe untaken. It is not taken again: it would hold a card for four hours to measure a member whose step reward had already fallen from 0.49 to 0.30.
+
+The twin's final report therefore has p3 at steps 0 and 15 only. Its other numbers are unchanged from the entry of 22 December.
+
+For the long run this is the cost of a member that fails by length: it holds its card several times as long as a healthy one and can then die in a probe. A member that has failed should stop training, and the failure rule has to recognise this way of failing. That goes to the check-in.
+
+## The horizon pilot at step 25
+
+The member at 2.5e-5, h2, scored 0.519 on the training families and 0.520 on the selection families at step 25, against 0.490 and 0.481 at its step 0. Both horizon members' answers levelled off between steps 13 and 25, at about 2,200 to 2,500 tokens with under 5% cut off.
