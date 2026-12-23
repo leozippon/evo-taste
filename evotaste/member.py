@@ -98,9 +98,9 @@ class Run:
             raise SystemExit(f"{self.dir} is at scoring version {scoring}, this code at {SCORING}: their scores do not "
                              "mean the same. Continue the run with the code it was made by, or record its move to "
                              "this version with `python -m evotaste.worker adopt`")
-        if self.cfg.episode.texts != episode.TEXTS:
-            raise SystemExit(f"{self.dir} was prepared with other words of the episode than this code's (episode.TEXTS): "
-                             "continue the run with the code it was made by")
+        if set(self.cfg.episode.texts or ()) != set(episode.TEXTS):  # it plays its own words, which need every part
+            raise SystemExit(f"{self.dir} was prepared with words of the episode in other parts than this code's "
+                             "(episode.TEXTS): continue the run with the code it was made by")
         self.tokenizer = self.load_tokenizer()
         check_template(self.tokenizer, self.cfg.profile.thinking_switch, self.cfg.model)
         self.policy = None

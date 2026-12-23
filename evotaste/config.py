@@ -105,7 +105,7 @@ class Trainer:
 class Episode:
     """What an episode is (evotaste.episode): `turns` answers of up to `max_tokens` tokens each, in a server context of
     `context` tokens, under the system sentence `system`. A run config gives every key but `texts`, the words of the
-    episode (episode.TEXTS), which `worker prepare` freezes beside them."""
+    episode (episode.TEXTS), which `worker prepare` freezes beside them and every episode of the run is played with."""
     turns: int
     max_tokens: int
     context: int

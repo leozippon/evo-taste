@@ -52,7 +52,7 @@ def workdir(tmp_path, monkeypatch, base_model):
     return tmp_path, served
 
 
-def test_prepare_freezes_the_config_builds_the_problems_and_probes_the_base_model(workdir, monkeypatch):
+def test_prepare_freezes_the_config_builds_the_problems_and_probes_the_base_model(workdir, base_model, monkeypatch):
     tmp_path, served = workdir
     worker.prepare("r", {})
     run_dir = tmp_path / "runs" / "r"
@@ -86,9 +86,18 @@ def test_prepare_freezes_the_config_builds_the_problems_and_probes_the_base_mode
     with pytest.raises(SystemExit, match="the episode's words are the code's"):
         worker.prepare("other", {})
     assert not (tmp_path / "runs" / "other").exists()
-    # the code's words change after the run was prepared: the run is refused, and so is preparing it again
-    monkeypatch.setattr(episode, "TEXTS", {**episode.TEXTS, "ask": "Give a complete program."})
-    with pytest.raises(SystemExit, match="prepared with other words of the episode than this code's"):
+    # a run prepared with earlier words, an introduction without the answer's limit, plays them; one whose words lack
+    # a part the code uses is refused, and so is preparing the run again
+    old = ("Here is a valid program that does next to nothing to optimise the objective, given only as a starting point "
+           "and not as a suggested method.")
+    frozen["episode"]["texts"]["intro"] = old
+    (run_dir / "config.yaml").write_text(yaml.safe_dump(frozen, sort_keys=False))
+    run = engine_fakes.FakeRun(run_dir)
+    run.sampler = engine_fakes.FakeSampler(make_policy(base_model))
+    given = [r for r in member_module.probe(run, engine_fakes.MODEL, "words") if r["turn"] == 0]
+    assert given and all(r["text"].startswith(f"{old}\n\n```python\n") for r in given)
+    monkeypatch.setattr(episode, "TEXTS", {**episode.TEXTS, "limit": "An answer is at most {max_tokens} tokens."})
+    with pytest.raises(SystemExit, match="prepared with words of the episode in other parts than this code's"):
         engine_fakes.FakeRun(run_dir)
     (tmp_path / "configs" / "run" / "r.yaml").write_text(yaml.safe_dump(CONFIG))
     with pytest.raises(SystemExit, match="or other words of the episode than this code's"):

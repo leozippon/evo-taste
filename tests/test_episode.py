@@ -21,7 +21,7 @@ from tests.test_open_tasks import INVALID, LATE
 UNSEEDED = ("```python\nimport random\n\ndef pack(sizes, capacity, seed):\n    bins = list(range(len(sizes)))\n"
             "    random.Random().shuffle(bins)\n    return bins\n```")
 SYNTAX = "```python\ndef pack(sizes, capacity, seed):\n    return [0] *\n```"  # a syntax error at line 2
-SETTINGS = config.Episode(turns=3, max_tokens=4096, context=32768, system="Be exact.")
+SETTINGS = config.Episode(turns=3, max_tokens=4096, context=32768, system="Be exact.", texts=TEXTS)
 
 
 @pytest.fixture(scope="module")
@@ -78,7 +78,7 @@ def test_the_feedback_says_what_came_of_each_practice_instance(run_dir):
     programs = {k: harness.extract_program(t, fam.function) for k, t in texts.items()}
     scored = dict(zip(texts, harness.evaluate([(fam, q, x) for x in programs.values()])))
     assert {k: r["status"] for k, r in scored.items()} == {k: k for k in texts}
-    told = {k: episode.feedback(r, programs[k], p, [0.3, r["reward"]], 4096).split("\n") for k, r in scored.items()}
+    told = {k: episode.feedback(r, programs[k], p, [0.3, r["reward"]], SETTINGS).split("\n") for k, r in scored.items()}
     opening = f"{TEXTS['opening'].format(n=2)} {TEXTS['scale']}"
     given = f"{TEXTS['given counts'].format(score=0.3)} {TEXTS['rule']}"
 
@@ -106,10 +106,11 @@ def test_the_feedback_says_what_came_of_each_practice_instance(run_dir):
     assert all(x.startswith(f"- practice instance {i}: score 0.00, objective value ")
                for i, x in enumerate(told["nondeterministic"][2:4], 1))
     nothing = {**harness.evaluate([(fam, q, None)])[0], "status": "cut off"}
-    assert episode.feedback(nothing, None, p, [0.3, 0.0], 4096) == "\n".join([
+    assert episode.feedback(nothing, None, p, [0.3, 0.0], SETTINGS) == "\n".join([
         "Your answer was cut off at the token limit of 4096 tokens, so its program was not run.", given, TEXTS["ask"]])
     # the program that counts: an earlier answer's, the earliest of those tied
-    assert episode.feedback({**nothing, "status": "no program"}, None, p, [0.3, 0.5, 0.5, 0.0], 4096).split("\n") == [
+    told = episode.feedback({**nothing, "status": "no program"}, None, p, [0.3, 0.5, 0.5, 0.0], SETTINGS)
+    assert told.split("\n") == [
         "Your answer held no complete fenced Python code block, so no program was run.",
         f"The program of your answer 1 is the best so far, with a mean practice score of 0.50. {TEXTS['rule']}",
         TEXTS["ask"]]
@@ -124,7 +125,7 @@ def test_a_crash_names_the_line_it_arose_at_and_both_are_cut_to_fixed_lengths_in
     p = problems.probe(run_dir)[0]
     scored = harness.evaluate([(family(p["family"]), episode.practice(p), LONGEST_CRASH)])[0]
     assert scored["status"] == "crash" and [x["line"] for x in scored["instances"]] == [2, 2]  # where it was raised
-    told = episode.feedback(scored, LONGEST_CRASH, p, [0.3, 0.0], 4096).split("\n")
+    told = episode.feedback(scored, LONGEST_CRASH, p, [0.3, 0.0], SETTINGS).split("\n")
     error = "ValueError: " + "\U0001D11E" * 72  # 300 bytes: the harness kept 300 characters
     quoted = LONGEST_CRASH.split("\n")[1].strip().encode()[:episode.LINE_BYTES].decode(errors="ignore")
     assert told[1:3] == [f"- practice instance {i}: crashed: {error}, at line 2 of your program: `{quoted}`"
@@ -143,11 +144,11 @@ def test_four_turns_at_the_limit_fit_the_context_after_the_longest_feedback(run_
     crashed past both cuts, and not reproducible), leaves the fourth answer's 6,144 tokens in the context of 32,768."""
     from transformers import AutoTokenizer
 
-    tok = AutoTokenizer.from_pretrained(TOKENIZER)
+    tok, at_limit = AutoTokenizer.from_pretrained(TOKENIZER), config.Episode(4, 6144, 32768, "", TEXTS)
     p = problems.probe(run_dir)[0]
     crashed = {**harness.evaluate([(family(p["family"]), episode.practice(p), LONGEST_CRASH)])[0],
                "reproducible": False}
-    longest = episode.feedback(crashed, LONGEST_CRASH, p, [0.3, 0.5, 0.0, 0.0], 6144)
+    longest = episode.feedback(crashed, LONGEST_CRASH, p, [0.3, 0.5, 0.0, 0.0], at_limit)
     given = {"status": "ok", "reproducible": True, "instances": [
         {"status": "ok", "value": -1.234567e-05, "score": 0.3, "cpu_s": 1.99, "error": None, "line": None}] * 2}
     turn4 = []
@@ -155,7 +156,8 @@ def test_four_turns_at_the_limit_fit_the_context_after_the_longest_feedback(run_
         for setting, params in family(name).settings.items():
             q = {"family": name, "question": problems.question(family(name), params), "time_limit_s": 2,
                  "practice": {"anchors": [[-1.234567e-05, -9.876543e-05]] * 2}}
-            first = f"{q['question']}\n\n{episode.given(q)}\n\n{episode.feedback(given, None, q, [0.3], 6144)}"
+            first = (f"{q['question']}\n\n{episode.given(q, at_limit)}\n\n"
+                     f"{episode.feedback(given, None, q, [0.3], at_limit)}")
             messages = [{"role": "system", "content": "Reason step by step, then give your final answer in exactly the "
                                                        "form the problem asks for."},
                         {"role": "user", "content": first}]
@@ -243,7 +245,7 @@ def test_an_episode_converses_turn_by_turn_and_scores_every_turn(played):
         for r in rs:
             p = next(q for q in probed if q["id"] == r["problem"])
             assert r["feedback"] == episode.feedback(r["practice"], r["program"], p,
-                                                     [s["practice"]["reward"] for s in rs[:r["turn"] + 1]], 4096)
+                                                     [s["practice"]["reward"] for s in rs[:r["turn"] + 1]], SETTINGS)
             assert set(r["practice"]) == set(episode.PRACTICE_KEYS)
     assert "The program of your answer 2 is the best so far" in episodes[("bin-packing", 0)][3]["feedback"]
     assert episodes[("bin-packing", 1)][1]["feedback"].startswith(TEXTS["cut off"].format(max_tokens=4096))
@@ -252,10 +254,15 @@ def test_an_episode_converses_turn_by_turn_and_scores_every_turn(played):
     assert len(asked) == len(sampler.requests) == 18
     assert {(r.n, r.max_tokens, r.temperature) for r in sampler.requests} == {(1, 4096, 1.0)}
     p, b0 = probed[0], episodes[("bin-packing", 0)]
-    first = f"{p['question']}\n\n{episode.given(p)}\n\n{b0[0]['feedback']}"
+    first = f"{p['question']}\n\n{episode.given(p, SETTINGS)}\n\n{b0[0]['feedback']}"
     assert tokenizer.texts[tuple(asked[seed(p, 0, 1)].prompt)] == "\n".join(["Be exact.", first]) + THINK_OFF
+    # the first message tells the answer's token limit after the question, and no later one repeats it
+    limit = ("An answer may be at most 4096 tokens long, reasoning included. A longer one is cut off and its program "
+             "is not run.")
+    assert first.startswith(f"{p['question']}\n\n{limit}\n\nHere is a valid program")
     assert tokenizer.texts[tuple(asked[seed(p, 0, 3)].prompt)] == "\n".join(
         ["Be exact.", first, b0[1]["text"], b0[1]["feedback"], b0[2]["text"], b0[2]["feedback"]]) + THINK_OFF
+    assert tokenizer.texts[tuple(asked[seed(p, 0, 3)].prompt)].count("An answer may be at most") == 1
     # an answered turn keeps the ids sent and the sample, which its record describes
     for rs, turns in out:
         for r, turn in zip(rs[1:], turns):
@@ -315,5 +322,5 @@ def test_a_prompt_beyond_the_context_stops_before_anything_is_generated(run_dir)
     sampler = Scripted(probed)
     with pytest.raises(RuntimeError, match="in the context of 4100"):
         episode.play(TextTokenizer(), sampler, "m", [(probed[0], 0)],
-                     config.Episode(turns=2, max_tokens=4096, context=4100, system="s"), seed)
+                     config.Episode(turns=2, max_tokens=4096, context=4100, system="s", texts=TEXTS), seed)
     assert sampler.requests == []

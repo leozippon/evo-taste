@@ -53,7 +53,7 @@ Every command writes whatever ends it to its own log before it exits: the traceb
 
 ## Run configuration
 
-A run config is YAML; unknown keys, missing required keys and wrongly typed values are errors. A run is named by its config's file name, `configs/run/<name>.yaml`, and `prepare <name>` freezes it into `<name>/config.yaml` under the runs root with the model's profile written into it as `profile` and the episode's words (`episode.TEXTS`) as `episode.texts`, and every later command reads only that copy. A run whose frozen words are not the code's is refused: its feedback would read otherwise. `configs/run/smoke.yaml` is a complete small example.
+A run config is YAML; unknown keys, missing required keys and wrongly typed values are errors. A run is named by its config's file name, `configs/run/<name>.yaml`, and `prepare <name>` freezes it into `<name>/config.yaml` under the runs root with the model's profile written into it as `profile` and the episode's words (`episode.TEXTS`) as `episode.texts`, and every later command reads only that copy. Every episode of the run is played with its frozen words, so a later change of `episode.TEXTS` reaches only runs prepared after it. A run whose frozen words lack a part the code uses is refused. `configs/run/smoke.yaml` is a complete small example.
 
 | Key | Default | Meaning |
 |---|---|---|

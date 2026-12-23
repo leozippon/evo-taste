@@ -1,9 +1,9 @@
 """Episodes: the one unit of work of training, probes, evaluation and the census.
 
-An episode is one conversation about one problem. Its first user message is the problem's question, then its family's
-trivial program (`given`, valid by construction and scoring TRIVIAL_SCORE) and that program's feedback. The model then
-has `turns` turns, each answered with a complete program, and each answer is followed by its feedback, so a turn's
-prompt is the whole conversation before it. An answer of up to `max_tokens` tokens that reaches the limit is cut off:
+An episode is one conversation about one problem. Its first user message is the problem's question, then the answer's
+token limit and its family's trivial program (`given`, valid by construction and scoring TRIVIAL_SCORE) and that
+program's feedback. The model then has `turns` turns, each answered with a complete program, and each answer is
+followed by its feedback, so a turn's prompt is the whole conversation before it. An answer of up to `max_tokens` tokens that reaches the limit is cut off:
 its program is not run and its turn is lost. A prompt that leaves the answer less than its limit in the server's
 `context` stops the episode's caller. A feedback's every part has a fixed bound in bytes, and a token is at least a
 byte, so four turns at the limit of 6,144 fit the context of 32,768 tokens by construction (as a test measures with
@@ -14,7 +14,8 @@ problem's setting, from seeds of its id alone, so every episode of the problem s
 hidden): the score's scale, then per instance the score of a valid answer with its objective value beside the
 instance's trivial and reference values and the CPU time against the limit, or what went wrong (the error cut to
 ERROR_BYTES, and the line of the program a crash arose at cut to LINE_BYTES), then which program counts so far, and the
-request for an improved complete program (`feedback`, worded by TEXTS). Every program is also scored on the hidden instances, which is never shown.
+request for an improved complete program (`feedback`). Every program is also scored on the hidden instances, which is
+never shown. The words are the run's (config.Episode.texts): TEXTS as they were when the run was prepared.
 
 Which program counts (`counts`): the given program, until a later turn's program has a strictly higher mean practice
 score; on ties the earliest. The episode's reward is the hidden score of the program that counts after its last turn
@@ -42,12 +43,15 @@ from evotaste.sampler import Request, Sample
 # most a fixed number of tokens whatever the program: an error's message, and a line of the program quoted
 ERROR_BYTES = 300
 LINE_BYTES = 160
-# The words of every episode: what introduces the given program, and the user message after a program, by part. The
-# scale is core.score's: TRIVIAL_SCORE at the anchor t, 1 at the anchor r or better, logarithmic in the gap to r between
-# them (linear below the family's resolution), FLOOR for the least valid answer. A run freezes them into its config.
+# The words of every episode: what comes between the question and the given program (the answer's token limit and what
+# the program is), and the user message after a program, by part. The scale is core.score's: TRIVIAL_SCORE at the
+# anchor t, 1 at the anchor r or better, logarithmic in the gap to r between them (linear below the family's
+# resolution), FLOOR for the least valid answer. A run freezes them into its config when it is prepared and plays every
+# episode with that copy, so a change here reaches only runs prepared after it.
 TEXTS = {
-    "intro": "Here is a valid program that does next to nothing to optimise the objective, given only as a starting "
-             "point and not as a suggested method.",
+    "intro": "An answer may be at most {max_tokens} tokens long, reasoning included. A longer one is cut off and its "
+             "program is not run.\n\nHere is a valid program that does next to nothing to optimise the objective, "
+             "given only as a starting point and not as a suggested method.",
     "given opening": "It was run on {n} practice instances like the hidden ones.",
     "opening": "Your program was run on {n} practice instances like the hidden ones.",
     "scale": "A valid answer scores 0.3 when its objective value is that of a trivial valid answer and 1 when it "
@@ -75,10 +79,11 @@ TEXTS = {
 PRACTICE_KEYS = ("status", "valid", "reproducible", "reward", "instances", "repeat")
 
 
-def given(problem: dict) -> str:
-    """What every episode is given after its question: TEXTS' introduction and the problem's family's trivial program
-    in a fenced block. It is the text of turn 0."""
-    return f"{TEXTS['intro']}\n\n```python\n{program_text(family(problem['family']), 'trivial').rstrip()}\n```"
+def given(problem: dict, settings) -> str:
+    """What every episode is given after its question: the introduction of the episode's words (`settings`,
+    config.Episode) and the problem's family's trivial program in a fenced block. It is the text of turn 0."""
+    intro = settings.texts["intro"].format(max_tokens=settings.max_tokens)
+    return f"{intro}\n\n```python\n{program_text(family(problem['family']), 'trivial').rstrip()}\n```"
 
 
 def practice(problem: dict) -> dict:
@@ -102,7 +107,7 @@ def _cut(text: str, n: int) -> str:
     return text.encode()[:n].decode(errors="ignore")
 
 
-def _outcome(x: dict, anchors: list[float], limit: float, code: list[str]) -> str:
+def _outcome(x: dict, anchors: list[float], limit: float, code: list[str], texts: dict) -> str:
     """One practice instance's line: the score of a valid answer with its objective value, the anchors and the CPU
     time; or what went wrong in the harness's words (the last line of a crash's error, with the program's line it
     arose at when the harness could tell)."""
@@ -110,30 +115,30 @@ def _outcome(x: dict, anchors: list[float], limit: float, code: list[str]) -> st
     kind = "blocked" if x["status"] == "late" and not error.startswith("used") else x["status"]
     n = x["line"] or 0
     if 0 < n <= len(code) and code[n - 1].strip():
-        error = TEXTS["where"].format(error=error, n=n, code=_cut(code[n - 1].strip(), LINE_BYTES))
+        error = texts["where"].format(error=error, n=n, code=_cut(code[n - 1].strip(), LINE_BYTES))
     values = {} if x["value"] is None else {"value": _number(x["value"]), "trivial": _number(anchors[0]),
                                             "reference": _number(anchors[1])}
-    return TEXTS[kind].format(score=x["score"], cpu=x["cpu_s"], limit=limit, error=error, **values)
+    return texts[kind].format(score=x["score"], cpu=x["cpu_s"], limit=limit, error=error, **values)
 
 
-def feedback(scored: dict, program: str | None, problem: dict, scores: list[float], max_tokens: int) -> str:
+def feedback(scored: dict, program: str | None, problem: dict, scores: list[float], settings) -> str:
     """The user message after the program of turn len(scores) - 1 (0: the given program), which scored `scored` on the
-    practice instances of `problem` (as harness.score_attempts scores them); `scores` are the mean practice scores of
-    the turns so far, this one last."""
-    turn = len(scores) - 1
+    practice instances of `problem` (as harness.score_attempts scores them), in the episode's words (`settings`,
+    config.Episode); `scores` are the mean practice scores of the turns so far, this one last."""
+    texts, turn = settings.texts, len(scores) - 1
     if scored["status"] in ("cut off", "no program"):
-        lines = [TEXTS[scored["status"]].format(max_tokens=max_tokens)]
+        lines = [texts[scored["status"]].format(max_tokens=settings.max_tokens)]
     else:
-        opening = TEXTS["given opening" if turn == 0 else "opening"]
-        lines = [f"{opening.format(n=len(scored['instances']))} {TEXTS['scale']}"]
+        opening = texts["given opening" if turn == 0 else "opening"]
+        lines = [f"{opening.format(n=len(scored['instances']))} {texts['scale']}"]
         if not scored["reproducible"]:
-            lines.append(TEXTS["nondeterministic"])
+            lines.append(texts["nondeterministic"])
         code = (program or "").split("\n")
-        lines += [TEXTS["line"].format(i=i, outcome=_outcome(x, a, problem["time_limit_s"], code))
+        lines += [texts["line"].format(i=i, outcome=_outcome(x, a, problem["time_limit_s"], code, texts))
                   for i, (x, a) in enumerate(zip(scored["instances"], problem["practice"]["anchors"]), 1)]
     c = counts(scores)
-    said = TEXTS["given counts"] if c == 0 else TEXTS["this counts"] if c == turn else TEXTS["counts"]
-    return "\n".join([*lines, f"{said.format(turn=c, score=scores[c])} {TEXTS['rule']}", TEXTS["ask"]])
+    said = texts["given counts"] if c == 0 else texts["this counts"] if c == turn else texts["counts"]
+    return "\n".join([*lines, f"{said.format(turn=c, score=scores[c])} {texts['rule']}", texts["ask"]])
 
 
 def conversation(tokenizer, messages: list[dict]) -> list[int]:
@@ -158,22 +163,22 @@ def _scored(pairs: list[tuple[dict, Sample]]) -> list[tuple[dict, dict]]:
 def play(tokenizer, sampler, model: str, jobs: list[tuple[dict, int]], settings, seed) -> list[tuple[list[dict],
                                                                                                     list[Turn]]]:
     """The episodes `jobs` ((problem, episode) pairs) under `settings` (config.Episode: turns, max_tokens, context,
-    system), all of them turn by turn: generate every episode's turn at once (the request of episode e's turn t at
-    problem p with seed(p, e, t)), score on the hidden and the practice instances, answer with the feedback. The given
+    system, texts), all of them turn by turn: generate every episode's turn at once (the request of episode e's turn t
+    at problem p with seed(p, e, t)), score on the hidden and the practice instances, answer with the feedback. The given
     program is scored once per problem. Per job, its records (turn 0 first) and its answered turns."""
     unique = list({p["id"]: p for p, _ in jobs}.values())
     first = dict(zip((p["id"] for p in unique),
-                     _scored([(p, Sample(given(p), [], "stop", [])) for p in unique])))
+                     _scored([(p, Sample(given(p, settings), [], "stop", [])) for p in unique])))
     records, turns, messages = [], [[] for _ in jobs], []
     for p, e in jobs:
         hidden, prac = first[p["id"]]
-        told = feedback(prac, hidden["program"], p, [prac["reward"]], settings.max_tokens)
+        told = feedback(prac, hidden["program"], p, [prac["reward"]], settings)
         records.append([{"problem": p["id"], "family": p["family"], "role": roles().get(p["family"]),
-                         "episode": e, "turn": 0, "text": given(p), "prompt_tokens": None, "completion_tokens": 0,
-                         "finish_reason": "stop", "logprob": 0.0, **hidden, "practice": prac, "feedback": told,
-                         "counts": 0}])
+                         "episode": e, "turn": 0, "text": given(p, settings), "prompt_tokens": None,
+                         "completion_tokens": 0, "finish_reason": "stop", "logprob": 0.0, **hidden, "practice": prac,
+                         "feedback": told, "counts": 0}])
         messages.append([{"role": "system", "content": settings.system},
-                         {"role": "user", "content": f"{p['question']}\n\n{given(p)}\n\n{told}"}])
+                         {"role": "user", "content": f"{p['question']}\n\n{given(p, settings)}\n\n{told}"}])
     for t in range(1, settings.turns + 1):
         prompts = [conversation(tokenizer, m) for m in messages]
         for (p, e), ids in zip(jobs, prompts):
@@ -185,7 +190,7 @@ def play(tokenizer, sampler, model: str, jobs: list[tuple[dict, int]], settings,
         for k, ((p, e), ids, s, (hidden, prac)) in enumerate(zip(jobs, prompts, samples,
                                                                  _scored([(p, s) for (p, _), s in zip(jobs, samples)]))):
             scores = [r["practice"]["reward"] for r in records[k]] + [prac["reward"]]
-            told = feedback(prac, hidden["program"], p, scores, settings.max_tokens)
+            told = feedback(prac, hidden["program"], p, scores, settings)
             records[k].append({"problem": p["id"], "family": p["family"], "role": roles().get(p["family"]),
                                "episode": e, "turn": t, "text": s.text, "prompt_tokens": len(ids),
                                "completion_tokens": len(s.token_ids), "finish_reason": s.finish_reason,
