@@ -148,3 +148,14 @@ p3 of the 27B pilot (2e-4) was ended at step 16. Its probe at step 15 took 116 m
 The fall on the training families is 0.131 with a standard error of 0.032. The member was still active by the run's rules, so the failure rule does not see this way of failing. Its records are here and its checkpoint is removed on the platform, where 18.56 GiB are now free.
 
 The platform's share for low-priority jobs was 2 cards at 11:59 UTC. It stopped p4 after 3.5 hours at step 22 and p1 after 5 hours at step 27, and at 12:06 none of our three jobs (p1, p4 and the preparation of `refine-low-rate`) held a card.
+
+## The members with permuted credit: the end of the first and the first update of the second
+
+null3 finished its 30 steps. Its probe at step 30 gives 0.390 on the training families and 0.370 on the selection families, after 0.354 and 0.372 at step 15 and 0.468 and 0.496 at step 0. So the loss came in the first fifteen updates and did not grow afterwards. Its answers shrank to about 180 tokens by step 15 and grew again to about 320 by step 30. Half of its episodes returned the given program in steps 10 to 19 and 40% in steps 20 to 29.
+
+null4 is the second member under permuted credit (seed 504) and the first member the second audit had not seen. The audit's claim was that the sign of the step-0 pair difference gives the direction of the first change in length. Its step-0 records were read before any later step (`first_step.py` beside the audit's notes).
+
+- At step 0 its answers average 1,291 tokens, and the update favoured the shorter answer of a pair by 183 tokens over 22 weighted pairs.
+- The prediction was shorter, and answers fell to 730 tokens at step 1 and to about 480 by steps 7 to 10.
+
+The sign held, which makes ten of thirteen members. The size does not follow the measure: null4 lost as large a share of its length as null3 from a pair difference a fifth as large. With two members under permuted credit, both shorter, it is open whether a first update without relation to reward shortens answers whatever its pairs favour. The warmup members answer the practical question, since their first update is a tenth of the size.
