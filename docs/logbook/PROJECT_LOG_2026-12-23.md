@@ -199,3 +199,9 @@ The preparation of `refine-low-rate` succeeded on Zenith at 16:56 UTC on revisio
 Its supervisor started with a limit of one job, so that the project holds or waits for three jobs in all with p1 and p4 of the first pilot. low1 was submitted at 16:57 UTC. The limit rises as p1 and p4 finish.
 
 Between 13:56 and 15:04 UTC the platform ended six of our waiting requests with a 503, three each of p1 and p4. Both got a card after their next wait, p1 at 15:38 and p4 at 16:06. p4's job was then stopped after 35 minutes, all of them spent fetching weights, and was created again at 16:46.
+
+## p4 of the 27B pilot ended at step 22
+
+p4 (2e-4) was ended at step 22 by decision at 17:15 UTC. The platform had stopped its job twice in a row after 35 and 20 minutes, each time while it was still fetching weights and was the newest of three jobs we held. Its rate is out of the running since p3 failed by length at the same rate, so its eight remaining steps were not worth the cards. Its records up to step 22 and its probe at step 15 are kept.
+
+The low-rate supervisor now places one member at each rate first: low1 (5e-5) has a card since 16:59 UTC, and low3 (2.5e-5) waits for one. With p1 of the first pilot at step 27 that makes three jobs. low2 follows when p1 is done.
