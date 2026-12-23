@@ -89,3 +89,30 @@ The first update explains the first change. At step 0 the update favoured the lo
 Two things stay unexplained. After the first steps the updates of p3 and pos3 mostly favour the shorter answer of a pair and answers still grow. And on the 27B the first updates favoured the shorter answer in three of four members, answers first shrank, and they grew into the limit later. One lead: rows without weight, where both episodes earned the same, are the shortest in every step, so the answers an update raises are longer than the average answer even when they are shorter than their pair partner. A second audit of the records is under way on these questions.
 
 This rests on one member per test. The second members, pos4 and null4, run when the first have finished.
+
+## The second audit: the first update, and what it does not explain
+
+The second audit of the records (notes under the scratch directory `length-mechanism`) reproduced the measurements above and found the following.
+
+- The first update is a large move in eight of twelve members, 2 to 30 times the noise on the mean, and its direction follows what that one step's pairs favoured (correlation 0.73 to 0.78 for every form of the measure). At the second update the relation is weaker (0.53), and from the third on nothing predicts a step's change in length, with or without the optimiser's momentum, by turn or by model.
+- The reason is in the configuration. The adapter's B matrices start at zero, so AdamW's first update moves every B weight by exactly the learning rate, whatever the size of its gradient. That one step is 22% of the adapter's size at step 15, and momentum keeps nearly half of it in the next step, then 30% and 21%. There is no warmup. No defect was found in the trainer: micro-batches add up to the full step, nothing is truncated, and raising and lowering an answer are symmetric.
+- The later drift is still not symmetric. Ten of the eleven members with earned credit end with longer answers than at step 1. Late gradients are as inconsistent from step to step as pure noise, and yet the adapter's movement over steps 15 to 30 continues its movement over steps 0 to 15 (cosine about 0.33). Later turns grew relative to the first turn in eleven of twelve members. What drives this was not identified.
+- On the 27B the early shortening was the prose before the code disappearing (in p1's later turns from 2,262 to 28 characters). The later growth started in turns 2 to 4 with longer programs, at steps where the credit favoured the longer later-turn answer.
+- The member with permuted credit writes one code block without prose from step 1 on, a simple greedy method. Its share of turns that improve the program fell from 0.26 to about 0.17.
+
+## The member with permuted credit at step 15
+
+null3 scored 0.354 on the training families and 0.372 on the selection families at step 15, against 0.468 and 0.496 at its step 0. The twin's p3, with earned credit under the same seed and rate, went from 0.497 to 0.472 and from 0.488 to 0.457. Fifteen updates at 1e-4 without any relation to what the episodes earned cost a member about 0.11, and with earned credit about 0.03. So at this rate the damage that updates do by themselves outweighs what the credit teaches, and the credit makes up for most of it but not all. This is the case for a lower rate over more steps: halving the rate and doubling the steps adds up the same signal with less of the noise.
+
+## The untrained 27B and the answer limit
+
+At step 0 of the 27B pilot, 21% to 25% of first answers and up to 21% of second answers reach the limit of 6,144 tokens. On the 4B it is 4% of first answers and none later. The episode's words mention the limit only after an answer has been cut off. So the first thing the limit teaches the 27B is to drop its reasoning, which is what its pilot members did within three steps.
+
+## Changes for new runs
+
+Two changes to the engine are being made for runs prepared from now on. Prepared runs keep what they were frozen with.
+
+- A warmup of the learning rate (`training.warmup`, steps over which the rate rises linearly, default 1 for the constant rate of today).
+- The first message of an episode states the answer limit.
+
+The lower-rate 27B run waits for both. Its preparation job had not been submitted. A test on the 4B at 1e-4 with warmup follows on card 2 under the twin's seeds. For that card pos3 is stopped after its probe at step 15 and pos4 is not run: positive weights grow answers like signed weights, and the twin's p3 shows where that ends.
