@@ -69,3 +69,23 @@ The platform has given the pilot three cards since 02:53 UTC and stopped every f
 - p2 (1e-4) is dropped at step 14. By steps 11 to 14 half or more of its answers were cut off, which its training records already show.
 - p3 (2e-4) takes its probe at step 15 and is then stopped. With 86% of its answers cut off it has failed by length, and the probe shows what the failure rule sees in such a member.
 - The low-rate members take the cards as they come free.
+
+## The two tests at step 10: the growth comes with the credit
+
+Both tests have made ten steps, each against the twin's p3 under the same seed, stream and rate (1e-4). Mean answer length in tokens by step:
+
+| Member | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| p3, signed weights | 1,707 | 2,146 | 2,602 | 2,768 | 3,003 | 2,914 | 3,340 | 3,412 | 3,261 | 3,316 |
+| pos3, positive weights | 1,717 | 2,386 | 2,651 | 2,837 | 2,939 | 3,103 | 3,223 | 3,235 | 3,433 | 3,358 |
+| null3, permuted credit | 1,719 | 623 | 539 | 538 | 479 | 356 | 382 | 308 | 285 | |
+
+- Positive weights change nothing about the growth. pos3 grows like p3, with 7% to 14% of its answers cut off by steps 5 to 9, on half as many trained rows. The negative weights are not what makes answers grow.
+- Permuted credit does not grow answers. null3 fell to a third of its length in one update and kept shrinking, to answers of about 300 tokens. Its step reward is 0.41 to 0.47 against p3's 0.46 to 0.56, and all its programs still run.
+- The audit's verdict of noise therefore does not hold as it stands. With the credit shuffled the growth is gone, so the growth comes with what the episodes earned.
+
+The first update explains the first change. At step 0 the update favoured the longer answer of a pair in p3 and pos3 (by 1,219 and 803 tokens, weighted) and the shorter one in null3 (by 838 tokens, by the chance of its permutation). Over twelve members on both models this measure at step 0 correlates 0.75 with the change in length from step 0 to step 1, and its sign agrees in nine. One update at 1e-4 moves mean answer length by hundreds of tokens, which fits an untrained model that answers in two ways, a short answer of 200 to 300 tokens that changes little and a long reasoned one.
+
+Two things stay unexplained. After the first steps the updates of p3 and pos3 mostly favour the shorter answer of a pair and answers still grow. And on the 27B the first updates favoured the shorter answer in three of four members, answers first shrank, and they grew into the limit later. One lead: rows without weight, where both episodes earned the same, are the shortest in every step, so the answers an update raises are longer than the average answer even when they are shorter than their pair partner. A second audit of the records is under way on these questions.
+
+This rests on one member per test. The second members, pos4 and null4, run when the first have finished.
