@@ -24,6 +24,8 @@ from evotaste import paths
 
 LOADERS = ("standard", "fp8")
 ROLES = ("member", "baseline")
+CREDITS = ("earned", "permuted")
+WEIGHTS = ("signed", "positive")
 TRAINING_KEYS = ("seed", "training", "probes", "members")  # a training run gives them all, a census run none
 TRAINER_KEYS = ("lora_targets", "packed_rows", "adapter_prefix", "loader", "token_budget", "check")  # of a profile
 OVERRIDABLE = ("lr",)  # the keys of `training` a member may have of its own
@@ -148,6 +150,8 @@ class MemberSpec:
     # never ranked
     role: str = "member"
     overrides: dict = field(default_factory=dict)  # its own learning rate (lr)
+    credit: str = "earned"  # earned | permuted: each group's credits permuted among its episodes (a control)
+    weights: str = "signed"  # signed | positive: weights below 0 made 0, so only turns above their group's mean train
 
 
 @dataclass(frozen=True)
@@ -320,8 +324,9 @@ def parse(data: dict) -> RunConfig:
         if not _ID.match(m.id) or m.id in ("base", "population"):
             raise ValueError(f"member {m.id}: use letters, digits, '_' and '-' only, and not the names base and "
                              "population")
-        if m.role not in ROLES:
-            raise ValueError(f"member {m.id}: role must be one of {ROLES}")
+        for key, allowed in (("role", ROLES), ("credit", CREDITS), ("weights", WEIGHTS)):
+            if getattr(m, key) not in allowed:
+                raise ValueError(f"member {m.id}: {key} must be one of {allowed}")
         _check_training(f"member {m.id}", cfg.training_of(m))  # also validates the overrides
     probes = cfg.probes
     if min(probes.every, probes.episodes, 1 if probes.settings is None else probes.settings) < 1:

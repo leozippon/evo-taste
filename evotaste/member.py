@@ -15,6 +15,7 @@ import dataclasses
 import json
 import logging
 import os
+import random
 import shutil
 import time
 import uuid
@@ -134,6 +135,13 @@ def probe(run: Run, model: str, *seed_parts) -> list[dict]:
     played = episode.play(run.tokenizer, run.sampler, model, jobs, run.cfg.episode,
                           lambda p, e, t: stable_seed("probe", *seed_parts, position[p["id"]], e, t))
     return [{"position": position[p["id"]], **r} for (p, _), (records, _) in zip(jobs, played) for r in records]
+
+
+def permuted(values: list, seed: int, step: int, position: int, turn: int) -> list:
+    """`values` of a group (by episode) in the order of the permutation that a member with permuted credit draws for
+    the group of problem `position` of `step` at `turn`: a function of these values alone, so a step made again after a
+    stop draws it again."""
+    return random.Random(stable_seed("permuted-credit", seed, step, position, turn)).sample(values, len(values))
 
 
 def course(cfg: config.RunConfig, spec: config.MemberSpec) -> dict:
@@ -351,8 +359,10 @@ class Member:
     def update(self, batch: list[dict], played: list, timing: dict) -> None:
         """One update on the step's episodes (play_step). Every answered turn is a row: the conversation before it, as
         sent to the server, and the answer's token ids, weighted by the turn's credit (episode.credit) relative to the
-        member's other episodes of the same problem at the same turn (trainer.advantages). Then commit the step, its
-        history line holding the seconds of every part of it (`timing`: those before the check, by name)."""
+        member's other episodes of the same problem at the same turn (trainer.advantages). A member with permuted credit
+        weighs a group by its credits permuted among its episodes (permuted); one with positive weights gives every
+        turn below its group's mean the weight 0. Then commit the step, its history line holding the seconds of every
+        part of it (`timing`: those before the check, by name)."""
         t, n, turns = self.state.step, self.training.episodes, self.run.cfg.episode.turns
         credits = [episode.credit(records) for records, _ in played]
         weights = [[None] * (turns + 1) for _ in played]  # by episode (problem-major) and turn
@@ -360,7 +370,11 @@ class Member:
         for j in range(len(batch)):
             for turn in range(1, turns + 1):
                 group = range(j * n, (j + 1) * n)
-                ws = advantages([credits[k][turn] for k in group])
+                earned = [credits[k][turn] for k in group]
+                ws = advantages(earned if self.spec.credit == "earned" else
+                                permuted(earned, self.state.seed, t, j, turn))
+                if self.spec.weights == "positive":
+                    ws = [0.0 if w < 0 else w for w in ws]
                 groups += any(ws)
                 for k, w in zip(group, ws):
                     weights[k][turn] = w

@@ -38,11 +38,14 @@ def test_defaults_and_the_profile_s_settings():
     assert (own.trainer.token_budget, own.trainer.shared_prefix) == (4096, False)
 
 
-def test_a_member_has_a_role_and_may_have_its_own_learning_rate():
+def test_a_member_has_a_role_and_may_have_its_own_learning_rate_credit_and_weights():
     cfg = parse()
     plain, slow, baseline = (cfg.training_of(m) for m in cfg.members)
     assert plain == baseline == cfg.training and slow == config.Training(150, 12, 2, 2.5e-5, (25, 150))
     assert [m.role for m in cfg.members] == ["member", "member", "baseline"]
+    assert {(m.credit, m.weights) for m in cfg.members} == {("earned", "signed")}
+    control = parse(members=[{"id": "c", "seed": 4, "credit": "permuted", "weights": "positive"}]).member("c")
+    assert (control.credit, control.weights) == ("permuted", "positive")
     assert cfg.member("m01").seed == 2
     with pytest.raises(KeyError):
         cfg.member("nobody")
@@ -75,6 +78,8 @@ def test_a_member_has_a_role_and_may_have_its_own_learning_rate():
     ({"members": [{"id": "a", "seed": 1, "overrides": {"steps": 10}}]}, "are not among"),
     ({"members": [{"id": "a", "seed": 1, "overrides": {"episodes": 4}}]}, "are not among"),
     ({"members": [{"id": "a", "seed": 1, "role": "control"}]}, "role must be one of"),
+    ({"members": [{"id": "a", "seed": 1, "credit": "shuffled"}]}, "credit must be one of"),
+    ({"members": [{"id": "a", "seed": 1, "weights": "clipped"}]}, "weights must be one of"),
     ({"probes": {"every": 25, "episodes": 2, "settings": 0}}, "every, episodes and settings must be >= 1"),
     ({"probes": {"every": 25, "episodes": 2, "max_tokens": 4096}}, "unknown keys"),
     ({"members": [{"id": "a", "seed": 1, "parent": {"member": "b", "step": 1}}]}, "unknown keys"),

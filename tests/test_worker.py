@@ -300,6 +300,44 @@ def test_a_step_trains_one_row_per_turn_on_the_ids_sent_and_check_measures_it_un
     assert not (run_dir / "members" / "b").exists()  # nothing of the member is written
 
 
+def test_a_control_weighs_a_group_by_its_credits_permuted_or_by_its_positive_weights_alone(tmp_path, base_model,
+                                                                                           monkeypatch):
+    from evotaste.trainer import advantages
+
+    monkeypatch.setattr(episode, "score_attempts", engine_fakes.stub_scores)
+    rules = {"ordinary": {}, "permuted": {"credit": "permuted"}, "positive": {"weights": "positive"},
+             "both": {"credit": "permuted", "weights": "positive"}}
+    groups, rows = {}, {}  # (rule, problem's position, turn) -> the episodes' (credit, weight); rule -> rows trained
+    for name, rule in rules.items():  # one member of one seed: the same episodes at step 0 under every rule
+        run_dir = engine_fakes.stub_run_dir(tmp_path / name, "r", [{"id": "a", "seed": 1, **rule}], steps=1, every=1)
+        engine_fakes.advance(run_dir, base_model, ["a"])
+        d = run_dir / "members" / "a"
+        for r in read_jsonl_gz(d / "episodes" / "step_000000.jsonl.gz"):
+            if r["turn"]:
+                groups.setdefault((name, r["position"], r["turn"]), []).append((r["credit"], r["weight"]))
+        rows[name] = read_jsonl(d / "history.jsonl")[0]["sequences"]
+    weighted, swapped = dict.fromkeys(rules, 0), 0
+    for j, t in [(j, t) for j in range(3) for t in range(1, TURNS + 1)]:
+        earned = [c for c, _ in groups["ordinary", j, t]]
+        weights = {name: [w for _, w in groups[name, j, t]] for name in rules}
+        assert all([c for c, _ in groups[name, j, t]] == earned for name in rules)  # the records keep what was earned
+        assert weights["ordinary"] == advantages(earned)  # an ordinary member's weights, as before
+        assert weights["permuted"] == member_module.permuted(weights["ordinary"], 1, 0, j, t)
+        assert sorted(weights["permuted"]) == sorted(weights["ordinary"])
+        assert weights["positive"] == [w if w > 0 else 0.0 for w in weights["ordinary"]]
+        assert weights["both"] == [w if w > 0 else 0.0 for w in weights["permuted"]]
+        swapped += weights["permuted"] != weights["ordinary"]
+        for name in rules:
+            weighted[name] += sum(w != 0 for w in weights[name])
+    assert swapped > 0
+    # a row of weight 0 takes no part in the update, and positive weights leave the turns below the mean out
+    assert rows == weighted and weighted["positive"] < weighted["ordinary"]
+    # over many groups the permutation of two episodes swaps them about half the time, the same on every draw
+    draws = [member_module.permuted([0, 1], 7, s, j, t) for s in range(250) for j in range(2) for t in (1, 2)]
+    assert draws == [member_module.permuted([0, 1], 7, s, j, t) for s in range(250) for j in range(2) for t in (1, 2)]
+    assert 0.45 < draws.count([1, 0]) / len(draws) < 0.55
+
+
 def test_an_adoption_killed_between_its_two_files_is_completed_not_recorded_twice(workdir, monkeypatch):
     tmp_path, _ = workdir
     worker.prepare("r", {})
