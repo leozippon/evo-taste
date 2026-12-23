@@ -226,3 +226,20 @@ On the 27B it has a cost. The base probe of `refine-low-rate` is set against the
 Against the first pilot's base probe the difference in episode score is −0.035 over all problems (standard error 0.022) and −0.050 on the training families (0.026). The first answers that finish have 2,100 characters of reasoning before the code where they had 3,500, and 12% of them have no closed code block against 5%. The crashes are mostly slips of syntax (20 syntax errors against 3), some with the model's doubts written into the code.
 
 So the sentence buys a quarter fewer cut-off first answers at the price of less reasoning and more programs that do not run, which is what telling the 27B to be brief did in the census. This is one probe. The step-0 probes of low1 and low3 are two more under the same words and decide whether it holds. If it does, the limit itself is the 27B's problem in this environment, with or without the sentence: a third of its first answers overrun it, and what the model does to stay under it costs it programs that run. The 4B hardly touches the limit.
+
+## The warmup test's first steps, and how long answers get at each rate
+
+warm3 (4B, 1e-4 after a warmup of ten steps, seed 503) has made its first four steps at rates of 1e-5 to 4e-5, as the schedule says. Its base probe is 0.505 and 0.493 and its own probe at step 0 is 0.500 and 0.475.
+
+Its answers grow from the start all the same: 1,504, 1,723, 1,915 and 2,292 tokens, while the share of episodes that return the given program falls from 33% to 12% and the step reward stays near 0.50. The warmup removes the one large first move and not the growth.
+
+The members at lower rates show where that growth can stop. Mean answer length in tokens:
+
+| Member | Rate | Start | Steps 10 to 20 | Later |
+|---|---|---|---|---|
+| p3 of the twin | 1e-4 | 1,707 | 3,300 to 4,500 | 5,700 at step 29, 80% cut off |
+| p2 of the twin | 5e-5 | 1,194 | 2,400 to 2,500 | 2,300 at step 27 |
+| h1 | 5e-5 | 1,147 | 2,100 to 2,600 | 1,750 at step 60 |
+| h2 | 2.5e-5 | 1,494 | 1,900 to 2,300 | 2,350 at step 55 |
+
+At 5e-5 and below, answers grow to about 2,300 tokens within twenty steps and stay there or come back down, far from the limit of 6,144. At 1e-4 they keep growing into it. Whether warm3 stops at the lower level once its rate reaches 1e-4 at step 9 is what its next steps show.
