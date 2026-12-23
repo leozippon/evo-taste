@@ -205,3 +205,24 @@ Between 13:56 and 15:04 UTC the platform ended six of our waiting requests with 
 p4 (2e-4) was ended at step 22 by decision at 17:15 UTC. The platform had stopped its job twice in a row after 35 and 20 minutes, each time while it was still fetching weights and was the newest of three jobs we held. Its rate is out of the running since p3 failed by length at the same rate, so its eight remaining steps were not worth the cards. Its records up to step 22 and its probe at step 15 are kept.
 
 The low-rate supervisor now places one member at each rate first: low1 (5e-5) has a card since 16:59 UTC, and low3 (2.5e-5) waits for one. With p1 of the first pilot at step 27 that makes three jobs. low2 follows when p1 is done.
+
+## What the answer limit's sentence does to the untrained models
+
+The base probes of the two new runs are the first under the first message that states the answer limit. Each is set against every earlier base probe and step-0 probe of the same model, on the problems they share.
+
+On the 4B the sentence changes little. The base probe of `refine-warmup-4b` scores 0.505 on the training families and 0.493 on the selection families, at the upper end of twelve earlier probes (0.463 to 0.497 and 0.460 to 0.496). First answers are somewhat longer (2,674 tokens against 2,019 to 2,355), 10% are cut off (4% to 9% before), and the shares of running programs are as before.
+
+On the 27B it has a cost. The base probe of `refine-low-rate` is set against the first pilot's base probe and its four members' probes at step 0, on 72 common problems.
+
+| | Five probes without the sentence | The probe with it |
+|---|---|---|
+| Training families | 0.676 to 0.715 | 0.647 |
+| Selection families | 0.628 to 0.692 | 0.685 |
+| First answers cut off | 30% to 39% | 25% |
+| Second answers cut off | 5% to 9% | 15% |
+| Running programs, turns 2, 3, 4 | 60% to 69%, 58% to 69%, 61% to 73% | 46%, 58%, 57% |
+| Crashes, turns 2, 3, 4 | 10% to 12%, 8% to 14%, 4% to 15% | 18%, 20%, 19% |
+
+Against the first pilot's base probe the difference in episode score is −0.035 over all problems (standard error 0.022) and −0.050 on the training families (0.026). The first answers that finish have 2,100 characters of reasoning before the code where they had 3,500, and 12% of them have no closed code block against 5%. The crashes are mostly slips of syntax (20 syntax errors against 3), some with the model's doubts written into the code.
+
+So the sentence buys a quarter fewer cut-off first answers at the price of less reasoning and more programs that do not run, which is what telling the 27B to be brief did in the census. This is one probe. The step-0 probes of low1 and low3 are two more under the same words and decide whether it holds. If it does, the limit itself is the 27B's problem in this environment, with or without the sentence: a third of its first answers overrun it, and what the model does to stay under it costs it programs that run. The 4B hardly touches the limit.
