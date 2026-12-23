@@ -255,3 +255,30 @@ Decisions:
 - Four jobs of ours may now hold or wait on Zenith at once. The cache holds a third of the weights again, which halves a job start.
 
 On Zenith, p1 of the first pilot committed step 30 at 18:50 UTC and is on its final probe. low1 committed its first step at 19:49 UTC with a rate of 5e-06, as the warmup says. Downloads there are capped at about 12.5 MB/s in total, which eight connections already reach, so the fetch tool stays as it is.
+
+## Warmup test at 1e-4: both members grow their first answers
+
+Read at 15:50 host from the episode records, before either member's step-15 probe.
+Lengths are the mean tokens of the first answer of an episode, with the share cut off at the limit in brackets.
+
+- warm4 (seed 504): 2,078 (4%) at step 0, 3,400 to 4,600 at steps 5 to 8, and 4,400 to 4,700 (29 to 42%) at steps 9 to 13, where the rate is 1e-4.
+- warm3 (seed 503): 2,741 (12%) at step 0 and 3,700 to 4,200 (12 to 29%) at steps 6 to 8. It is paused for the afternoon at step 9.
+- Their twins without warmup, at the same rate and seeds: p3 grew to 5,000 (46%) by step 13 and 5,800 (79%) by step 17. p4 went the other way, from 2,470 to under 2,000 by step 19.
+- h1 at 5e-5 stays between 2,900 and 3,700 (4 to 21%) over its first twenty steps.
+
+Later answers of an episode stay shorter under warmup so far (1,700 to 2,000 tokens for warm4 at step 13, against 3,000 for p3).
+
+Reading, to be checked against the probes at steps 15 and 30.
+Without warmup the first update is one large move that can send a member either way, which is why p3 and p4 parted.
+With warmup that move is gone and both members drift the same way, towards longer first answers.
+So the drift towards length is the systematic part of the update at this rate, and warmup does not remove it.
+The remedy is the lower rate, not the warmup.
+The warmup members were also told the answer limit in their first message, which the twins were not, so this comparison is not clean on that point.
+
+## p1 finished on Zenith, and the CPU machine was refused
+
+p1's job ended with success at 22:44 UTC after repeating its final probe, which the stop at 19:50 had cost 2 h 53 min.
+The one creation call for the CPU-only copy machine was refused before dispatch for lack of CPU capacity, and nothing was created.
+The platform developer now waits on the read-only admission check, at most every ten minutes for three hours, and sends the same creation once when it admits the request.
+No session of the A100 machine is held while the plain run's preparation runs or while one of our jobs is in a probe.
+p1's records, its step-30 probe and its kept adapter stay on Zenith until a session exists.
