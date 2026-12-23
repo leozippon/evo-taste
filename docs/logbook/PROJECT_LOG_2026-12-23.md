@@ -159,3 +159,11 @@ null4 is the second member under permuted credit (seed 504) and the first member
 - The prediction was shorter, and answers fell to 730 tokens at step 1 and to about 480 by steps 7 to 10.
 
 The sign held, which makes ten of thirteen members. The size does not follow the measure: null4 lost as large a share of its length as null3 from a pair difference a fifth as large. With two members under permuted credit, both shorter, it is open whether a first update without relation to reward shortens answers whatever its pairs favour. The warmup members answer the practical question, since their first update is a tenth of the size.
+
+## Zenith ended two waiting requests, and the supervisor now resubmits them
+
+At 13:57 UTC the platform ended the requests of p1 and p4 with HTTP status 503 while both still waited for a card. No job existed, so nothing was lost: p1 stays at step 27 and p4 at step 22. The supervisor's rule for a submission the platform could not create was to leave the member for a person to look at, so it stopped with both members left.
+
+The meaning of this end is now recorded (`8789649`). A creation the platform fails with a status of 500 or more is the platform's fault and counts as a stop after zero seconds: the member is submitted again after the same growing wait as after a quick stop. A failed creation with any other status is still left. The ledger records each creation's status and end time. The supervisor was restarted at 14:09 UTC, p1 was submitted at once and p4 after its wait.
+
+The preparation of `refine-low-rate` got a card at 13:35 UTC after waiting 1 hour 29 minutes and is running. At 14:11 the queue reported a share of 2 cards.
