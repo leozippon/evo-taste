@@ -184,7 +184,11 @@ The pilot also reads what the members' turns add over fresh attempts at step 30.
 
 A twin of the pilot runs on the 4B on three local cards: the same stream of problems, the same fixed problems and probes, and four members at 5e-5 and 1e-4, the 4B's rates in the long run and twice that. It was added when the queue's share became known, and it answers the same four questions for the smaller model.
 
-On the 4B the twin answered the fourth question sooner than expected. At 1e-4 both members rose at first and were below their start by step 30, one by answers too long to finish and one by short programs without an improvement phase. At 5e-5 both were still rising at step 30. Thirty steps cannot tell a rate that keeps a member rising from one that only makes it fall later, so a horizon pilot follows four 4B members for 150 steps on the same stream, two at 5e-5 and two at 2.5e-5, with a probe every 25 steps. It is exploratory and selects nothing.
+On the 4B the twin answered the fourth question sooner than expected. At 1e-4 both members rose at first and were below their start by step 30, one by answers too long to finish and one by short programs without an improvement phase. At 5e-5 both were still rising at step 30. Thirty steps cannot tell a rate that keeps a member rising from one that only makes it fall later, so a horizon pilot follows 4B members for 150 steps on the same stream, at 5e-5 and 2.5e-5, with a probe every 25 steps. It is exploratory and selects nothing.
+
+On the 27B the pilot answered the first question yes and the second no at both of its rates. A step takes 34 to 49 card-minutes and fits in 59 GiB. By step 15 no member had gained, and three of the four grew their answers into the answer limit within 20 steps, where an answer is cut off before its program. A second pilot therefore repeats it under the same seeds at 5e-5 and 2.5e-5, for 60 steps with a probe every 15.
+
+An audit of the training records found that the growth is not rewarded. In the members that grow, the longer of two answers has the lower credit more often than not, and a member moves further from the base model the higher its learning rate. Two tests on the 4B at 1e-4 separate what remains. One permutes the credits within each comparison, which shows whether the updates make answers grow whatever they reward. The other gives weight only to a member's better attempts, which is also a candidate for the long run's update rule.
 
 No pilot's members are carried into the long run.
 
