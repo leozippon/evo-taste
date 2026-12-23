@@ -116,3 +116,20 @@ Two changes to the engine are being made for runs prepared from now on. Prepared
 - The first message of an episode states the answer limit.
 
 The lower-rate 27B run waits for both. Its preparation job had not been submitted. A test on the 4B at 1e-4 with warmup follows on card 2 under the twin's seeds. For that card pos3 is stopped after its probe at step 15 and pos4 is not run: positive weights grow answers like signed weights, and the twin's p3 shows where that ends.
+
+## The two engine changes are in
+
+Both changes are committed (`bd58321`, `04ac478`) and reviewed.
+
+- `training.warmup` gives the update at step t the rate `lr * min(1, (t + 1) / warmup)`. The default of 1 is the constant rate, and every existing member's stored course still matches. History lines now carry the step's rate.
+- The first message states the answer limit before the given program: "An answer may be at most 6144 tokens long, reasoning included. A longer one is cut off and its program is not run."
+- A run now plays the words frozen into its config when it was prepared. Until now the frozen copy was only a check against the code's words, so any change of the words would have stopped every prepared run. All prepared runs here have the old words, so their prompts, probes and evaluations are unchanged. Running `prepare` again on an existing run refuses.
+
+Base probes of runs prepared from now on are not directly comparable with earlier ones or with the usability gate's census, which were read under the old words. Each new run's own base probe is its reference, and it shows what the sentence does to the untrained model.
+
+Two runs use the changes.
+
+- `refine-low-rate` on Zenith now has a warmup of ten steps. Revision `4bbca41` is being deployed and the run prepared on the card p3 freed.
+- `refine-warmup-4b` repeats the twin's two members at 1e-4 with a warmup of ten steps. warm3 runs on card 2 when pos3 has been stopped after its probe at step 15, and warm4 on card 3 after the permuted run.
+
+On Zenith p3 was ended at step 16 with its probe at step 15 recorded, and p1 was stopped by the platform after 5 hours at step 27 and resubmitted.
