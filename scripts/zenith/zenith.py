@@ -6,6 +6,7 @@
                                      pre-check, then submit CMD as a low-priority job of the deployed revision REV
                                      (its scripts/zenith/job.sh)
   zenith.py revisions                the deployed revisions, each with our jobs on it that have not succeeded
+  zenith.py remove REV               a deployed revision's tree, refused while a job of ours needs it
   zenith.py show ID | logs ID | wait ID | cancel ID
 
 deploy needs ZGCA_INSTANCE (the running machine). Each revision has a directory of its own, so a job keeps the code it
@@ -108,9 +109,18 @@ def deployed(revision: str) -> str:
     r = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"],
                        capture_output=True, text=True)
     full = r.stdout.strip()
-    if r.returncode != 0 or full not in {e["revision"] for e in events() if e["event"] == "deploy"}:
+    if r.returncode != 0 or full not in live():
         raise SystemExit(f"revision {revision!r} is not deployed (zenith.py deploy)")
     return full
+
+
+def live() -> list[str]:
+    """The deployed revisions whose tree has not been removed since, in the order of their first deploy."""
+    there = {}
+    for e in events():
+        if e["event"] in ("deploy", "removed"):
+            there[e["revision"]] = e["event"] == "deploy"
+    return [rev for rev, deployed in there.items() if deployed]
 
 
 def receive(key: str) -> str:
@@ -208,11 +218,23 @@ def revisions() -> dict[str, list[str]]:
     jobs, last = our_jobs(), {}
     for s in submissions().values():
         last[s["name"]] = s
-    used = {e["revision"]: [] for e in events() if e["event"] == "deploy"}
+    used = {rev: [] for rev in live()}
     for name, s in last.items():
         if jobs.get(s.get("job"), {}).get("status") != "SUCCEEDED" and not s.get("cancelled"):
             used.setdefault(s["revision"], []).append(name)
     return used
+
+
+def remove(revision: str) -> None:
+    """Remove a deployed revision's tree on the platform (with the machine running), refused while a job of ours
+    needs it, and record the removal: the revision is then not deployed until it is deployed again."""
+    full = deployed(revision)
+    if needs := revisions()[full]:
+        sys.exit(f"{full} is needed by {' '.join(needs)}: not removed")
+    if subprocess.run(["compute", "zenith", "dev", "bash", "-lc", f"rm -r -- {code(full)}"]).returncode != 0:
+        sys.exit(f"the removal of {code(full)} failed")
+    record({"event": "removed", "revision": full})
+    print(f"removed {code(full)}")
 
 
 def cancel(job: str) -> dict:
@@ -248,6 +270,7 @@ def arguments(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("deploy").add_argument("commit", nargs="?", default="HEAD")
+    sub.add_parser("remove").add_argument("revision")
     s = sub.add_parser("submit")
     s.add_argument("name")
     s.add_argument("--revision", required=True, help="the deployed revision the job runs")
@@ -277,6 +300,8 @@ def main() -> None:
             deploy(args.commit)
         elif args.cmd == "submit":
             submit(args.name, args.gpus, args.revision, command, dict(args.env), args.max_jobs)
+        elif args.cmd == "remove":
+            remove(args.revision)
         elif args.cmd == "revisions":
             for rev, names in revisions().items():
                 print(rev, " ".join(names) or "(no job of ours needs it)")

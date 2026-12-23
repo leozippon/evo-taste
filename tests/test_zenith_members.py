@@ -208,6 +208,21 @@ def test_every_job_runs_the_revision_the_supervisor_is_given_and_only_deployed_r
         zenith.submit_job("evotaste-r-m02", 1, "HEAD~2", ["true"])
 
 
+def test_a_revision_a_job_needs_is_not_removed_and_a_removed_one_is_not_deployed(platform, monkeypatch):
+    platform({"m00": ["STOPPED"]})
+    removals, run = [], subprocess.run  # git still answers; the platform's machine is a stand-in
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: removals.append(cmd) or
+                        subprocess.CompletedProcess(cmd, 0) if cmd[0] == "compute" else run(cmd, **kw))
+    zenith.submit_job("evotaste-r-m00", 1, NEW, ["true"])  # waiting for a card: NEW is needed
+    with pytest.raises(SystemExit, match="needed by evotaste-r-m00"):
+        zenith.remove(NEW)
+    zenith.remove(OLD)
+    assert [cmd[-1] for cmd in removals] == [f"rm -r -- {zenith.HOME}/code/{OLD}"]
+    assert zenith.live() == [NEW]
+    with pytest.raises(SystemExit, match="not deployed"):
+        zenith.submit_job("evotaste-r-m01", 1, OLD, ["true"])
+
+
 def test_a_job_that_is_not_ours_is_never_cancelled(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(zenith, "LEDGER", tmp_path / "ledger.jsonl")
