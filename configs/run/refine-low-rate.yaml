@@ -1,10 +1,13 @@
 # The training pilot (configs/run/refine-pilot.yaml) again at lower learning rates, on the same training stream and
-# fixed problems. At 1e-4 and 2e-4 three of the pilot's four members grew their answers into the answer limit within
-# 20 steps and none gained, while on the 4B both members at 5e-5 gained and both at 1e-4 fell. This run shows whether
-# the 27B learns at 5e-5 or 2.5e-5 without that growth. Its members have the pilot's seeds, so each has a pilot member
-# with the same first step at a higher rate. Twice the pilot's length, to see whether a gain at step 30 holds. Low
-# priority on Zenith, one job on one 80 GB card per member. Exploratory: no selection, no harvest, and its members are
-# not carried into the long run. Schema: evotaste/config.py.
+# fixed problems and with the pilot's seeds. At 1e-4 and 2e-4 three of the pilot's four members grew their answers into
+# the answer limit within 20 steps and none gained, while on the 4B both members at 5e-5 gained and both at 1e-4 fell.
+# Two more things differ from the pilot. The learning rate rises over the first ten steps, because without that the
+# first update moves every weight of the adapter by the full rate in the direction of one step's pairs. And the first
+# message states the answer limit, which a quarter of the untrained 27B's first answers reached without knowing it
+# (the engine's words since 23 December). This run shows whether the 27B then learns at 5e-5 or 2.5e-5. Twice the
+# pilot's length, to see whether a gain at step 30 holds. Low priority on Zenith, one job on one 80 GB card per
+# member. Exploratory: no selection, no harvest, and its members are not carried into the long run.
+# Schema: evotaste/config.py.
 name: refine-low-rate
 model: Qwen3.8-27B-FP8
 seed: 2028              # the training stream
@@ -19,6 +22,7 @@ training:
   problems: 12          # problems per step, one of each training family
   episodes: 2           # episodes of each problem
   lr: 5.0e-5
+  warmup: 10            # steps over which the learning rate rises linearly to lr
   keep: [30, 60]        # the adapters kept for evaluation
 probes: {every: 15, episodes: 2, settings: 4}
 members:

@@ -1,0 +1,28 @@
+# A test of the learning-rate warmup on the 4B: the twin's two members at 1e-4 (configs/run/refine-pilot-4b.yaml, p3
+# and p4) again under the same seeds, stream and probes, with the rate rising over the first ten steps. Without warmup
+# the first update moves every weight of the adapter by the full rate in the direction of one step's pairs, and at 1e-4
+# that one update changed mean answer length by a quarter to two thirds. p3 then grew its answers into the limit, p4
+# shrank to short programs, and both were below their start by step 30. This run shows whether the first steps stay
+# small with warmup and whether 1e-4 then holds up. It also plays the engine's words since 23 December, whose first
+# message states the answer limit, so its base probe shows what that sentence does to the untrained 4B.
+# Exploratory: no selection, no harvest. Schema: evotaste/config.py.
+name: refine-warmup-4b
+model: Qwen3-4B-Instruct-2507
+seed: 2028              # the training stream
+fixed_seed: 20261129    # the fixed problems of probes and evaluation, shared with the census
+episode:
+  turns: 4
+  max_tokens: 6144
+  context: 32768
+  system: Reason step by step, then give your final answer in exactly the form the problem asks for.
+training:
+  steps: 30
+  problems: 12          # problems per step, one of each training family
+  episodes: 2           # episodes of each problem
+  lr: 1.0e-4
+  warmup: 10            # steps over which the learning rate rises linearly to lr
+  keep: [15, 30]        # the adapters kept for evaluation
+probes: {every: 15, episodes: 2, settings: 4}
+members:
+  - {id: warm3, seed: 503}
+  - {id: warm4, seed: 504}
