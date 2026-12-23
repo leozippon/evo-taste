@@ -117,12 +117,18 @@ class Episode:
 class Training:
     """A member's course: `steps` updates, each on `episodes` episodes of each of the step's `problems` problems of
     the training stream. Every member takes the same steps of the same problems. The adapters after the updates
-    `keep` names are kept for evaluation (in bf16, as the server serves them)."""
+    `keep` names are kept for evaluation (in bf16, as the server serves them). The learning rate rises linearly to
+    `lr` over the first `warmup` updates (rate); with 1, the default, it is `lr` from the first."""
     steps: int
     problems: int
     episodes: int
     lr: float
     keep: tuple[int, ...]
+    warmup: int = 1
+
+    def rate(self, step: int) -> float:
+        """The learning rate of the update at `step` (counted from 0)."""
+        return self.lr * min(1.0, (step + 1) / self.warmup)
 
 
 @dataclass(frozen=True)
@@ -226,8 +232,8 @@ def _build(cls, data, where: str):
 
 
 def _check_training(where: str, t: Training) -> None:
-    if t.steps < 0 or t.problems < 1 or t.lr <= 0:
-        raise ValueError(f"{where}: needs steps >= 0, problems >= 1 and lr > 0")
+    if t.steps < 0 or t.problems < 1 or t.lr <= 0 or t.warmup < 1:
+        raise ValueError(f"{where}: needs steps >= 0, problems >= 1, lr > 0 and warmup >= 1")
     if t.episodes < 2:  # a turn is weighed against the member's other episodes of the same problem at the same turn
         raise ValueError(f"{where}: episodes must be >= 2")
     if list(t.keep) != sorted(set(t.keep)) or not all(1 <= s <= t.steps for s in t.keep):

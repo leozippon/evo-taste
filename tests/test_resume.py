@@ -61,6 +61,8 @@ def test_a_run_leaves_what_its_config_says(uninterrupted):
         assert [p["step"] for p in state["probes"]] == [0, 2, 4]
         assert [h["step"] for h in out[m]["history"]] == [0, 1, 2, 3] and all(
             h["problems"] == 3 for h in out[m]["history"])
+        # without a warmup every update is at the member's own rate
+        assert [h["lr"] for h in out[m]["history"]] == [{"a": 1e-3, "b": 5e-4}[m]] * 4
         # three problems, two episodes of each, the given program and two turns
         assert len(_records(out[m]["files"]["episodes/step_000003.jsonl.gz"])) == 3 * 2 * (1 + TURNS)
         # one resumable checkpoint, the last; adapters kept where training.keep says, in bf16

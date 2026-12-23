@@ -51,6 +51,19 @@ def test_a_member_has_a_role_and_may_have_its_own_learning_rate_credit_and_weigh
         cfg.member("nobody")
 
 
+def test_the_learning_rate_rises_over_the_warmup_and_without_one_is_lr_from_the_first_step():
+    from evotaste.member import course
+
+    cfg = parse()
+    assert cfg.training.warmup == 1 and [cfg.training.rate(t) for t in (0, 1, 149)] == [5e-5] * 3
+    warm = parse(training={"warmup": 10})
+    assert [warm.training.rate(t) for t in (0, 4, 9, 10, 149)] == pytest.approx([5e-6, 2.5e-5, 5e-5, 5e-5, 5e-5])
+    # a member's course without a warmup is the one its state recorded before there was one
+    assert course(cfg, cfg.member("m01")) == {"training": {"steps": 150, "problems": 12, "episodes": 2, "lr": 2.5e-5,
+                                                           "keep": [25, 150]}, "lora": {"rank": 32, "alpha": 64}}
+    assert course(warm, warm.member("m01"))["training"]["warmup"] == 10
+
+
 @pytest.mark.parametrize("change, match", [
     ({"culling": {"enabled": False}}, "unknown keys"),
     ({"training": {"prompts": 24}}, "unknown keys"),
@@ -59,6 +72,8 @@ def test_a_member_has_a_role_and_may_have_its_own_learning_rate_credit_and_weigh
     ({"training": {"rollouts": 4}}, "unknown keys"),
     ({"training": {"max_tokens": 4096}}, "unknown keys"),
     ({"training": {"lr": 0}}, "lr > 0"),
+    ({"training": {"warmup": 0}}, "warmup >= 1"),
+    ({"members": [{"id": "a", "seed": 1, "overrides": {"warmup": 10}}]}, "are not among"),
     ({"training": {"keep": [0, 150]}}, "keep lists steps from 1 to steps, increasing"),
     ({"training": {"keep": [150, 25]}}, "keep lists steps"),
     ({"training": {"keep": [151]}}, "keep lists steps"),

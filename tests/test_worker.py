@@ -255,14 +255,16 @@ def test_a_member_runs_in_a_process_of_its_own_and_says_when_a_step_is_committed
         worker.main(["run", "r", "--members", "a,b"])  # one member per process
 
 
-def test_a_step_trains_one_row_per_turn_on_the_ids_sent_and_check_measures_it_untrained(workdir, base_model,
-                                                                                       monkeypatch, capsys):
+def test_a_step_trains_one_row_per_turn_on_the_ids_sent_at_its_rate_and_check_measures_it_untrained(
+        workdir, base_model, monkeypatch, capsys):
     import json
 
     from evotaste.seeds import stable_seed
     from evotaste.trainer import Policy
 
     tmp_path, _ = workdir
+    warm = {**CONFIG, "training": {**CONFIG["training"], "warmup": 4}}
+    (tmp_path / "configs" / "run" / "r.yaml").write_text(yaml.safe_dump(warm, sort_keys=False))
     worker.prepare("r", {})
     run_dir = tmp_path / "runs" / "r"
     run = engine_fakes.FakeRun(run_dir)
@@ -274,10 +276,13 @@ def test_a_step_trains_one_row_per_turn_on_the_ids_sent_and_check_measures_it_un
         sent.update({r.seed: (r, g[0]) for r, g in zip(requests, out)})
         return out
     run.stand_in.generate = remembered
-    trained, update = [], Policy.update
-    monkeypatch.setattr(Policy, "update", lambda self, member, seqs, lr: trained.append(seqs) or update(
-        self, member, seqs, lr))
+    trained, rates, update = [], [], Policy.update
+    monkeypatch.setattr(Policy, "update", lambda self, member, seqs, lr: trained.append(seqs) or rates.append(lr) or
+                        update(self, member, seqs, lr))
     engine_fakes.run_members(run, ["a"])
+    # each step's update at the step's rate, which its history line records: a quarter of lr, then half
+    assert rates == [h["lr"] for h in read_jsonl(run_dir / "members" / "a" / "history.jsonl")] == pytest.approx(
+        [2.5e-4, 5e-4])
     records = read_jsonl_gz(run_dir / "members" / "a" / "episodes" / "step_000000.jsonl.gz")
     answered = [r for r in records if r["turn"] > 0]
     # one row per answered turn, problem-major, then episode and turn: the prompt and the answer's ids as sent

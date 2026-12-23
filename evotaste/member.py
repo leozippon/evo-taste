@@ -146,9 +146,13 @@ def permuted(values: list, seed: int, step: int, position: int, turn: int) -> li
 
 def course(cfg: config.RunConfig, spec: config.MemberSpec) -> dict:
     """What a member's course is, as the run's config gives it: its training settings and its adapter's shape. A
-    member's state records it, and a state of another course is refused."""
-    return json.loads(json.dumps({"training": dataclasses.asdict(cfg.training_of(spec)),
-                                  "lora": dataclasses.asdict(cfg.lora)}))
+    member's state records it, and a state of another course is refused. A training setting at its default is left
+    out, so that one added with a default that keeps the old behaviour (warmup) leaves earlier states' courses as
+    they were."""
+    training = cfg.training_of(spec)
+    given = {f.name: getattr(training, f.name) for f in dataclasses.fields(training)
+             if f.default is dataclasses.MISSING or getattr(training, f.name) != f.default}
+    return json.loads(json.dumps({"training": given, "lora": dataclasses.asdict(cfg.lora)}))
 
 
 @dataclass
@@ -361,8 +365,9 @@ class Member:
         sent to the server, and the answer's token ids, weighted by the turn's credit (episode.credit) relative to the
         member's other episodes of the same problem at the same turn (trainer.advantages). A member with permuted credit
         weighs a group by its credits permuted among its episodes (permuted); one with positive weights gives every
-        turn below its group's mean the weight 0. Then commit the step, its history line holding the seconds of every
-        part of it (`timing`: those before the check, by name)."""
+        turn below its group's mean the weight 0. The update is made at the step's learning rate (config.Training.rate).
+        Then commit the step, its history line holding that rate (`lr`) and the seconds of every part of it (`timing`:
+        those before the check, by name)."""
         t, n, turns = self.state.step, self.training.episodes, self.run.cfg.episode.turns
         credits = [episode.credit(records) for records, _ in played]
         weights = [[None] * (turns + 1) for _ in played]  # by episode (problem-major) and turn
@@ -388,10 +393,12 @@ class Member:
         t0 = time.perf_counter()
         check = self.consistency_check(seqs, sampler_lps, check_rows(len(batch), n, turns, t))
         check_s = time.perf_counter() - t0
-        stats = self.run.policy.update(self.weights, seqs, self.training.lr)
+        lr = self.training.rate(t)
+        stats = self.run.policy.update(self.weights, seqs, lr)
         summary = episode.summary(records)
         self.commit(records, {
-            "step": t, "time": now(), "version": self.version, "reward": summary["score"], "valid": summary["valid"],
+            "step": t, "time": now(), "version": self.version, "lr": lr, "reward": summary["score"],
+            "valid": summary["valid"],
             "given": summary["given"], "reward_by_family": summary["score_by_family"],
             "completion_tokens": summary["completion_tokens"], "truncated": summary["truncated"], "groups": groups,
             "problems": len(batch), **stats, "check": check,
