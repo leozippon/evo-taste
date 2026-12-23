@@ -20,3 +20,27 @@ The records were copied back at 05:04 UTC with p1 at step 20, p2 at 14, p3 at 12
 - **The same on the 4B, more slowly.** The twin's p3 at 1e-4 went from 1,700 to 5,700 tokens and 80% cut off over 30 steps, and its step reward fell from about 0.50 to 0.30. In the horizon pilot the two members at 5e-5 and 2.5e-5 went from 1,150 and 1,500 tokens to about 2,400 and 2,100 within 20 steps, with cut-offs still under 5% and the step reward flat.
 
 So answers grow longer in nine of ten members across both models and all four rates, and where the growth reaches the answer limit the reward falls. That is too regular to be a lineage's own manner. An audit of the training records is under way to tell whether the credit asks for it, the update adds to it, or it is drift without a pull back. The pilots run on meanwhile, because the collapse of a member and whether it recovers is part of what they are for.
+
+## Why answers grow: the audit of the training records
+
+An independent audit read the records of the 27B pilot and the 4B twin, on the processor only. Its scripts and outputs are in the scratch folder `length-drift`. I recomputed its central number myself.
+
+- **The weights favour shorter answers.** Over a step's trained rows, the weighted difference in answer length is negative in most steps of the members that grew: all 12 steps of the 27B's p3 (mean −263 tokens), 15 of 20 of its p1 (−139), 25 of 30 of the 4B's p3 (−168). The same holds for cut-off answers. So the credit does not ask for length.
+- **It does not steer the next step.** The sign of that difference matches the sign of the change in mean length in 72 of 173 steps.
+- **A cut-off answer costs little.** An episode whose first answer is cut off ends 0.039 lower than its pair on the 27B (177 pairs) and 0.029 lower on the 4B (166 pairs), about a sixth of a typical weight. A cut-off fourth answer has credit 0, like any turn that changes nothing. When both answers of a pair are cut off, the pair usually has no weight at all.
+- **Each lineage grows in its own way.** The 27B's p1 moved its reasoning into comments inside the program (answers that open with a code fence went from 44% to 98%). Its p3 writes long coherent prose before any code. The 4B's p3 degenerated into repeated markup. The 4B's p4 dropped its markup and analysis and halved its programs. None of these manners is favoured by the weights.
+- **Negative and positive weights carry the update about equally.** Negative weights hold 50 to 55% of a step's weight times tokens, and the rows they fall on are 1 to 9% longer.
+- **The update's direction is right.** A test with the real model pins that an update raises what scored above its group and lowers what scored below.
+
+So a member moves further at each step than its credit can steer it, in a direction of its own. What the records do not explain is why nine of ten members moved towards longer answers.
+
+## Two tests of the update rule
+
+Two member settings were added to the engine (`fa36384`): `credit: permuted`, which permutes each group's credits among its episodes before the weights are formed, and `weights: positive`, which leaves a turn below its group's mean out of the update instead of pushing it down. Ordinary members are unchanged.
+
+Two runs on the 4B repeat the twin's two members at 1e-4 under the same seeds, stream and probes, so that their first steps start from the same episodes:
+
+- `refine-permuted-4b`, members null3 and null4. Their updates have the same sizes and no relation to what the episodes earned. If they grow like the twin's members, the growth is made by the updates themselves.
+- `refine-positive-4b`, members pos3 and pos4. If their answers do not grow, the negative weights are what makes them grow. This is also the candidate for the rule of the long run: a member that only learns from its own better attempts.
+
+The positive run started on card 2 at 22:35 host time. That card belongs to another project between 14:40 and 17:10, so its chain stops a member at 14:25 and starts it again at 17:15. The permuted run starts on card 3 when the twin's last member ends. The start of the horizon pilot's third member on that card was cancelled for it. The launcher for such chains is `scripts/local/chain.sh`.

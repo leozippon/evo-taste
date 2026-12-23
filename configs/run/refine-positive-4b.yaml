@@ -1,0 +1,23 @@
+# A test of the update rule on the 4B pilot (configs/run/refine-pilot-4b.yaml): its two members at 1e-4, p3 and p4, again
+# under the same seeds, stream and probes, but with positive weights only, so a turn below its group's mean is left out
+# instead of being pushed down. It tells whether the negative weights are what makes answers grow, and whether a
+# member trained without them still gains. Exploratory, no selection or harvest. Schema: evotaste/config.py.
+name: refine-positive-4b
+model: Qwen3-4B-Instruct-2507
+seed: 2028              # the training stream
+fixed_seed: 20261129    # the fixed problems of probes and evaluation, shared with the census
+episode:
+  turns: 4
+  max_tokens: 6144
+  context: 32768
+  system: Reason step by step, then give your final answer in exactly the form the problem asks for.
+training:
+  steps: 30
+  problems: 12          # problems per step, one of each training family
+  episodes: 2           # episodes of each problem
+  lr: 1.0e-4
+  keep: [15, 30]        # the adapters kept for evaluation
+probes: {every: 15, episodes: 2, settings: 4}
+members:
+  - {id: pos3, seed: 503, weights: positive}
+  - {id: pos4, seed: 504, weights: positive}
