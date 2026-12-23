@@ -217,8 +217,9 @@ def revisions() -> dict[str, list[str]]:
 
 def cancel(job: str) -> dict:
     """Ask the platform to stop one of our jobs, recorded before it is sent; any job whose name lacks our prefix is
-    refused."""
-    name = api("GET", f"/pt/api/ai/jobs/by-id/{job}")["job"]["name"]
+    refused. A submission still in the platform's queue is not listed there yet, so the ledger names it."""
+    ours = {s.get("job"): s["name"] for s in submissions().values()}
+    name = ours[job] if job in ours else api("GET", f"/pt/api/ai/jobs/by-id/{job}")["job"]["name"]
     if not name.startswith(PREFIX):
         raise SystemExit(f"{job} is {name!r}, not one of ours: not cancelled")
     record({"event": "cancelled", "job": job})

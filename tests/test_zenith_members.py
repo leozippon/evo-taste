@@ -218,6 +218,18 @@ def test_a_job_that_is_not_ours_is_never_cancelled(monkeypatch, tmp_path):
     assert [m for m, _ in calls] == ["GET"]
 
 
+def test_a_queued_submission_of_ours_is_cancelled_by_its_ledger_name(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr(zenith, "LEDGER", tmp_path / "ledger.jsonl")
+    zenith.record({"event": "submit", "key": "k", "name": "evotaste-r-m00", "revision": NEW, "offering": "o", "body": {}})
+    zenith.record({"event": "receipt", "key": "k", "job": "q" * 25})
+    monkeypatch.setattr(zenith, "api", lambda method, path, body=None, key=None:  # the queue lists no such job yet
+                        calls.append((method, path)) or {"state": "accepted"})
+    zenith.cancel("q" * 25)
+    assert calls == [("POST", f"/pt/api/ai/jobs/by-id/{'q' * 25}/cancel")]
+    assert zenith.submissions()["k"]["cancelled"] is True
+
+
 def test_an_evaluation_runs_as_shards_kept_alive_like_members(platform):
     platform({"shard0": ["STOPPED", "SUCCEEDED"], "shard1": ["FAILED", "SUCCEEDED"]})
     with pytest.raises(SystemExit) as end:
