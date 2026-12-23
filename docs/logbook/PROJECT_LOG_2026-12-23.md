@@ -191,3 +191,11 @@ Both 4B members of the horizon pilot have made 50 of their 150 steps and neither
 - A step takes 16 to 20 minutes per member on one card, of which the episodes take 10 to 12 and the update under 3. The proposal's estimate for the 4B was 6.
 
 These are the first gains in the episode environment that hold for 50 steps, at a quarter and an eighth of the rate at which the 27B pilot's members failed. They are small, on two members, and the selection families do not yet confirm them.
+
+## The low-rate 27B run is prepared and its first member waits for a card
+
+The preparation of `refine-low-rate` succeeded on Zenith at 16:56 UTC on revision `4bbca41`. Its job waited 1 hour 29 minutes for a card and ran 3 hours 21 minutes: 63 minutes for the weights (2 from the cache, 61 to fetch and verify the rest) and 2 hours 16 minutes for the preparation itself with the base probe. The trainer's check against the server passed at step 0 (mean absolute difference per token 0.012 against a limit of 0.03).
+
+Its supervisor started with a limit of one job, so that the project holds or waits for three jobs in all with p1 and p4 of the first pilot. low1 was submitted at 16:57 UTC. The limit rises as p1 and p4 finish.
+
+Between 13:56 and 15:04 UTC the platform ended six of our waiting requests with a 503, three each of p1 and p4. Both got a card after their next wait, p1 at 15:38 and p4 at 16:06. p4's job was then stopped after 35 minutes, all of them spent fetching weights, and was created again at 16:46.
