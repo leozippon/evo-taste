@@ -167,3 +167,9 @@ At 13:57 UTC the platform ended the requests of p1 and p4 with HTTP status 503 w
 The meaning of this end is now recorded (`8789649`). A creation the platform fails with a status of 500 or more is the platform's fault and counts as a stop after zero seconds: the member is submitted again after the same growing wait as after a quick stop. A failed creation with any other status is still left. The ledger records each creation's status and end time. The supervisor was restarted at 14:09 UTC, p1 was submitted at once and p4 after its wait.
 
 The preparation of `refine-low-rate` got a card at 13:35 UTC after waiting 1 hour 29 minutes and is running. At 14:11 the queue reported a share of 2 cards.
+
+## The member with positive weights at step 15
+
+pos3 scored 0.465 on the training families and 0.464 on the selection families at step 15, against 0.474 and 0.483 at its step 0. The twin's p3, with signed weights under the same seed and rate, went from 0.497 to 0.472 and from 0.488 to 0.457. Both lose a little, and the difference between them is within the noise of a probe. Their answers grew alike over the fifteen steps, from about 1,700 tokens to 3,400 to 3,600, with about a tenth of the answers cut off by the end. The probe took three hours, as p3's did, because long conversations fill the server's cache.
+
+Learning only from the better attempts is therefore no remedy for the growth and no better update rule at this rate. pos3 was stopped after this probe as planned, pos4 is not run, and card 2 went to the warmup test, whose preparation started at 08:45 host time.
