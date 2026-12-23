@@ -80,4 +80,6 @@ fetch() {
     storage "$sums/du.txt"
 }
 
-[ "${BASH_SOURCE[0]}" = "$0" ] && session fetch
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then  # sourced, it returns 0 with fetch defined
+    session fetch
+fi
