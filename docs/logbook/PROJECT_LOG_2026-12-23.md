@@ -133,3 +133,18 @@ Two runs use the changes.
 - `refine-warmup-4b` repeats the twin's two members at 1e-4 with a warmup of ten steps. warm3 runs on card 2 when pos3 has been stopped after its probe at step 15, and warm4 on card 3 after the permuted run.
 
 On Zenith p3 was ended at step 16 with its probe at step 15 recorded, and p1 was stopped by the platform after 5 hours at step 27 and resubmitted.
+
+## The 27B member that failed by length, at step 15
+
+p3 of the 27B pilot (2e-4) was ended at step 16. Its probe at step 15 took 116 minutes.
+
+| Measure | Step 0 | Step 15 |
+|---|---|---|
+| Training families | 0.704 | 0.573 |
+| Selection families | 0.645 | 0.478 |
+| Episodes that return the given program | 10% | 42% |
+| Answers cut off, turns 1 to 4 | 30%, 8%, 6%, 5% | 40%, 98%, 80%, 71% |
+
+The fall on the training families is 0.131 with a standard error of 0.032. The member was still active by the run's rules, so the failure rule does not see this way of failing. Its records are here and its checkpoint is removed on the platform, where 18.56 GiB are now free.
+
+The platform's share for low-priority jobs was 2 cards at 11:59 UTC. It stopped p4 after 3.5 hours at step 22 and p1 after 5 hours at step 27, and at 12:06 none of our three jobs (p1, p4 and the preparation of `refine-low-rate`) held a card.
