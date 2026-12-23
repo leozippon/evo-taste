@@ -1,9 +1,9 @@
 """Episodes: the one unit of work of training, probes, evaluation and the census.
 
-An episode is one conversation about one problem. Its first user message is the problem's question, then the answer's
-token limit and its family's trivial program (`given`, valid by construction and scoring TRIVIAL_SCORE) and that
-program's feedback. The model then has `turns` turns, each answered with a complete program, and each answer is
-followed by its feedback, so a turn's prompt is the whole conversation before it. An answer of up to `max_tokens` tokens that reaches the limit is cut off:
+An episode is one conversation about one problem. Its first user message is the problem's question, then its family's
+trivial program (`given`, valid by construction and scoring TRIVIAL_SCORE) and that program's feedback. The model then
+has `turns` turns, each answered with a complete program, and each answer is followed by its feedback, so a turn's
+prompt is the whole conversation before it. An answer of up to `max_tokens` tokens that reaches the limit is cut off:
 its program is not run and its turn is lost. A prompt that leaves the answer less than its limit in the server's
 `context` stops the episode's caller. A feedback's every part has a fixed bound in bytes, and a token is at least a
 byte, so four turns at the limit of 6,144 fit the context of 32,768 tokens by construction (as a test measures with
@@ -43,15 +43,13 @@ from evotaste.sampler import Request, Sample
 # most a fixed number of tokens whatever the program: an error's message, and a line of the program quoted
 ERROR_BYTES = 300
 LINE_BYTES = 160
-# The words of every episode: what comes between the question and the given program (the answer's token limit and what
-# the program is), and the user message after a program, by part. The scale is core.score's: TRIVIAL_SCORE at the
-# anchor t, 1 at the anchor r or better, logarithmic in the gap to r between them (linear below the family's
-# resolution), FLOOR for the least valid answer. A run freezes them into its config when it is prepared and plays every
-# episode with that copy, so a change here reaches only runs prepared after it.
+# The words of every episode: what introduces the given program, and the user message after a program, by part. The
+# scale is core.score's: TRIVIAL_SCORE at the anchor t, 1 at the anchor r or better, logarithmic in the gap to r between
+# them (linear below the family's resolution), FLOOR for the least valid answer. A run freezes them into its config when
+# it is prepared and plays every episode with that copy, so a change here reaches only runs prepared after it.
 TEXTS = {
-    "intro": "An answer may be at most {max_tokens} tokens long, reasoning included. A longer one is cut off and its "
-             "program is not run.\n\nHere is a valid program that does next to nothing to optimise the objective, "
-             "given only as a starting point and not as a suggested method.",
+    "intro": "Here is a valid program that does next to nothing to optimise the objective, given only as a starting "
+             "point and not as a suggested method.",
     "given opening": "It was run on {n} practice instances like the hidden ones.",
     "opening": "Your program was run on {n} practice instances like the hidden ones.",
     "scale": "A valid answer scores 0.3 when its objective value is that of a trivial valid answer and 1 when it "
@@ -82,6 +80,8 @@ PRACTICE_KEYS = ("status", "valid", "reproducible", "reward", "instances", "repe
 def given(problem: dict, settings) -> str:
     """What every episode is given after its question: the introduction of the episode's words (`settings`,
     config.Episode) and the problem's family's trivial program in a fenced block. It is the text of turn 0."""
+    # A run's frozen introduction may name the answer's limit ({max_tokens}): the runs prepared on 23 December while
+    # TEXTS told it (refine-low-rate, refine-warmup-4b) keep being told it in their first message.
     intro = settings.texts["intro"].format(max_tokens=settings.max_tokens)
     return f"{intro}\n\n```python\n{program_text(family(problem['family']), 'trivial').rstrip()}\n```"
 
@@ -164,8 +164,8 @@ def play(tokenizer, sampler, model: str, jobs: list[tuple[dict, int]], settings,
                                                                                                     list[Turn]]]:
     """The episodes `jobs` ((problem, episode) pairs) under `settings` (config.Episode: turns, max_tokens, context,
     system, texts), all of them turn by turn: generate every episode's turn at once (the request of episode e's turn t
-    at problem p with seed(p, e, t)), score on the hidden and the practice instances, answer with the feedback. The given
-    program is scored once per problem. Per job, its records (turn 0 first) and its answered turns."""
+    at problem p with seed(p, e, t)), score on the hidden and the practice instances, answer with the feedback. The
+    given program is scored once per problem. Per job, its records (turn 0 first) and its answered turns."""
     unique = list({p["id"]: p for p, _ in jobs}.values())
     first = dict(zip((p["id"] for p in unique),
                      _scored([(p, Sample(given(p, settings), [], "stop", [])) for p in unique])))

@@ -256,13 +256,9 @@ def test_an_episode_converses_turn_by_turn_and_scores_every_turn(played):
     p, b0 = probed[0], episodes[("bin-packing", 0)]
     first = f"{p['question']}\n\n{episode.given(p, SETTINGS)}\n\n{b0[0]['feedback']}"
     assert tokenizer.texts[tuple(asked[seed(p, 0, 1)].prompt)] == "\n".join(["Be exact.", first]) + THINK_OFF
-    # the first message tells the answer's token limit after the question, and no later one repeats it
-    limit = ("An answer may be at most 4096 tokens long, reasoning included. A longer one is cut off and its program "
-             "is not run.")
-    assert first.startswith(f"{p['question']}\n\n{limit}\n\nHere is a valid program")
+    assert first.startswith(f"{p['question']}\n\nHere is a valid program")  # the introduction follows the question
     assert tokenizer.texts[tuple(asked[seed(p, 0, 3)].prompt)] == "\n".join(
         ["Be exact.", first, b0[1]["text"], b0[1]["feedback"], b0[2]["text"], b0[2]["feedback"]]) + THINK_OFF
-    assert tokenizer.texts[tuple(asked[seed(p, 0, 3)].prompt)].count("An answer may be at most") == 1
     # an answered turn keeps the ids sent and the sample, which its record describes
     for rs, turns in out:
         for r, turn in zip(rs[1:], turns):
