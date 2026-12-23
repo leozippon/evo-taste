@@ -56,3 +56,16 @@ For the long run this is the cost of a member that fails by length: it holds its
 ## The horizon pilot at step 25
 
 The member at 2.5e-5, h2, scored 0.519 on the training families and 0.520 on the selection families at step 25, against 0.490 and 0.481 at its step 0. Both horizon members' answers levelled off between steps 13 and 25, at about 2,200 to 2,500 tokens with under 5% cut off.
+
+## A second 27B pilot at lower rates
+
+The 27B pilot has not been run below 1e-4, and that is where the 4B learns. On the 4B both members at 5e-5 gained over 30 steps and the member at 2.5e-5 gained by step 25, while both at 1e-4 fell. On the 27B three of four members at 1e-4 and 2e-4 grew their answers into the limit within 20 steps. The lower rate does not depend on what the two tests of the update rule show, so it does not wait for them.
+
+`refine-low-rate` (`configs/run/refine-low-rate.yaml`) repeats the pilot on the same stream and fixed problems with the pilot's four seeds, two members at 5e-5 and two at 2.5e-5. Each member has a pilot member with the same first step at a higher rate. It runs to 60 steps with probes every 15, so a gain at step 30 can be seen to hold or not. Low priority on Zenith, as before.
+
+The platform has given the pilot three cards since 02:53 UTC and stopped every fourth job before it had its weights (p2's jobs lasted 196, 688, 179 and 1,176 seconds). The three cards are therefore used as follows.
+
+- p1 (1e-4) and p4 (2e-4) run to step 30.
+- p2 (1e-4) is dropped at step 14. By steps 11 to 14 half or more of its answers were cut off, which its training records already show.
+- p3 (2e-4) takes its probe at step 15 and is then stopped. With 86% of its answers cut off it has failed by length, and the probe shows what the failure rule sees in such a member.
+- The low-rate members take the cards as they come free.
