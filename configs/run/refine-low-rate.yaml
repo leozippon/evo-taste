@@ -7,6 +7,8 @@
 # (the engine's words since 23 December). This run shows whether the 27B then learns at 5e-5 or 2.5e-5. Twice the
 # pilot's length, to see whether a gain at step 30 holds. Low priority on Zenith, one job on one 80 GB card per
 # member. Exploratory: no selection, no harvest, and its members are not carried into the long run.
+# Only low1 and low3 are run. The sentence about the limit cost the untrained 27B programs that run, so low2 and low4
+# run under their seeds and rates in configs/run/refine-low-rate-plain.yaml, without the sentence.
 # Schema: evotaste/config.py.
 name: refine-low-rate
 model: Qwen3.8-27B-FP8

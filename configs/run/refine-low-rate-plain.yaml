@@ -1,0 +1,29 @@
+# The second 27B pilot (configs/run/refine-low-rate.yaml) with the engine's first message as it was before and is again:
+# without the sentence that states the answer limit. That run was prepared while the first message stated the limit.
+# Its base probe and its first member's probe at step 0 showed what the sentence does to the untrained 27B: fewer first
+# answers cut off, less reasoning before the code, and more programs that crash in later turns. This run has the two
+# members that run did not start, under their seeds and rates, so that the two runs together hold one member at each
+# rate with the sentence (low1, low3 there) and one without (low2, low4 here). Everything else is the same: the stream,
+# the fixed problems, the warmup, the length and the probes. Low priority on Zenith, one job on one 80 GB card per
+# member. Exploratory: no selection, no harvest, and its members are not carried into the long run.
+# Schema: evotaste/config.py.
+name: refine-low-rate-plain
+model: Qwen3.8-27B-FP8
+seed: 2028              # the training stream
+fixed_seed: 20261129    # the fixed problems of probes and evaluation, shared with the census
+episode:
+  turns: 4
+  max_tokens: 6144
+  context: 32768
+  system: Reason step by step, then give your final answer in exactly the form the problem asks for.
+training:
+  steps: 60
+  problems: 12          # problems per step, one of each training family
+  episodes: 2           # episodes of each problem
+  lr: 5.0e-5
+  warmup: 10            # steps over which the learning rate rises linearly to lr
+  keep: [30, 60]        # the adapters kept for evaluation
+probes: {every: 15, episodes: 2, settings: 4}
+members:
+  - {id: low2, seed: 502}
+  - {id: low4, seed: 504, overrides: {lr: 2.5e-5}}
