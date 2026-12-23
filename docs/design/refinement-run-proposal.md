@@ -39,7 +39,7 @@ So for an untrained model an episode is worth as many fresh attempts at most. Th
 | Start | The problem statement | The statement and the family's trivial valid program, with its feedback | The interface is on the page in every episode, so forgetting it cannot zero a score. |
 | Reward | The program's score on hidden instances, 0 if it does not run | The hidden score of the episode's best program by practice score. The given program counts until a turn beats it | A failed attempt costs a turn and not the episode. Score differences then come from how far a member improves a program. |
 | Feedback | None | Status, score and what 0.3 and 1 stand for, the objective value beside the trivial and the reference value, processor time used against the limit, the line of a crash, which program counts so far | The models misread a bare score, do not know time is left, and repair a crash far more often when its message says where. |
-| Answer length | Return reduced beyond 2,048 tokens, limit of 4,096 | No reduction, limit of 6,144, stated in the first message. An answer that reaches the limit loses its turn | A capable model needs its reasoning. Told to be brief, the 27B's programs crash half the time and it returns 0.49 where it returns 0.65 with its reasoning. At 4,096 tokens it loses half of its first answers, at 6,144 three in ten. |
+| Answer length | Return reduced beyond 2,048 tokens, limit of 4,096 | No reduction, limit of 6,144. An answer that reaches the limit loses its turn and is told so | A capable model needs its reasoning. Told to be brief, the 27B's programs crash half the time and it returns 0.49 where it returns 0.65 with its reasoning. At 4,096 tokens it loses half of its first answers, at 6,144 three in ten. |
 | Turns | One | Four | Turns five to eight add 0.07 to the untrained 27B's score where the first four add 0.32, at twice the cost. A conversation of eight turns reaches 16,000 tokens on average and can outgrow the server's context of 32,768. Four turns at the proposed limit always fit. |
 | Statements | As written | Two sentences corrected, in generalised assignment and strip packing | Each invited one mistake that made most programs of that family invalid. |
 
@@ -199,9 +199,11 @@ Why answers grow was traced on the 4B at 1e-4, with two tests under the twin's s
 - Learning only from the better attempts changes nothing. A member with positive weights only grows its answers like the others.
 - The first update sets the first change. It moves every adapter weight by the full learning rate, and the direction it happens to take, toward the longer or the shorter answer of its pairs, gives the direction of the first change in answer length in ten of thirteen members. No defect was found in the trainer.
 - The later growth is not explained. From the third update on, no measure of what a step's pairs favoured predicts the step's change in length, and yet nearly every member with earned credit ends with longer answers than it had after its first update.
-- The untrained 27B overran the limit before any training, in a quarter of its first answers, and was told of the limit only after an answer had been cut off.
+- The untrained 27B overruns the limit before any training, in 30% to 39% of its first answers, and is told of the limit only after an answer has been cut off.
 
-Two changes follow for runs prepared from now on: the learning rate rises over the first ten steps, and the first message of an episode states the answer limit. Both are in the second 27B pilot. A test on the 4B repeats the twin's two members at 1e-4 with the warmup and the new first message. It shows whether they keep a member at that rate from falling.
+One change follows for runs prepared from now on: the learning rate rises over the first ten steps. A test on the 4B repeats the twin's two members at 1e-4 with the warmup. It shows whether the warmup keeps a member at that rate from falling.
+
+A second change was tried and withdrawn: a sentence in the first message that states the answer limit. The two runs prepared with it show what it does to the untrained models. The 4B is unchanged. The 27B's first answers are cut off less often (21% to 25%), but it reasons less before its code, its later turns crash in 17% to 19% of cases against 7% to 13%, and its episodes score about 0.03 lower. That is what telling the 27B to be brief did in the census. So the limit itself is the 27B's difficulty here, stated or not: what the model does to stay under it costs it programs that run. The second 27B pilot now holds one member at each rate with the sentence and one without.
 
 No pilot's members are carried into the long run.
 
@@ -239,4 +241,4 @@ Checked in again after the pilot, before any long run:
 3. **Learning rate and horizon.** The pilots point to a lower rate over more steps than first planned. The horizon pilot and the second 27B pilot give the figures.
 4. **The failure rule.** Whether a member whose answers are nearly all cut off has failed, and by what measure.
 5. **The weights on Zenith.** A part of the 27B is cached on personal storage, and every job start still spends 45 to 64 minutes on the weights. Whether the remaining space is freed there or an administrator publishes the model on the shared disk, so that a job starts within minutes.
-6. **The protocol** that replaces [protocol.md](protocol.md). The usability gate was read under the first message without the limit's sentence, so the protocol also says whether the gate is read again.
+6. **The protocol** that replaces [protocol.md](protocol.md).

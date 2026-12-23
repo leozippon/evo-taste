@@ -243,3 +243,15 @@ The members at lower rates show where that growth can stop. Mean answer length i
 | h2 | 2.5e-5 | 1,494 | 1,900 to 2,300 | 2,350 at step 55 |
 
 At 5e-5 and below, answers grow to about 2,300 tokens within twenty steps and stay there or come back down, far from the limit of 6,144. At 1e-4 they keep growing into it. Whether warm3 stops at the lower level once its rate reaches 1e-4 at step 9 is what its next steps show.
+
+## The sentence is withdrawn, and the second 27B pilot is split
+
+low1's probe at step 0 is the second probe of the untrained 27B under the sentence, and it agrees with the base probe: 0.664 on the training families and 0.628 on the selection families, first answers cut off in 21% of cases, and crashes in 15%, 19% and 17% of turns 2 to 4. Over turns 2 to 4 the two probes with the sentence crash in 17% and 19% of answers and the five without it in 7% to 13%. Their episode scores over all 72 problems are 0.652 and 0.660 against 0.661 to 0.698.
+
+Decisions:
+
+- The sentence is taken out of the first message for runs prepared from now on (`4c4f2d3`). A newly prepared run's words are again exactly those of the runs before 23 December, so the usability gate and the census are valid references without a new reading. The two runs prepared with the sentence keep it, since a run plays its frozen words: every recorded turn of `refine-warmup-4b` was rebuilt under the changed code and matched.
+- The second 27B pilot is split. `refine-low-rate` keeps low1 (5e-5) and low3 (2.5e-5), with the sentence. A new run, `refine-low-rate-plain`, holds low2 (5e-5) and low4 (2.5e-5) under their seeds, without it. It is prepared on Zenith when p1's card is free.
+- Four jobs of ours may now hold or wait on Zenith at once. The cache holds a third of the weights again, which halves a job start.
+
+On Zenith, p1 of the first pilot committed step 30 at 18:50 UTC and is on its final probe. low1 committed its first step at 19:49 UTC with a rate of 5e-06, as the warmup says. Downloads there are capped at about 12.5 MB/s in total, which eight connections already reach, so the fetch tool stays as it is.
