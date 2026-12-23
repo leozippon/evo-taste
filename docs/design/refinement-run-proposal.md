@@ -73,11 +73,11 @@ The recommendation is the 27B.
 | Score of its valid programs | 0.48 to 0.50 | 0.65 to 0.70 |
 | A revision of a working program, when it runs | The same score in 41 to 67% of cases | Better in 45 to 57%, worse in 17 to 23% |
 | What feedback adds over fresh attempts, untrained | −0.02 | 0.00 to −0.04 |
-| Cost of one member for one step of 12 problems, 2 episodes, 4 turns | about 6 card-minutes | about 40 card-minutes |
-| Training sixteen members for 150 steps | about 240 card-hours | about 1,600 card-hours |
+| Cost of one member for one step of 12 problems, 2 episodes, 4 turns, measured in the pilots | 16 to 20 card-minutes | 34 to 49 card-minutes |
+| Training sixteen members for 150 steps | 640 to 800 card-hours | 1,400 to 2,000 card-hours |
 | Trained on open tasks before | Yes, the long run | No |
 
-Neither model gains from feedback untrained, so this is a judgment and not a measured advantage. The case for the 27B is that it has what refinement would be made of: programs worth improving, and revisions that go the right way more often than not. The 4B mostly writes the same program again. The price is seven times the cost per member. With the share of cards Zenith's queue has given so far, that price may decide the matter: see the sizes under "Population, horizon and baselines".
+Neither model gains from feedback untrained, so this is a judgment and not a measured advantage. The case for the 27B is that it has what refinement would be made of: programs worth improving, and revisions that go the right way more often than not. The 4B mostly writes the same program again. The price is two to three times the cost per member, and a platform whose cards come and go. With the share of cards Zenith's queue has given so far, that price may decide the matter: see the sizes under "Population, horizon and baselines".
 
 Two things about the 27B are not yet known and are what the training pilot is for. It has only been trained on single-answer problems, and an episode with reasoning is a row of about 10,000 tokens where its trainer has so far handled 4,096.
 
@@ -111,7 +111,7 @@ A wide member is left out. Four seeds of it averaged the untrained model's score
 
 These are estimates from the censuses and from the 27B's earlier training on the local cards, at 40 card-minutes per member and step. The pilot measures the real cost on Zenith. The elapsed times are the card-hours divided by the share the queue has given so far, before waits, stops and the hour every job start spends fetching the weights.
 
-At that share the planned size does not fit a run of a week or two, so the model and the size are open again at the check-in. The alternative is the 4B on the three or four local cards, where sixteen members for 150 steps were estimated at 240 card-hours. The pilot's twin on the 4B measures that cost and whether the 4B learns in this environment at all.
+At that share the planned size does not fit a run of a week or two, so the model and the size are open again at the check-in. The alternative is the 4B on the three or four local cards. Its pilots measured 16 to 20 card-minutes per member and step, where 6 had been estimated, so sixteen members for 150 steps take 640 to 800 card-hours, seven to nine days on four cards. Eight members take half of that.
 
 ## Selection and harvest
 
