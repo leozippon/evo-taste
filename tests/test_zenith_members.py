@@ -20,7 +20,8 @@ NEW, OLD = (subprocess.run(["git", "-C", str(REPO), "rev-parse", r], capture_out
 
 class Platform:
     def __init__(self, ends: dict[str, list]):
-        """`ends`: per member, how its jobs end in turn: a status after one poll of running, or (status, polls)."""
+        """`ends`: per member, how its jobs end in turn: a status after one poll of running, or (status, polls), or an
+        HTTP status (an int) with which the platform fails the creation, so that no job exists."""
         self.ends = {m: list(e) for m, e in ends.items()}
         self.receipts, self.ops, self.jobs = {}, {}, {}
         self.foreign = {"id": "f" * 25, "name": "another-project", "status": "RUNNING", "ended_at": None}
@@ -42,8 +43,10 @@ class Platform:
                 self.ops[job] = {"state": "RUNNING", "name": body["name"], "polls": 0}
             return {"operation_id": self.receipts[key]}
         if path.startswith("/pt/api/operations/"):
-            state = self.ops[path.rsplit("/", 1)[1]]["state"]
-            return {"operation": {"state": state, "queue_reason": self.reason if state == "RUNNING" else None}}
+            op = self.ops[path.rsplit("/", 1)[1]]
+            reason = self.reason if op["state"] == "RUNNING" else None
+            return {"operation": {"state": op["state"], "queue_reason": reason,
+                                  **{k: op[k] for k in ("http_status", "completed_at") if k in op}}}
         if path.startswith("/pt/api/ai/jobs?"):
             return {"jobs": [*self.jobs.values(), self.foreign]}
         raise AssertionError(f"unexpected call {method} {path}")
@@ -52,14 +55,16 @@ class Platform:
         self.now += seconds
         assert self.now < 1_800_000_000 + 30 * 86400, "the supervisor never finished"
         for job, op in self.ops.items():
+            ends = self.ends[op["name"].rsplit("-", 1)[1]]
             if op["state"] == "RUNNING":
                 op["polls"] += 1
-                if op["polls"] >= self.queue_polls:  # created after queue_polls polls in the queue
+                if op["polls"] >= self.queue_polls and isinstance(ends[0], int):  # settled after queue_polls polls
+                    op.update(state="FAILED", http_status=ends.pop(0), completed_at=self.now * 1000)
+                elif op["polls"] >= self.queue_polls:
                     op["state"] = "SUCCEEDED"
                     self.jobs[job] = {"id": job, "name": op["name"], "status": "RUNNING", "ended_at": None,
                                       "created_at": self.now * 1000}
-            elif (j := self.jobs[job])["ended_at"] is None:
-                ends = self.ends[op["name"].rsplit("-", 1)[1]]
+            elif op["state"] == "SUCCEEDED" and (j := self.jobs[job])["ended_at"] is None:
                 status, polls = ends[0] if isinstance(ends[0], tuple) else (ends[0], 1)
                 if self.now - j["created_at"] / 1000 >= polls * seconds:
                     ends.pop(0)
@@ -122,6 +127,30 @@ def test_a_restarted_supervisor_keeps_the_wait_after_a_quick_stop(platform, caps
     stop = next(j["ended_at"] / 1000 for j in p.jobs.values() if j["status"] == "STOPPED")
     assert p.sent[1] - stop == 600
     assert "quick stop 1 in a row: next job at" in capsys.readouterr().out
+
+
+def test_creations_the_platform_fails_with_5xx_count_as_quick_stops_and_any_other_status_is_left(platform, capsys):
+    p = platform({"m00": [503, 503, "STOPPED", "SUCCEEDED"], "m01": [400]})
+    assert members.supervise("r", ["m00", "m01"], NEW, 2, 1, {}) == 1
+    ends = sorted([op["completed_at"] / 1000 for op in p.ops.values() if op["name"].endswith("m00") and "http_status"
+                   in op] + [j["ended_at"] / 1000 for j in p.jobs.values() if j["status"] == "STOPPED"])
+    sent = [t for t, op in zip(p.sent, p.ops.values()) if op["name"].endswith("m00")]
+    assert [s - e for e, s in zip(ends, sent[1:])] == [600, 1200, 2400]  # one count of quick stops in a row
+    out = capsys.readouterr().out
+    assert "m01: left: the platform could not create job" in out and "(FAILED, HTTP status 400): look at it" in out
+    assert "1 of 2 members done" in out
+
+
+def test_a_failed_creation_recorded_without_a_status_is_left_until_a_later_record_gives_one(platform):
+    p = platform({"m00": ["SUCCEEDED"]})
+    job = zenith.submit_job("evotaste-r-m00", 1, NEW, ["true"])
+    p.ops[job]["state"] = "FAILED"
+    zenith.record({"event": "created", "job": job, "state": "FAILED"})  # as the ledger had it before statuses
+    assert members.verdict(list(zenith.submissions().values()), p.jobs, 1)[0] == "left"
+    failed = p.now
+    zenith.record(zenith.creation(job, {"state": "FAILED", "http_status": 503, "completed_at": failed * 1000}))
+    assert members.supervise("r", ["m00"], NEW, 1, 1, {}) == 0
+    assert p.sent[1] - failed == 600
 
 
 def test_a_submission_whose_answer_was_lost_is_sent_again_and_never_becomes_a_second_job(platform):
@@ -294,7 +323,7 @@ class Crash(BaseException):
 def test_random_ends_and_crashes_keep_one_job_per_member_the_cap_and_the_order(platform, monkeypatch, seed):
     """Random ends, quick and long stops, and crashes before or after a submission reaches the platform."""
     rng, names, max_jobs, placed = random.Random(seed), [f"evotaste-r-m0{i}" for i in range(4)], 2, []
-    p = platform({n[-3:]: [rng.choice(["SUCCEEDED", "FAILED", "STOPPED", ("STOPPED", 12), ("FAILED", 12)])
+    p = platform({n[-3:]: [rng.choice(["SUCCEEDED", "FAILED", "STOPPED", ("STOPPED", 12), ("FAILED", 12), 503])
                            for _ in range(6)] + ["SUCCEEDED"] for n in names})
     p.queue_polls = rng.choice([1, 2])
 

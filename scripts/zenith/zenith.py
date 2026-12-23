@@ -86,8 +86,9 @@ def record(event: dict) -> None:
 
 def submissions() -> dict[str, dict]:
     """The ledger's submissions by idempotency key, in order: name, revision, offering, body, and `job` (the job's ID)
-    once the platform's receipt came, `created` once its creation operation settled, `cancelled` once we asked the
-    platform to cancel it."""
+    once the platform's receipt came, `created` (with `http_status` and `completed_at` where recorded, see creation)
+    once its creation operation settled, `cancelled` once we asked the platform to cancel it. A later `created` event
+    of a job replaces an earlier one."""
     subs, by_job = {}, {}
     for e in events():
         if e["event"] == "submit":
@@ -95,8 +96,10 @@ def submissions() -> dict[str, dict]:
         elif e["event"] == "receipt":
             subs[e["key"]]["job"] = e["job"]
             by_job[e["job"]] = subs[e["key"]]
-        elif e["event"] in ("created", "cancelled") and e["job"] in by_job:
-            by_job[e["job"]][e["event"]] = e.get("state", True)
+        elif e["event"] == "created" and e["job"] in by_job:
+            by_job[e["job"]] |= {"created": e["state"]} | {k: e[k] for k in ("http_status", "completed_at") if k in e}
+        elif e["event"] == "cancelled" and e["job"] in by_job:
+            by_job[e["job"]]["cancelled"] = True
     return subs
 
 
@@ -174,8 +177,16 @@ def settle(names: Container[str]) -> dict[str, dict]:
             if (op := operation(s["job"]))["state"] in PENDING:
                 pending[s["name"]] = op
             else:
-                record({"event": "created", "job": s["job"], "state": op["state"]})
+                record(creation(s["job"], op))
     return pending
+
+
+def creation(job: str, op: dict) -> dict:
+    """The ledger's event for a job's settled creation operation `op`: its state, its HTTP status as the platform
+    reports it (null if none), which tells whose fault a failed creation is, and when it settled, in milliseconds like
+    the platform's times: the operation's own `completed_at`, else the time we learned it."""
+    return {"event": "created", "job": job, "state": op["state"], "http_status": op.get("http_status"),
+            "completed_at": op.get("completed_at") or int(time.time() * 1000)}
 
 
 def active(jobs: dict[str, dict]) -> list[str]:
@@ -250,7 +261,7 @@ def cancel(job: str) -> dict:
 
 def operation(job: str) -> dict:
     """A job's creation operation: RUNNING while the platform queues and creates it (submission_state, queue_reason),
-    then SUCCEEDED (the job exists), FAILED or UNKNOWN."""
+    then SUCCEEDED (the job exists), FAILED or UNKNOWN, with its http_status and completed_at."""
     return api("GET", f"/pt/api/operations/{job}")["operation"]
 
 

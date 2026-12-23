@@ -18,15 +18,19 @@ last job ended:
 - cancelled by us (zenith.py cancel), whatever else its end: left;
 - failed (the worker exited non-zero, our fault): submitted again, until K failures in a row, then left with a message;
 - stopped by the platform: submitted again;
-- any other end, or a submission the platform could not create: left with a message for a person to look at.
+- a submission the platform failed to create with an HTTP status of 500 or more (no job exists, the platform's
+  fault): submitted again, as a stop by the platform after zero seconds;
+- any other end, or a submission the platform could not create with any other status or none recorded: left with a
+  message for a person to look at.
 
 A member whose submission the platform's pre-check refuses is left with the refusal until the supervisor is started
 again, and the others carry on.
 
 A stop by the platform after less than QUICK_S of running is a quick stop. After the k-th quick stop in a row, the
-next job waits min(BACKOFF_S * 2**(k-1), BACKOFF_MAX_S) from that stop's end, logged once when the wait starts; a job
-that ran QUICK_S or more, whatever its end, resets the count. The count and the times come from the platform's job
-list and the ledger, so a restarted supervisor keeps the same wait.
+next job waits min(BACKOFF_S * 2**(k-1), BACKOFF_MAX_S) from that stop's end (a failed creation's end is its
+operation's), logged once when the wait starts; a job that ran QUICK_S or more, whatever its end, resets the count.
+The count and the times come from the platform's job list and the ledger, so a restarted supervisor keeps the same
+wait.
 
 Members are placed in the order given, and a new job is submitted only while fewer than N of its own members have a
 job that holds or waits for a card, or wait after quick stops (another supervisor's members do not count), whatever
@@ -57,8 +61,12 @@ SHARE = re.compile(r"份额为 (\d+) 卡")  # the low-priority share in a queue 
 # The end states a job of ours can report (job list `status`), with what they mean. Observed on this account
 # (status / raw_state): SUCCEEDED / Completed, FAILED / Failed on our jobs that exited non-zero, and STOPPED / Stopped,
 # with no message, on our low-priority job the platform stopped on 22 December 2026 while we held more cards than the
-# zone's share. An end outside this table is left for a person to look at, never retried.
+# zone's share. An end outside this table is left for a person to look at, never retried. A submission whose creation
+# fails has no job and no end here: a failed creation with an HTTP status of PLATFORM_FAULT or more counts as a stop by
+# the platform after zero seconds (observed 23 December 2026: two queued requests ended FAILED with 503 at 13:56:57 and
+# 13:57:10 UTC while low-priority scheduling was paused, no job created); with any other status or none, it is left.
 ENDS = {"SUCCEEDED": "done", "FAILED": "failed", "STOPPED": "stopped"}
+PLATFORM_FAULT = 500
 
 
 def job_name(run: str, member: str) -> str:
@@ -86,6 +94,17 @@ def ran(job: dict) -> float:
     return (job["ended_at"] - job["created_at"]) / 1000
 
 
+def quick_stop(s: dict, jobs: dict[str, dict]) -> float | None:
+    """When, in seconds, the platform ended submission `s` after less than QUICK_S of running, or None: a job of it the
+    platform stopped, or its creation the platform failed (no job, zero seconds of running)."""
+    if s.get("cancelled"):
+        return None
+    if s.get("created", "SUCCEEDED") != "SUCCEEDED":
+        return s["completed_at"] / 1000 if (s.get("http_status") or 0) >= PLATFORM_FAULT else None
+    j = jobs.get(s.get("job"))
+    return j["ended_at"] / 1000 if j and j.get("status") == "STOPPED" and ran(j) < QUICK_S else None
+
+
 def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple[str, str]:
     """What a member needs, from its submissions in order: ("wait", why) while its last job holds or waits for a card,
     ("backoff", why) while its next job waits after quick stops, ("submit", why) when it needs a job, or a final
@@ -96,26 +115,31 @@ def verdict(subs: list[dict], jobs: dict[str, dict], max_failures: int) -> tuple
     if "job" not in last:
         return "wait", "submission sent, receipt pending"
     if last.get("created", "SUCCEEDED") != "SUCCEEDED":
-        return "left", f"the platform could not create job {last['job']} ({last['created']}): look at it"
-    job = jobs.get(last["job"])
-    if job is None or job.get("ended_at") is None:
-        return "wait", f"job {last['job']} " + (job["status"].lower() if job else "waiting for a card")
-    end = ENDS.get(job["status"])
-    why = f"job {job['id']} ended {job['status']} ({job.get('raw_state')}: {job.get('state_message')})"
-    if end == "done":
-        return "done", why
-    if last.get("cancelled"):
-        return "left", why + ", cancelled by us"
+        end, ran_s, status = "stopped", 0, last.get("http_status")
+        why = f"the platform could not create job {last['job']} ({last['created']}, HTTP status {status})"
+        if last.get("cancelled"):
+            return "left", why + ", cancelled by us"
+        if quick_stop(last, jobs) is None:
+            return "left", why + ": look at it, then record its meaning in ENDS"
+    else:
+        job = jobs.get(last["job"])
+        if job is None or job.get("ended_at") is None:
+            return "wait", f"job {last['job']} " + (job["status"].lower() if job else "waiting for a card")
+        end, ran_s = ENDS.get(job["status"]), ran(job)
+        why = f"job {job['id']} ended {job['status']} ({job.get('raw_state')}: {job.get('state_message')})"
+        if end == "done":
+            return "done", why
+        if last.get("cancelled"):
+            return "left", why + ", cancelled by us"
     if end == "stopped":
         quick = 0
         for s in reversed(subs):  # quick stops by the platform in a row
-            j = jobs.get(s.get("job"))
-            if j is None or j.get("status") != "STOPPED" or s.get("cancelled") or ran(j) >= QUICK_S:
+            if quick_stop(s, jobs) is None:
                 break
             quick += 1
-        until = job["ended_at"] / 1000 + min(BACKOFF_S * 2 ** (quick - 1), BACKOFF_MAX_S) if quick else 0
+        until = quick_stop(last, jobs) + min(BACKOFF_S * 2 ** (quick - 1), BACKOFF_MAX_S) if quick else 0
         if time.time() < until:
-            return "backoff", (f"{why}, by the platform after {ran(job):.0f} s, quick stop {quick} in a row: next job "
+            return "backoff", (f"{why}, by the platform after {ran_s:.0f} s, quick stop {quick} in a row: next job "
                                f"at {time.strftime('%H:%M:%S UTC', time.gmtime(until))}")
         return "submit", why + ", by the platform"
     if end == "failed":
