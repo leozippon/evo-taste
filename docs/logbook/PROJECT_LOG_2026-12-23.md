@@ -173,3 +173,21 @@ The preparation of `refine-low-rate` got a card at 13:35 UTC after waiting 1 hou
 pos3 scored 0.465 on the training families and 0.464 on the selection families at step 15, against 0.474 and 0.483 at its step 0. The twin's p3, with signed weights under the same seed and rate, went from 0.497 to 0.472 and from 0.488 to 0.457. Both lose a little, and the difference between them is within the noise of a probe. Their answers grew alike over the fifteen steps, from about 1,700 tokens to 3,400 to 3,600, with about a tenth of the answers cut off by the end. The probe took three hours, as p3's did, because long conversations fill the server's cache.
 
 Learning only from the better attempts is therefore no remedy for the growth and no better update rule at this rate. pos3 was stopped after this probe as planned, pos4 is not run, and card 2 went to the warmup test, whose preparation started at 08:45 host time.
+
+## The horizon pilot at step 50
+
+Both 4B members of the horizon pilot have made 50 of their 150 steps and neither grows its answers into the limit. Scores from the run report (`results/refine-horizon-4b/run-report/report.txt`), with the change on the training families since the member's own step 0, paired by problem:
+
+| Member | Rate | Training, steps 0, 25, 50 | Change at 50 (standard error) | Selection, steps 0, 25, 50 |
+|---|---|---|---|---|
+| h1 | 5e-5 | 0.484, 0.504, 0.526 | +0.042 (0.023) | 0.488, 0.487, 0.512 |
+| h2 | 2.5e-5 | 0.490, 0.519, 0.535 | +0.045 (0.016) | 0.481, 0.520, 0.499 |
+
+- Both rise on the training families at every probe, and the step rewards have an upward trend (h1 +0.006 per ten steps with a standard error of 0.002, h2 +0.003 with 0.003). On the selection families both stand about 0.02 above their start, which is within the noise of a probe.
+- Fewer episodes return the given program: 28% to 23% in h1 and 25% to 21% in h2.
+- More of the returned programs have an improvement phase. Over both members the share went from 19% to 32% on the training families and from 25% to 34% on the selection families, and local search from 38% to 49% and from 39% to 47%.
+- Their programs use more of the time limit: 6% to 9% in h1 and 8% to 9% in h2. h2's revisions keep more of the previous program (0.53 to 0.61).
+- First answers are cut off in 2% of cases in h1 and 11% in h2, against 8% at the start, and almost never in later turns.
+- A step takes 16 to 20 minutes per member on one card, of which the episodes take 10 to 12 and the update under 3. The proposal's estimate for the 4B was 6.
+
+These are the first gains in the episode environment that hold for 50 steps, at a quarter and an eighth of the rate at which the 27B pilot's members failed. They are small, on two members, and the selection families do not yet confirm them.
