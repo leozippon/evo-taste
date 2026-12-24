@@ -303,3 +303,20 @@ A member costs 15 to 20 minutes per step.
 
 The run's other two members, h3 (5e-5) and h4 (2.5e-5), are queued behind the warmup members on cards 3 and 2.
 They give a second seed at each rate, which separates rate from lineage and shows whether two lineages at the same rate part in method.
+
+## Where the horizon members' gain lies, by turn
+
+Read from the probe records: the mean hidden score of the program that counts after each turn, over the 96 probe episodes of a role.
+
+| | after the first answer, over the given program | added by answers two to four |
+|---|---|---|
+| base, training | +0.123 | +0.045 |
+| h1 at steps 0, 25, 50, 75, training | +0.121, +0.151, +0.156, +0.166 | +0.063, +0.053, +0.070, +0.083 |
+| h2 at steps 0, 25, 50, 75, training | +0.119, +0.162, +0.166, +0.160 | +0.070, +0.058, +0.069, +0.068 |
+| h1 at steps 0, 25, 50, 75, selection | +0.113, +0.124, +0.133, +0.152 | +0.075, +0.063, +0.078, +0.071 |
+| h2 at steps 0, 25, 50, 75, selection | +0.141, +0.135, +0.124, +0.135 | +0.040, +0.085, +0.075, +0.086 |
+
+About two thirds of h1's gain on the training families is a better first program (+0.045) and a third is what its later answers add (+0.020).
+h2's gain on the training families is all in the first program.
+On the selection families the split is within the noise of 96 episodes.
+So far the members mostly learn to write a better first program, which is the outcome the proposal names as the first risk to H6.
