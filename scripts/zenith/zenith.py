@@ -8,6 +8,9 @@
   zenith.py revisions                the deployed revisions, each with our jobs on it that have not succeeded
   zenith.py remove REV               a deployed revision's tree, refused while a job of ours needs it
   zenith.py show ID | logs ID | wait ID | cancel ID
+  zenith.py machine NAME --offering ID --hours H
+                                     wait up to H hours for a development machine's admission, create it once, print
+                                     its ID (new_machine.sh runs its first session)
 
 deploy needs ZGCA_INSTANCE (the running machine). Each revision has a directory of its own, so a job keeps the code it
 started with when another revision is deployed. Only low-priority jobs in zone 5 without a project, of at most two
@@ -259,6 +262,40 @@ def cancel(job: str) -> dict:
     return api("POST", f"/pt/api/ai/jobs/by-id/{job}/cancel", key=f"{PREFIX}cancel-{job}")
 
 
+def machine(name: str, offering: str, hours: float) -> str:
+    """Create one standard development machine of `offering` in zone 5 and return its ID. Its admission (read-only)
+    is checked every 15 minutes, for at most `hours`, and it is created once, on the first `allowed`. The creation is
+    recorded in the ledger before it is sent, and a name the ledger already records is refused, so no name is ever
+    created twice, whatever became of the first creation. The ID is read from the creation operation's instance
+    record, since the machine list did not show a new machine yet when its creation had settled."""
+    if any(e["event"] == "machine" and e["name"] == name for e in events()):
+        raise SystemExit(f"the ledger already records a creation of {name!r}: not created again")
+    check = {"workload_type": "instance", "resource_zone": ZONE, "execution_class": "standard", "storage_mode": "auto"}
+    deadline = time.time() + hours * 3600
+    while True:
+        try:  # read-only, so a failed check is simply made again at the next round
+            answer = api("POST", f"/pt/api/compute-offerings/{offering}/admission", check)
+            status = f"{answer['status']} {answer.get('reason_code')}"
+        except PlatformError as e:
+            status = f"failed: {e}"
+        print(f"{time.strftime('%H:%M:%S', time.gmtime())} UTC admission: {status}", file=sys.stderr, flush=True)
+        if status.startswith("allowed "):
+            break
+        if time.time() + 900 > deadline:
+            raise SystemExit(f"no admission of {offering} within {hours} h: not created")
+        time.sleep(900)
+    body = {"name": name, "resource_zone": ZONE, "image_id": IMAGE, "storage_mode": "auto",
+            "execution_class": "standard"}
+    key = f"{PREFIX}machine-{name}-{secrets.token_hex(6)}"
+    record({"event": "machine", "name": name, "offering": offering, "key": key, "body": body})
+    op = api("POST", f"/pt/api/compute-offerings/{offering}/instances", body, key=key)["operation_id"]
+    while (o := api("GET", f"/pt/api/operations/{op}")["operation"])["state"] in PENDING:
+        time.sleep(5)
+    if o["state"] != "SUCCEEDED":
+        raise SystemExit(f"creation of {name} ended {o['state']}: {json.dumps(o, ensure_ascii=False)}")
+    return api("GET", o["instance_url"])["instance"]["id"]
+
+
 def operation(job: str) -> dict:
     """A job's creation operation: RUNNING while the platform queues and creates it (submission_state, queue_reason),
     then SUCCEEDED (the job exists), FAILED or UNKNOWN, with its http_status and completed_at."""
@@ -289,6 +326,10 @@ def arguments(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     s.add_argument("--gpus", type=int, default=1)
     s.add_argument("--env", action="append", default=[], type=env_setting, help="NAME=VALUE set in the job")
     sub.add_parser("revisions")
+    m = sub.add_parser("machine")
+    m.add_argument("name")
+    m.add_argument("--offering", required=True, help="a development machine's offering in zone 5")
+    m.add_argument("--hours", type=float, required=True, help="how long to wait for its admission at most")
     for cmd in ("show", "logs", "wait", "cancel"):
         sub.add_parser(cmd).add_argument("id")
     args, command = ap.parse_args(argv[:cut]), argv[cut + 1:]
@@ -329,6 +370,8 @@ def main() -> None:
             wait(args.id)
         elif args.cmd == "cancel":
             print(json.dumps(cancel(args.id)))
+        elif args.cmd == "machine":
+            print(machine(args.name, args.offering, args.hours))
     except (PlatformError, Refused) as e:
         sys.exit(str(e))
 

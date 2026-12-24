@@ -46,3 +46,48 @@ def test_the_settings_of_a_request_reach_the_command_of_its_job(monkeypatch, tmp
 def test_a_submission_without_a_command_and_a_command_where_none_belongs_are_refused(argv):
     with pytest.raises(SystemExit):
         zenith.arguments(argv)
+
+
+def test_a_machine_is_created_once_on_its_first_admission_and_its_name_never_again(monkeypatch, tmp_path):
+    """Failed and refused admission checks are made again; the creation is recorded before it is sent, and the ID
+    comes from the operation's instance record (the machine list lagged behind a creation)."""
+    monkeypatch.setattr(zenith, "LEDGER", tmp_path / "ledger.jsonl")
+    monkeypatch.setattr(zenith.time, "sleep", lambda s: None)
+    answers = iter([{"status": "blocked", "reason_code": "insufficient_cpu_capacity"}, zenith.PlatformError("503"),
+                    {"status": "allowed", "reason_code": "allowed"}])
+    states = iter(["CLAIMED", "RUNNING", "SUCCEEDED"])
+    calls = []
+
+    def api(method, path, body=None, key=None):
+        calls.append(path)
+        if path.endswith("/admission"):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        if path.endswith("/instances"):
+            assert [(e["event"], e["key"]) for e in zenith.events()] == [("machine", key)]
+            assert body["execution_class"] == "standard" and body["resource_zone"] == zenith.ZONE
+            return {"operation_id": "op"}
+        if path == "/pt/api/operations/op":
+            return {"operation": {"state": next(states), "instance_url": "/pt/api2/ai/instances/v/i"}}
+        assert path == "/pt/api2/ai/instances/v/i"
+        return {"instance": {"id": "machine-id"}}
+
+    monkeypatch.setattr(zenith, "api", api)
+    assert zenith.machine("evotaste-sync", "offering", 1) == "machine-id"
+    assert sum(p.endswith("/instances") for p in calls) == 1
+    calls.clear()
+    with pytest.raises(SystemExit, match="already records"):
+        zenith.machine("evotaste-sync", "offering", 1)
+    assert calls == []
+
+
+def test_a_machine_without_admission_in_time_is_not_created(monkeypatch, tmp_path):
+    monkeypatch.setattr(zenith, "LEDGER", tmp_path / "ledger.jsonl")
+    calls = []
+    monkeypatch.setattr(zenith, "api", lambda method, path, body=None, key=None: calls.append(path) or
+                        {"status": "blocked", "reason_code": "insufficient_cpu_capacity"})
+    with pytest.raises(SystemExit, match="no admission"):
+        zenith.machine("evotaste-sync", "offering", 0)
+    assert len(calls) == 1 and calls[0].endswith("/admission") and zenith.events() == []

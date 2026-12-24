@@ -18,6 +18,30 @@ Neither `/` nor `/dev/shm` survives the container. `/personal_fast_storage` has 
 
 A CUDA 13 build of torch sees the GPU only with the image's forward-compatibility libraries first: `LD_LIBRARY_PATH=/usr/local/cuda-13.0/compat`. The machine reaches the PyPI mirrors of Aliyun, Tencent, Huawei Cloud, SJTU and BFSU, the platform's own mirror (`mirrors.ivolces.com`, which lacks most of `uv.lock`'s recent releases), `modelscope.cn`, `hf-mirror.com` and npmmirror. It does not reach pypi.org, files.pythonhosted.org, GitHub or download.pytorch.org. SSH sessions to the machine drop now and then, more often while it downloads, so long work runs in tmux there.
 
+## Machines and sessions
+
+Personal storage can be reached only through a running development machine. We have two. One is the A100 setup machine, at one card-hour per hour. The other, since 24 December, is `evotaste-sync`, a CPU machine of the C3A offering with 8 vCPUs and 16 GB, at 0.1 card-hour per hour. It mounts personal storage too and serves copies and storage measures. A low-priority job uses no card-hours, but a running machine always does.
+
+`zenith.py machine NAME --offering ID --hours H` creates a machine. `new_machine.sh NAME OFFERING HOURS` does the same and also runs its first session.
+- The tool checks the offering's admission every 15 minutes. That route is read-only and needs no idempotency key.
+- On the first `allowed`, it creates the machine once, with `storage_mode: auto` and the standard class.
+- The ledger records the creation before it is sent. The tool refuses a name the ledger already records.
+
+The C3A offering answered `blocked` (`insufficient_cpu_capacity`) at 51 checks between 22:48 UTC on 23 December and 10:26 on 24 December. A creation sent without a check at 22:45 was refused before dispatch with HTTP 409. At 10:41 the check answered `allowed`, and the creation settled within 10 s. After that, the machine list did not show the new machine for more than a minute, so the tool reads the ID from the instance record that the operation links to. The machine runs from its creation and was `RUNNING` 3.5 minutes later, so `new_machine.sh` arms the stop timer at once. Its first session records our jobs at the creation and ten minutes later, measures personal storage and stops the machine.
+
+Every session goes through `session.sh`. It first arms a stop timer, a detached process that stops the machine 45 minutes later whatever happens to the session. Then it starts the machine, runs the work and stops the machine. It cancels the timer only once it sees the machine stopped. Sessions so far took 5 to 25 minutes, of which about 2.5 to start the machine and 3 to stop it.
+
+Whether a running machine gets our low-priority jobs stopped is still open. These are the sessions held while a job of ours was running:
+
+| Session | Stops of our jobs |
+|---|---|
+| A100, 11:50 to 12:05 on 23 December | one, at 12:02 |
+| A100, from 19:49:55 on 23 December | one, 54 s after the start |
+| A100, 02:12 to 02:34 on 24 December | none |
+| CPU machine, created 10:41 on 24 December | one, 6.5 minutes after the creation, during the job's weights fetch |
+
+Between 02:34 and 10:41 on 24 December no machine ran, yet the platform stopped 21 of our jobs, about one every 23 minutes. So these four sessions cannot separate a session's effect from that rate. A session is never opened while a job of ours is in a probe, since a stopped probe starts again from nothing.
+
 ## Layout on personal storage
 
 | Path | What | Made by |
@@ -274,6 +298,12 @@ The machine comparison of 22 December (`compare.sh`, commit `628f7c6`, every fam
 
 The interface does not say what happens to a low-priority job that is stopped for capacity (API 4.25.0, `openapi.json`, read without testing). The description of `createTrainingJob` says only that the low-priority class "follow[s] the console on Volcengine" (zone 5's provider), and that no native `queue_id`, `priority`, `preemptible`, `flavor_id` or storage overrides are accepted. `CreateTrainingJobRequest` has no restart or retry field, and `max_runtime_seconds` was removed. `TrainingJob.status` is a free string ("last observed unified status") beside the provider's `raw_state` and `state_message`, with no list of values. The wrapper's `compute wait` (`~/compute/lib/wait.py`) counts `stopped`, `preempted`, `killed` and `terminated` as failed ends, and `recovering` and `restarting` as still active. So a job cannot be given a restart policy, and a stopped job must be taken as ended. Whatever it did not save to personal storage is lost, and it is submitted again to resume.
 
+No time limit shows in how long jobs held their cards before the platform stopped them. The times varied widely:
+- Through 23 December, with two or three jobs of ours at once, the four longest held their cards for 12.8, 11.8, 10.8 and 10.8 hours.
+- From 02:11 to 10:47 UTC on 24 December, with four jobs of ours holding or waiting, the platform stopped 24 of them. 22 had held their card less than 1.8 hours, the other two 3.5 and 4.0 hours.
+
+Each new job spends about 35 minutes on its weights before it trains, and a member's step-0 probe takes about 73 minutes after that. So in those 8.6 hours the four members committed 9 steps in all, and one never finished its first probe. At 10:56 our total was cut to two jobs. This tests whether holding more than the low-priority share, which the queue gave as 3 or 4 cards then, is what gets our jobs stopped.
+
 ## GPU check
 
 `scripts/zenith/gpu_check.py` measured the existing engine on the machine's one A100 on 21 December. It used our weights in `/dev/shm` with the `Qwen3.8-27B-FP8` profile and the CUDA 13 compatibility path, with nothing else on the card.
@@ -312,5 +342,7 @@ The server and the trainer cannot share one 80 GB card. With the server at the p
 8. `ZGCA_INSTANCE=<machine> bash scripts/zenith/fetch_members.sh RUN MEMBERS [ENDED]` copies a training run's records and kept adapters here in one session that always stops the machine. It removes each kept adapter there once its copy matches by SHA-256, and the resume checkpoints of each ENDED member that is done or whose last job we cancelled, has no job holding or waiting for a card and has no kept adapter left there. It ends with the free space of personal storage.
 9. `ZGCA_INSTANCE=<machine> bash scripts/zenith/fetch_evaluation.sh RUN TAG` copies an evaluation's results here the same way and removes nothing there.
 10. Cancel any job that hangs with `zenith.py cancel ID`.
+11. Open sessions (steps 1, 8 and 9, or `session WORK` after sourcing `session.sh`) as rarely as possible, and only while no job of ours is in a probe. The jobs' logs show each step commit, and a member probes during the step after each probe step.
+12. A new machine, with the user's consent only: `bash scripts/zenith/new_machine.sh NAME OFFERING HOURS` (see Machines and sessions).
 
 To check that the platform computes the same problems as the Compute side, `scripts/zenith/equivalence.py compute [--blind]` writes the reference values and the reference programs' scores of every fixed problem of every family, the blind ones only with `--blind` through the self-test's seal (their own reference programs, no candidate program and no model). `compare` compares two such files by family. `scripts/zenith/compare.sh BASE_JSON`, as a job, computes them under the pinned kernel with `--blind` and compares them with the Compute side's file. Then it removes both files, so that no copy of the blind families' values is kept.
