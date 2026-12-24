@@ -192,6 +192,8 @@ On the 27B the pilot answered the first question yes and the second no at both o
 
 The member at 2e-4 that was followed to its probe at step 15 had failed by length. Its answers after the first turn were cut off in 71% to 98% of cases, it returned the given program in 42% of its episodes against 10% at the start, and it had lost 0.13 on the training families and 0.17 on the selection families.
 
+The one member at 1e-4 that ran all 30 steps failed the same way, only later. Its first answers shortened over the first ten steps and then grew, and over its last steps 62% to 75% of them were cut off. At step 30 it had lost 0.10 on the training families (standard error 0.03) and 0.07 on the selection families. No 27B member gained at 1e-4 or 2e-4.
+
 Why answers grow was traced on the 4B at 1e-4, with two tests under the twin's seeds and two audits of the training records.
 
 - The growth comes with the credit. A member whose credits are permuted within each comparison does not grow its answers. It shortens them to a few hundred tokens within a step or two.
