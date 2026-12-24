@@ -140,3 +140,19 @@ A first answer is reasoning followed by a program. Measured on the first answers
 - So the answer limit is reached by deliberation, not by long programs, and the shorter programs fit the falling share of programs with an improvement phase.
 
 This is one more lesson that all members share, as "programs that run" was in the long run. Whether lineages differ in what they do inside the longer reasoning is not yet measured.
+
+## The 27B at low rates, step 15: no gain yet and no loss
+
+Both probes came back in a copy session of the CPU machine at 16:10 UTC. The run report is `results/refine-low-rate/run-report/report.txt`.
+
+| member | rate | training at 0, 15 | change (se) | selection at 0, 15 | first answers cut off at 0, 15 | returns the given program at 0, 15 |
+|---|---|---|---|---|---|---|
+| low1 | 5e-5 | 0.664, 0.694 | +0.031 (0.025) | 0.609, 0.661 | 22%, 32% | 14%, 12% |
+| low3 | 2.5e-5 | 0.698, 0.694 | −0.004 (0.025) | 0.647, 0.688 | 20%, 19% | 15%, 9% |
+
+- Neither change on the training families is outside the noise of a probe. Probes of the untrained model under different seeds range from 0.647 to 0.715 there.
+- Neither member lost, where every member at 1e-4 and 2e-4 had lost by step 15. With a warmup of ten steps these members have had only about five steps at their full rate.
+- low1's later answers finish more often: 61 to 66% are running programs at step 15, against 49 to 56% at its start.
+- In training low1's first answers have grown from 2,500 to 4,800 tokens by step 16, with a third cut off in each of its last three steps looked at. low3's stand at 3,900 with 38% cut off at step 14. Both are on the way the faster members went, more slowly.
+
+Zenith with two jobs. The five jobs stopped since the cut held their card for 0.13, 3.11, 0.60, 3.72 and 3.37 hours. In the night with four jobs 22 of 24 held theirs under 1.8 hours. So two jobs is the steadier setting and it stays. Even so low1 advanced six steps and one probe in fourteen hours. At that pace a 27B member needs about two weeks for 150 steps, so the 27B on Zenith remains a side line and cannot carry a population.
