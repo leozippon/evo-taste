@@ -55,3 +55,28 @@ The probes at step 15 are the first reading.
 warm4 (1e-4 after a warmup of ten steps) scores 0.514 on the training and 0.477 on the selection families at step 15, against 0.501 and 0.487 at its start.
 Its twin without warmup, p4, stood at 0.529 and 0.487 at step 15 and fell to 0.465 and 0.422 by step 30.
 The probe at step 30 is the one that tells them apart.
+
+## Horizon pilot at step 100: the gain has stopped growing
+
+| member | rate | training at 0, 25, 50, 75, 100 | change at 100 (se) | selection at 0, 25, 50, 75, 100 |
+|---|---|---|---|---|
+| h1 | 5e-5 | 0.484, 0.504, 0.526, 0.549, 0.534 | +0.050 (0.023) | 0.488, 0.487, 0.512, 0.523, 0.494 |
+| h2 | 2.5e-5 | 0.490, 0.519, 0.535, 0.528, 0.512 | +0.022 (0.018) | 0.481, 0.520, 0.499, 0.521, 0.518 |
+
+This corrects the reading at step 75, where h1 looked as if it rose evenly from probe to probe.
+Both members stand lower at step 100 than at step 75, by less than one standard error of a probe.
+Taken together, a member gains about 0.04 on the training families in its first 50 steps and nothing that a probe can see after that.
+The trend of the training reward over all steps says the same in other words: +0.003 per ten steps for h1 (standard error 0.001) and +0.001 for h2.
+
+Other readings at step 100.
+
+- h1's first answers are cut off in 17% of probe episodes, against 5% at step 75 and 8% at its start. h2's are at 4%.
+- The share of returned programs with an improvement phase fell in both: for h1 to 19% on training and 16% on selection families (from 25% and 26%), for h2 to 26% and 31% (from 34% and 43%).
+- The lineages still differ in how they work: the share of revisions kept (lineage share 0.11 on training and 0.08 on selection families, p 0.001) and whether a program has a phase on selection families (0.10, p 0.004).
+- Both return the given program in 21% of episodes.
+
+What this means for the long run.
+At the rates that do not run a member into the answer limit, a member's gain is about the size of two standard errors of one probe, and it is reached early.
+A population of sixteen such members would differ from each other by less than that.
+A harvest could then only be told from the median member with far more evaluation than a probe, and might not differ from it at all.
+The check-in has to face this, and the remaining probes (steps 125 and 150, the warmup members at step 30, the low-rate 27B members at step 15) are read with it in mind.
