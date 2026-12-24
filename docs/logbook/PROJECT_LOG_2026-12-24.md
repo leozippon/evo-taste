@@ -66,7 +66,7 @@ The probe at step 30 is the one that tells them apart.
 This corrects the reading at step 75, where h1 looked as if it rose evenly from probe to probe.
 Both members stand lower at step 100 than at step 75, by less than one standard error of a probe.
 Taken together, a member gains about 0.04 on the training families in its first 50 steps and nothing that a probe can see after that.
-The trend of the training reward over all steps says the same in other words: +0.003 per ten steps for h1 (standard error 0.001) and +0.001 for h2.
+The training reward over all 100 steps has a trend of +0.003 per ten steps for h1 (standard error 0.001) and +0.001 for h2, which is 0.03 and 0.01 in all and agrees in size with the probes.
 
 Other readings at step 100.
 
