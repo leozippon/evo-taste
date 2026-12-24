@@ -1,0 +1,28 @@
+# How long a lineage of the 4B lasts at 1e-4 with warmup. In the warmup test (configs/run/refine-warmup-4b.yaml) the
+# two members parted within 30 steps: one gained 0.035 on the training families, as much as a member at 5e-5 gains in
+# 50 steps, and one lost 0.02. The member that gained had 30% of its first answers cut off at the limit by then. This
+# run follows three new lineages at the same rate for 100 steps, with a probe every 25: whether lineages at this rate
+# part as those two did, and whether one that gains keeps its gain or grows its answers into the limit, as the members
+# without warmup did. Same stream, fixed problems and probes as the other 4B pilots, and the engine's words without the
+# limit's sentence. Exploratory: no selection, no harvest. Schema: evotaste/config.py.
+name: refine-lifetime-4b
+model: Qwen3-4B-Instruct-2507
+seed: 2028              # the training stream
+fixed_seed: 20261129    # the fixed problems of probes and evaluation, shared with the census
+episode:
+  turns: 4
+  max_tokens: 6144
+  context: 32768
+  system: Reason step by step, then give your final answer in exactly the form the problem asks for.
+training:
+  steps: 100
+  problems: 12          # problems per step, one of each training family
+  episodes: 2           # episodes of each problem
+  lr: 1.0e-4
+  warmup: 10            # steps over which the learning rate rises linearly to lr
+  keep: [25, 50, 75, 100]   # the adapters kept for evaluation
+probes: {every: 25, episodes: 2, settings: 4}
+members:
+  - {id: life1, seed: 521}
+  - {id: life2, seed: 522}
+  - {id: life3, seed: 523}
