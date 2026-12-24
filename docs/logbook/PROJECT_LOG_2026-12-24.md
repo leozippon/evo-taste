@@ -119,3 +119,24 @@ h3, the second member at 5e-5, runs on card 3.
 - The CPU-only copy machine `evotaste-sync` was admitted on the 35th check and created at 10:41 UTC. It costs no card-hours. Its first session of ten minutes does not settle whether a session of it comes with stops, because jobs were being stopped all through that hour. Sessions therefore still avoid our probes.
 - The session tools now arm a stop timer before the machine starts and read a new machine's identity from the creation's own record, after the machine list lagged and left the new machine about 80 seconds without a timer.
 - Card-hours: 28.50 of 168 used this week.
+
+## What grows in a member's answers
+
+A first answer is reasoning followed by a program. Measured on the first answers of training episodes:
+
+| member | step | tokens | reasoning, characters | returned program, characters | code blocks per answer |
+|---|---|---|---|---|---|
+| warm4 (1e-4, gained) | 0 | 2,078 | 4,400 | 2,060 | 1.8 |
+| | 10 | 4,680 | 14,100 | 850 | 3.9 |
+| | 29 | 4,446 | 11,800 | 1,160 | 4.3 |
+| warm3 (1e-4, lost) | 0 | 2,741 | 6,900 | 1,970 | 2.2 |
+| | 29 | 4,329 | 12,800 | 970 | 3.7 |
+| h1 (5e-5) | 0 | 1,881 | 4,300 | 2,320 | 1.7 |
+| | 50 | 2,381 | 5,500 | 1,370 | 2.2 |
+| | 119 | 3,260 | 8,300 | 1,330 | 2.0 |
+
+- The reasoning grows to two or three times its length and the returned program shrinks to about half. Both happen in every member looked at, whether it gains or loses, and faster at the higher rate.
+- The longer reasoning is not repetition. The share of repeated lines stays near 0.1. Members weigh alternatives, work examples by hand and write more drafts of the program before the final one.
+- So the answer limit is reached by deliberation, not by long programs, and the shorter programs fit the falling share of programs with an improvement phase.
+
+This is one more lesson that all members share, as "programs that run" was in the long run. Whether lineages differ in what they do inside the longer reasoning is not yet measured.
