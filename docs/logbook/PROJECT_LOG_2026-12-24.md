@@ -91,7 +91,7 @@ The check-in has to face this, and the remaining probes (steps 125 and 150, the 
 - warm4 gained in 30 steps what a member at 5e-5 gains in 50. Its first answers are cut off in 30% of probe episodes at step 30, against 8% at its start, so it is moving towards the limit while it gains.
 - warm3 lost. Its later answers crash more often (15 to 16% at step 30 against 3 to 9% at its start) and it returns the given program more often.
 - Their twins without warmup, p3 and p4, were both below their start by step 30.
-- At step 30 the two warmup members lie 0.058 apart on the training and 0.069 on the selection families. The two members of the horizon pilot never lay more than 0.03 apart on either.
+- At step 30 the two warmup members lie 0.058 apart on the training and 0.069 on the selection families. The two members of the horizon pilot lay at most 0.033 apart on either, at any probe.
 
 Reading.
 The low rates and this rate are two different regimes.
