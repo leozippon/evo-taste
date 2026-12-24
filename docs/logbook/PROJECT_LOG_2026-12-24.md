@@ -80,3 +80,32 @@ At the rates that do not run a member into the answer limit, a member's gain is 
 A population of sixteen such members would differ from each other by less than that.
 A harvest could then only be told from the median member with far more evaluation than a probe, and might not differ from it at all.
 The check-in has to face this, and the remaining probes (steps 125 and 150, the warmup members at step 30, the low-rate 27B members at step 15) are read with it in mind.
+
+## Warmup test, final: at 1e-4 with warmup the two lineages part
+
+| member | training at 0, 15, 30 | change at 30 (se) | selection at 0, 15, 30 | returns the given program at 0, 15, 30 |
+|---|---|---|---|---|
+| warm3 | 0.500, 0.477, 0.478 | −0.022 (0.020) | 0.475, 0.499, 0.444 | 22%, 29%, 34% |
+| warm4 | 0.501, 0.514, 0.536 | +0.035 (0.015) | 0.487, 0.477, 0.513 | 29%, 22%, 21% |
+
+- warm4 gained in 30 steps what a member at 5e-5 gains in 50. Its first answers are cut off in 30% of probe episodes at step 30, against 8% at its start, so it is moving towards the limit while it gains.
+- warm3 lost. Its later answers crash more often (15 to 16% at step 30 against 3 to 9% at its start) and it returns the given program more often.
+- Their twins without warmup, p3 and p4, were both below their start by step 30.
+- At step 30 the two warmup members lie 0.058 apart on the training and 0.069 on the selection families. The two members of the horizon pilot never lay more than 0.03 apart on either.
+
+Reading.
+The low rates and this rate are two different regimes.
+At 5e-5 and below every member gains a little and the members stay together, which gives a harvest nothing to choose from.
+At 1e-4 with warmup the lineages part within 30 steps, on training and selection families alike, and some lose.
+That is the regime the project's idea describes, with the open question of how long a member that gains there lasts before its answers reach the limit.
+
+## A pilot of that regime over 100 steps
+
+`refine-lifetime-4b` follows three new lineages of the 4B at 1e-4 with warmup for 100 steps, with a probe every 25, on the same stream, fixed problems and probes as the other 4B pilots and without the limit's sentence.
+It shows whether new lineages part as the two warmup members did and whether one that gains keeps its gain.
+Its preparation and first member, life1, run on card 2, with the afternoon pause.
+life2 and life3 start on cards 0 and 1 when h1 and h2 end.
+
+h4, the second member at 2.5e-5 of the horizon pilot, was stopped in its first probe to free card 2 for this.
+The lowest rate is the least promising of the three and a second seed there would have told least.
+h3, the second member at 5e-5, runs on card 3.
