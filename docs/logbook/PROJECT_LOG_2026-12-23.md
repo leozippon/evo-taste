@@ -282,3 +282,24 @@ The one creation call for the CPU-only copy machine was refused before dispatch 
 The platform developer now waits on the read-only admission check, at most every ten minutes for three hours, and sends the same creation once when it admits the request.
 No session of the A100 machine is held while the plain run's preparation runs or while one of our jobs is in a probe.
 p1's records, its step-30 probe and its kept adapter stay on Zenith until a session exists.
+
+## Horizon pilot at step 75: the gain at 5e-5 keeps rising
+
+The run report at step 75 is in `results/refine-horizon-4b/run-report/report.txt`.
+Scores are means over the 48 probe problems of each role, with the change since the member's own probe at step 0 paired by problem.
+
+| member | rate | training at 0, 25, 50, 75 | change at 75 (se) | selection at 0, 25, 50, 75 |
+|---|---|---|---|---|
+| h1 | 5e-5 | 0.484, 0.504, 0.526, 0.549 | +0.065 (0.022) | 0.488, 0.487, 0.512, 0.523 |
+| h2 | 2.5e-5 | 0.490, 0.519, 0.535, 0.528 | +0.038 (0.019) | 0.481, 0.520, 0.499, 0.521 |
+
+- h1 gains about 0.02 per 25 steps without a sign of levelling, and returns the given program in 19% of episodes against 28% at its start.
+- h2 has not gained since step 50 and returns the given program as often as at its start (24%).
+- The families never trained on gain about half as much as the training families for h1 and as much for h2.
+- First answers are cut off in 5% (h1) and 11% (h2) of probe episodes, as at the start.
+- The two lineages now differ in how they work. h2 keeps 61% of its revisions against 50% for h1 (lineage share 0.16 on training families, p 0.001), and 43% of its returned programs on selection families have an improvement phase against 26% (share 0.08, p 0.015). With one member per rate this cannot be told apart from the rate.
+
+A member costs 15 to 20 minutes per step.
+
+The run's other two members, h3 (5e-5) and h4 (2.5e-5), are queued behind the warmup members on cards 3 and 2.
+They give a second seed at each rate, which separates rate from lineage and shows whether two lineages at the same rate part in method.
