@@ -109,3 +109,13 @@ life2 and life3 start on cards 0 and 1 when h1 and h2 end.
 h4, the second member at 2.5e-5 of the horizon pilot, was stopped in its first probe to free card 2 for this.
 The lowest rate is the least promising of the three and a second seed there would have told least.
 h3, the second member at 5e-5, runs on card 3.
+
+## Zenith: two jobs instead of four, and a copy machine without a card
+
+- With four jobs the platform stopped one of ours 27 times between midnight and 10:56 UTC. low2 never finished its first probe, and low1's probe at step 15 was cut off again and again.
+- At 10:56 UTC the total was cut to two jobs, low1 and low3, the two members with the limit's sentence. low4 is paused at step 4 and low2 with nothing. They resume only if two jobs prove steady.
+- In the first four and a half hours after the cut there were three stops: low1 after 8 and after 36 minutes, low3 after 3.1 hours. The first came while we held exactly the share the queue reports, so holding more than the share is not the whole reason for stops. None followed between 12:19 and 15:28 UTC.
+- low1 finished its probe at step 15 and committed step 16 at about 15:25 UTC. low3 is in its own.
+- The CPU-only copy machine `evotaste-sync` was admitted on the 35th check and created at 10:41 UTC. It costs no card-hours. Its first session of ten minutes does not settle whether a session of it comes with stops, because jobs were being stopped all through that hour. Sessions therefore still avoid our probes.
+- The session tools now arm a stop timer before the machine starts and read a new machine's identity from the creation's own record, after the machine list lagged and left the new machine about 80 seconds without a timer.
+- Card-hours: 28.50 of 168 used this week.
